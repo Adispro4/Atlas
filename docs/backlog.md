@@ -27,6 +27,9 @@ Left out of that work:
 - [ ] **Futures, options and forex** need a contract multiplier and currency in the ledger before they can trade live.
 - [ ] **Built-in strategies cannot trade live.** `sma_crossover` and `rsi_mean_reversion` return a fixed 0 from `generate_signals()`.
 - [ ] **`pause` shutdown mode** exits the process, so `resume` cannot be reached.
+- [ ] **A crash is never reported at the next start.** `StatePersistence` writes the new process ID before `BootReconciler._detect_previous_crash()` reads the old one, so it always finds a process that is still running. Recovery itself does not depend on it. Keep the previous row for the check.
+- [ ] **A position closed in TWS adds no profit or loss** to the ledger, because the price is not known. Equity is off by that amount until corrected.
+- [ ] **Market data after code 1101.** TWS drops data requests then. Account updates are requested again, and tick subscriptions are not. Needed for intraday strategies.
 
 ## Live test faults (29 December 2026)
 
@@ -41,6 +44,8 @@ From running the live tests that place no orders on paper TWS: 47 of 65 passed.
 
 - [ ] May non-critical audit writes, made after the main state change has committed, catch every exception? The rules forbid a bare `except Exception` in the live path outside gateway callbacks.
 - [ ] `DataIngester` reads private `ParquetStore` methods to find a file path. A public method would remove this breach of the encapsulation rule.
+
+- [ ] The error table in `.claude/rules/execution-live.md` calls 10147 a used order ID that halts trading, and always rejects on 399. IBKR documents 10147 as "order to cancel not found", 103 as the duplicate order ID, and 399 is also used for notes on accepted orders. The code already ignores a late 10147 and notes with 399. Correct the rule, `errors.py` and `test_ibkr_errors.py`?
 
 ## Feature 3.8 — Research Pipeline Orchestrator (2026-09-01)
 

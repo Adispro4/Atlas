@@ -131,6 +131,11 @@ def _make_integration_reconciler(
         kill_switch_event=ks,
         request_timeout_sec=request_timeout_sec,
     )
+
+    async def no_executions(**_request: Any) -> None:
+        await reconciler._consumer_queue.put({"type": "exec_details_end", "timestamp": datetime.now(UTC)})
+
+    mock_gw.request_executions = no_executions
     return reconciler, mock_gw, ledger, mock_sp, mock_em
 
 

@@ -31,7 +31,8 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from pydantic import ValidationError as _PydanticValidationError
 
-from src.core.errors import PrecisionError
+from src.core.const import ORPHAN_STRATEGY_NAME
+from src.core.errors import PrecisionError, StateTransitionError
 from src.core.events import ErrorEvent, ExecDetailsEvent, OrderStatusEvent
 from src.core.precision import to_execution_decimal
 
@@ -1171,6 +1172,24 @@ class ExecutionManager:
         """Wait for exits that are under way, so that no position is left without its stop."""
         await self._changer.finish(timeout)
 
+    async def restore_protection(self) -> None:
+        """Give every single-symbol position its stop and target back, or pause its strategy.
+
+        Call it when orders may have changed unseen: after startup, after a
+        lost connection, and after a position changed outside Atlas.
+        """
+        if self.is_dry_run or self.is_killed:
+            return
+        exempt = {ORPHAN_STRATEGY_NAME, *self._config.execution.universe_strategies}
+        for strategy_name in await self._changer.restore_protection(exempt):
+            if self.is_killed or self._state_persistence is None:
+                return
+            try:
+                if self._state_persistence.get_state(strategy_name) == "active":
+                    self._state_persistence.transition_state(strategy_name, "paused", reason="position_without_stop")
+            except (KeyError, StateTransitionError):
+                logger.exception("Could not pause %s", strategy_name, extra=_DOMAIN)
+
     # ── What a position change is made of ────────────────────────────────
 
     @property
@@ -2079,6 +2098,15 @@ class ExecutionManager:
             for order in (AuditedOrder(*row) for row in rows)
             if strategy_name in (None, order.strategy_name) and symbol in (None, order.symbol)
         ]
+
+    def past_protection(self, strategy_name: str, symbol: str) -> list[AuditedOrder]:
+        """Every stop and target recorded for a position, newest first, whatever became of them."""
+        rows = self._get_audit_conn().execute(
+            _AUDITED_ORDER_QUERY + " WHERE strategy_name = ? AND symbol = ? AND COALESCE(parent_id, 0) != 0 "
+            "ORDER BY id DESC LIMIT 20",
+            (strategy_name, symbol),
+        )
+        return [AuditedOrder(*row) for row in rows]
 
     def apply_execution(self, event: dict[str, object]) -> bool:
         """Apply one ``exec_details`` event to the ledger, at most once.

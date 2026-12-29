@@ -655,6 +655,11 @@ class DailyCircuitBreaker:
             extra=_DOMAIN,
         )
 
+    async def cancel_entries_if_halted(self) -> None:
+        """Repeat the halt's cancels, which a lost connection may have swallowed."""
+        if self.is_halted:
+            await self._cancel_non_bracket_orders()
+
     async def _cancel_non_bracket_orders(self) -> None:
         """Cancel all working non-bracket orders, preserving bracket children.
 

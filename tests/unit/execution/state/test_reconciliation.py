@@ -40,7 +40,7 @@ from src.core.config import SystemConfig
 from src.core.context import LiveContext
 from src.core.events import ExecDetailsEvent, OpenOrderEvent, PositionEvent
 from src.core.request_ids import RequestIdDispenser
-from src.execution.orders.execution import VirtualLedger
+from src.execution.orders.execution import ExecutionManager, VirtualLedger
 from src.execution.state.reconciliation import (
     BootReconciler,
     ReconciliationResult,
@@ -122,6 +122,20 @@ def _make_reconciler(
     return reconciler, mock_gw, ledger, mock_sp, mock_em
 
 
+def _use_real_execution_manager(reconciler: BootReconciler, state_persistence: MagicMock) -> None:
+    """Executions are applied by ``ExecutionManager``, so tests of recovered fills need a real one."""
+    state_persistence.has_execution.return_value = False
+    state_persistence.has_other_version_of_execution.return_value = False
+    reconciler._execution_manager = ExecutionManager(
+        context=reconciler._context,
+        gateway=MagicMock(),
+        kill_switch_event=asyncio.Event(),
+        risk_gate=MagicMock(),
+        ledger=reconciler._ledger,
+        state_persistence=state_persistence,
+    )
+
+
 def _init_audit_db(path: Path) -> None:
     """Create the order_audit table in a fresh audit.sqlite."""
     conn = sqlite3.connect(str(path))
@@ -165,6 +179,7 @@ def _insert_audit_record(  # noqa: PLR0913
     perm_id: int | None,
     strategy_name: str = "test_strat",
     symbol: str = "AAPL",
+    action: str = "BUY",
     status: str = "SUBMITTED",
     filled_qty: float = 0.0,
     remaining_qty: float = 100.0,
@@ -178,8 +193,8 @@ def _insert_audit_record(  # noqa: PLR0913
         "(order_id, perm_id, strategy_name, symbol, action, order_type, "
         "quantity, status, filled_qty, remaining_qty, avg_fill_price, "
         "timeframe, created_at, last_updated_at) "
-        "VALUES (?, ?, ?, ?, 'BUY', 'LMT', 100, ?, ?, ?, ?, '5 mins', ?, ?)",
-        (order_id, perm_id, strategy_name, symbol, status, filled_qty, remaining_qty, avg_fill_price, now, now),
+        "VALUES (?, ?, ?, ?, ?, 'LMT', 100, ?, ?, ?, ?, '5 mins', ?, ?)",
+        (order_id, perm_id, strategy_name, symbol, action, status, filled_qty, remaining_qty, avg_fill_price, now, now),
     )
     conn.commit()
     conn.close()
@@ -907,15 +922,24 @@ class TestReconcileOrders:
 class TestRecoverDowntimeFills:
     """Tests for _recover_downtime_fills() execution recovery."""
 
-    def test_no_unmatched_skips_recovery(self, tmp_path: Path) -> None:
+    def test_executions_are_requested_even_if_every_order_matches(self, tmp_path: Path) -> None:
+        """An order that is still working may have filled in part while Atlas was down."""
         r, gw, _, sp, _ = _make_reconciler(tmp_path)
+        _use_real_execution_manager(r, sp)
 
+        requests: list[int] = []
+
+        async def mock_request(req_id: int, exec_filter: Any) -> None:
+            requests.append(req_id)
+            await r._consumer_queue.put({"type": "exec_details_end", "timestamp": datetime.now(UTC)})
+
+        gw.request_executions = mock_request
         asyncio.run(r._recover_downtime_fills([]))
-        # Gateway should not be called
-        gw.request_executions.assert_not_called()
+        assert len(requests) == 1
 
     def test_fill_found_updates_ledger(self, tmp_path: Path) -> None:
         r, gw, ledger, sp, _ = _make_reconciler(tmp_path)
+        _use_real_execution_manager(r, sp)
         audit_path = tmp_path / "audit.sqlite"
         _init_audit_db(audit_path)
         _insert_audit_record(audit_path, order_id=100, perm_id=555)
@@ -976,6 +1000,7 @@ class TestRecoverDowntimeFills:
 
     def test_no_matching_execution_marks_cancelled(self, tmp_path: Path) -> None:
         r, gw, _, sp, _ = _make_reconciler(tmp_path)
+        _use_real_execution_manager(r, sp)
         audit_path = tmp_path / "audit.sqlite"
         _init_audit_db(audit_path)
         _insert_audit_record(audit_path, order_id=100, perm_id=555)
@@ -1013,6 +1038,7 @@ class TestRecoverDowntimeFills:
 
     def test_commission_report_correlated_by_exec_id(self, tmp_path: Path) -> None:
         r, gw, ledger, sp, _ = _make_reconciler(tmp_path)
+        _use_real_execution_manager(r, sp)
         audit_path = tmp_path / "audit.sqlite"
         _init_audit_db(audit_path)
         _insert_audit_record(audit_path, order_id=100, perm_id=555)
@@ -1085,6 +1111,7 @@ class TestRecoverDowntimeFills:
         caplog: pytest.LogCaptureFixture,
     ) -> None:
         r, gw, ledger, sp, _ = _make_reconciler(tmp_path)
+        _use_real_execution_manager(r, sp)
         audit_path = tmp_path / "audit.sqlite"
         _init_audit_db(audit_path)
         _insert_audit_record(audit_path, order_id=100, perm_id=555)
@@ -1135,7 +1162,7 @@ class TestRecoverDowntimeFills:
 
         with caplog.at_level(logging.DEBUG):
             asyncio.run(r._recover_downtime_fills(unmatched))
-        assert any("No commission report" in r.message for r in caplog.records)
+        assert sp.persist_fill.call_args.kwargs["commission"] == 0
 
     def test_unknown_perm_id_ignored(
         self,
@@ -1143,6 +1170,7 @@ class TestRecoverDowntimeFills:
         caplog: pytest.LogCaptureFixture,
     ) -> None:
         r, gw, _, sp, _ = _make_reconciler(tmp_path)
+        _use_real_execution_manager(r, sp)
         audit_path = tmp_path / "audit.sqlite"
         _init_audit_db(audit_path)
         _insert_audit_record(audit_path, order_id=100, perm_id=555)
@@ -1202,6 +1230,7 @@ class TestRecoverDowntimeFills:
     def test_first_boot_empty_heartbeat(self, tmp_path: Path) -> None:
         """First boot (no last_heartbeat_time) uses empty string filter."""
         r, gw, _, sp, _ = _make_reconciler(tmp_path)
+        _use_real_execution_manager(r, sp)
         audit_path = tmp_path / "audit.sqlite"
         _init_audit_db(audit_path)
 
@@ -1239,6 +1268,7 @@ class TestRecoverDowntimeFills:
 
     def test_multiple_fills_applied_sequentially(self, tmp_path: Path) -> None:
         r, gw, ledger, sp, _ = _make_reconciler(tmp_path)
+        _use_real_execution_manager(r, sp)
         audit_path = tmp_path / "audit.sqlite"
         _init_audit_db(audit_path)
         _insert_audit_record(audit_path, order_id=100, perm_id=555)
@@ -1883,15 +1913,22 @@ class TestCollectEventsGracePeriodExpiry:
         assert events[0]["type"] == "position_end"
 
 
-class TestResolveHeartbeatTimeEdgeCases:
-    """Cover the datetime parse failure branch in _resolve_heartbeat_time."""
+class TestExecutionsIgnoreTheHeartbeat:
+    """A fill just before the last heartbeat may be missing too, so all executions are requested."""
 
-    def test_malformed_heartbeat_returns_empty(self, tmp_path: Path) -> None:
-        """Invalid ISO timestamp in last_heartbeat_time → empty string."""
-        r, _, _, sp, _ = _make_reconciler(tmp_path)
-        sp.get_session_state.return_value = {"last_heartbeat_time": "not-a-date"}
-        result = r._resolve_heartbeat_time()
-        assert result == ""
+    @pytest.mark.parametrize("heartbeat", ["not-a-date", "2024-06-15T14:00:00+00:00"])
+    def test_heartbeat_does_not_limit_the_request(self, tmp_path: Path, heartbeat: str) -> None:
+        r, gw, _, sp, _ = _make_reconciler(tmp_path)
+        sp.get_session_state.return_value = {"last_heartbeat_time": heartbeat}
+        times: list[str] = []
+
+        async def mock_request(req_id: int, exec_filter: Any) -> None:
+            times.append(exec_filter.time)
+            await r._consumer_queue.put({"type": "exec_details_end", "timestamp": datetime.now(UTC)})
+
+        gw.request_executions = mock_request
+        asyncio.run(r._recover_downtime_fills([]))
+        assert times == [""]
 
 
 class TestRecoverDowntimeFillsSqliteErrors:
@@ -1904,6 +1941,7 @@ class TestRecoverDowntimeFillsSqliteErrors:
     ) -> None:
         """sqlite3.Error in persist_fill → WARNING log, continues."""
         r, gw, ledger, sp, _ = _make_reconciler(tmp_path)
+        _use_real_execution_manager(r, sp)
         audit_path = tmp_path / "audit.sqlite"
         _init_audit_db(audit_path)
         _insert_audit_record(audit_path, order_id=100, perm_id=555)
@@ -1955,19 +1993,16 @@ class TestRecoverDowntimeFillsSqliteErrors:
 
         with caplog.at_level(logging.WARNING):
             asyncio.run(r._recover_downtime_fills(unmatched))
-        assert any("Failed to persist recovered fill" in rec.message for rec in caplog.records)
+        assert any("persist_fill failed" in rec.message for rec in caplog.records)
         # Ledger still updated despite persist failure
         pos = ledger.get_position("test_strat", "AAPL")
         assert pos.quantity == Decimal("100")
 
-    def test_audit_update_failure_logs_warning(
-        self,
-        tmp_path: Path,
-        caplog: pytest.LogCaptureFixture,
-    ) -> None:
-        """sqlite3.Error in _update_audit_for_fill → WARNING log."""
+    def test_unreadable_audit_database_stops_recovery(self, tmp_path: Path) -> None:
+        """Without the order record a fill cannot be assigned, so it must not pass silently."""
         r, gw, ledger, sp, _ = _make_reconciler(tmp_path)
-        # Do NOT create the audit DB — _update_audit_for_fill will fail
+        _use_real_execution_manager(r, sp)
+        # Do NOT create the audit DB
         sp.get_session_state.return_value = {"last_heartbeat_time": ""}
 
         unmatched = [
@@ -2012,9 +2047,19 @@ class TestRecoverDowntimeFillsSqliteErrors:
 
         gw.request_executions = mock_request
 
-        with caplog.at_level(logging.WARNING):
+        with pytest.raises(sqlite3.Error):
             asyncio.run(r._recover_downtime_fills(unmatched))
-        assert any("Failed to update audit" in rec.message for rec in caplog.records)
+        assert ledger.get_position("test_strat", "AAPL").quantity == 0
+
+    def test_unreadable_audit_database_fails_the_boot(self, tmp_path: Path) -> None:
+        r, gw, _, sp, _ = _make_reconciler(tmp_path)
+
+        async def unreadable() -> list[_UnmatchedOrder]:
+            raise sqlite3.OperationalError("database disk image is malformed")
+
+        r._reconcile_orders = unreadable  # type: ignore[method-assign]
+        assert asyncio.run(r.run()) == ReconciliationResult.FAILED
+        sp.update_phase.assert_called_with("crashed")
 
 
 class TestMarkUnresolvableSqliteError:
@@ -2350,9 +2395,10 @@ class TestRecoverDowntimeFillsSellSide:
     def test_sell_fill_negates_quantity(self, tmp_path: Path) -> None:
         """Execution with side='SLD' produces negative fill_qty."""
         r, gw, ledger, sp, _ = _make_reconciler(tmp_path)
+        _use_real_execution_manager(r, sp)
         audit_path = tmp_path / "audit.sqlite"
         _init_audit_db(audit_path)
-        _insert_audit_record(audit_path, order_id=100, perm_id=555)
+        _insert_audit_record(audit_path, order_id=100, perm_id=555, action="SELL")
 
         # Pre-populate a LONG position so the SELL fill reduces it
         ledger.on_fill(

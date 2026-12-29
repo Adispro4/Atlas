@@ -226,11 +226,24 @@ Only the lockfile is built today. The pipe and socket triggers are still planned
 
 ### Sequence (BEFORE position reconciliation)
 1. Connect. Receive `nextValidId()` → seed OrderIdDispenser.
-2. `reqAllOpenOrders()` → collect via `openOrder()` + `orderStatus()` → wait for `openOrderEnd()`.
-3. Query SQLite: `SELECT * FROM order_audit WHERE status IN ('SUBMITTED', 'PARTIAL_FILL')`.
-4. Match by `PermId`. Verify each maps to an active authorized strategy.
-5. ALL matched → re-associate with strategy instances, restore expiry monitors.
-6. ANY unmatched → CRITICAL alert + HALT (unknown order on exchange).
+2. `reqAllOpenOrders()` → wait for `openOrderEnd()`, then until every event received is in `order_audit`.
+3. Only now burn orders that have no `PermId`: they never reached IBKR.
+4. Match working rows of `order_audit` by `PermId`. Log an unknown order at the broker as a warning and leave it alone.
+5. `reqExecutions()`, always, without a time filter. Apply every execution that is not in the ledger yet. IBKR reports only today's.
+6. Mark orders that are gone and did not fill as `CANCELLED`.
+7. After positions are reconciled, check stops and targets (below).
+
+### After a lost connection
+Repeat steps 2 and 4 to 7 after every reconnection, and after codes 1101 and 1102 (TWS regained its own link to IBKR). If the daily halt is active, cancel entries again.
+
+### Stops and targets
+- Every single-symbol position SHALL have stops and targets for exactly its size. This is checked after startup, after a reconnection, and after a position changed outside Atlas.
+- Stops for more than the position, and exits left over from a crash, are cancelled and replaced. The prices come from the newest stop and target on record.
+- IF the prices are not known, or the orders cannot be placed, THEN the strategy is paused and a CRITICAL is logged.
+- A position whose entry is still working is left alone unless a stop is missing.
+
+### The position monitor
+A difference with the broker changes the ledger only if it is still there after every received fill is applied and the positions are read again.
 
 - Block ALL new submissions until reconciliation passes.
 - Handle case where local records exist for orders filled/cancelled during downtime → update local status.
@@ -279,7 +292,7 @@ Every order passes through in strict order. First failure = immediate reject (no
 - `orderStatus` and errors update only the order's row in `order_audit`.
 - An order is done when it is no longer working AND its executions are in the ledger.
 - Track by `PermId` (persistent), NOT `OrderId` (session-scoped). All internal refs use PermId post-acknowledgement.
-- Reconcile order states on every reconnection via `reqOpenOrders()`.
+- Reconcile order states on every reconnection (§8).
 - Strategies see only confirmed positions (from fills) via virtual ledger — no "pending" peek.
 
 ### Order Lifecycle State Machine

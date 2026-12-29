@@ -322,7 +322,7 @@ All are `[opus]`, because all of them can change what is traded. Each task write
 - [x] 5. `[opus]` Prices and equity, allocator feed. R24, R25. `prices.py`, `risk.py`, `gateway.py`
 - [x] 6. `[opus]` Risk gate: Gate 6, exits, working entries, hours, daily halt. R17 to R21. E7. The hours check is connected in task 9, which reads the hours from IBKR
 - [x] 7. `[opus]` Position changes and exit procedure, operator commands. R8 to R13, R15, R16. E4, E5, E12
-- [ ] 8. `[opus]` Reconciliation, reconnection and protection check. R26. E2, E3, E9
+- [x] 8. `[opus]` Reconciliation, reconnection and protection check. R26. E2, E3, E9
 - [ ] 9. `[opus]` Instruments, per-request replies, refusal of intraday strategies. R5 to R7. E11
 - [ ] 10. `[opus]` Daily and weekly schedule, opening orders. R29 to R34. `dispatcher.py`, `execution.py`. E1, E13
 - [ ] 11. `[opus]` Universe schedule, targets, and sells before buys. R14. E6

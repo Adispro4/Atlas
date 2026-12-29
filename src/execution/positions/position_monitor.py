@@ -24,6 +24,7 @@ from datetime import UTC, datetime
 from decimal import Decimal
 from typing import TYPE_CHECKING, Any
 
+from src.core.errors import IBKRError
 from src.core.precision import to_execution_decimal
 from src.execution.state._position_utils import (
     build_contract_identity,
@@ -33,6 +34,8 @@ from src.execution.state._position_utils import (
 
 
 if TYPE_CHECKING:
+    from collections.abc import Awaitable, Callable
+
     from src.core.context import LiveContext
     from src.execution.orders.execution import ExecutionManager, VirtualLedger
     from src.execution.state.state import StatePersistence
@@ -159,7 +162,9 @@ class PositionMonitor:
         shutdown_event: asyncio.Event,
         symbol_adjustment_locks: dict[str, asyncio.Event],
         notifier: Any | None = None,
+        apply_broker_events: Callable[[], Awaitable[None]] | None = None,
     ) -> None:
+        self._apply_broker_events = apply_broker_events
         self._context = context
         self._config = context.config
         self._gateway = gateway
@@ -282,6 +287,7 @@ class PositionMonitor:
                 try:
                     await self._poll_cycle()
                 except (
+                    IBKRError,
                     sqlite3.Error,
                     OSError,
                     ValueError,
@@ -314,7 +320,7 @@ class PositionMonitor:
         # Step 1: Request positions
         try:
             await self._gateway.request_positions()
-        except (RuntimeError, OSError) as exc:
+        except (IBKRError, RuntimeError, OSError) as exc:
             self._consecutive_exception_count += 1
             logger.warning(
                 "request_positions() failed (consecutive=%d): %s",
@@ -357,7 +363,9 @@ class PositionMonitor:
         self._consecutive_timeout_count = 0
         self._consecutive_exception_count = 0
 
-        # Step 3: Compute virtual positions
+        # Step 3: Compute virtual positions, with every fill received so far
+        if self._apply_broker_events is not None:
+            await self._apply_broker_events()
         virtual = compute_net_virtual_positions(
             self._ledger,
             self._physical_identity_map,
@@ -399,6 +407,13 @@ class PositionMonitor:
             self._physical_identity_map,
         )
 
+        await self._respond(classifications)
+
+        # Step 6: Update check time
+        self._last_check_time = datetime.now(UTC)
+
+    async def _respond(self, classifications: list[DiscrepancyClassification]) -> None:
+        """Log every discrepancy, and correct the ledger for those that are not a delay."""
         # Log per-symbol classification
         actionable: list[DiscrepancyClassification] = []
         for cls in classifications:
@@ -420,11 +435,31 @@ class PositionMonitor:
                 )
                 actionable.append(cls)
 
+        if actionable and self._apply_broker_events is not None:
+            actionable = await self._still_different(actionable)
         if actionable:
             await self._handle_external_close(actionable)
+            if self._apply_broker_events is not None:
+                await self._execution_manager.restore_protection()
 
-        # Step 6: Update check time
-        self._last_check_time = datetime.now(UTC)
+    async def _still_different(self, found: list[DiscrepancyClassification]) -> list[DiscrepancyClassification]:
+        """Compare once more before changing the ledger.
+
+        A fill of our own may have been on its way during the first
+        comparison. It is in the ledger by now.
+        """
+        await self._gateway.request_positions()
+        physical = await self._collect_positions()
+        if physical is None:
+            return []
+        if self._apply_broker_events is not None:
+            await self._apply_broker_events()
+        virtual = compute_net_virtual_positions(self._ledger, self._physical_identity_map)
+        deltas: dict[str, Decimal] = {}
+        for identity in physical.keys() | virtual.keys():
+            difference = physical.get(identity, Decimal("0")) - virtual.get(identity, Decimal("0"))
+            deltas[identity[0]] = deltas.get(identity[0], Decimal("0")) + difference
+        return [cls for cls in found if deltas.get(cls.symbol) == cls.delta]
 
     # ── Position Collection ──────────────────────────────────────────────
 
@@ -580,7 +615,7 @@ class PositionMonitor:
 
             try:
                 await self._gateway.request_executions(req_id, exec_filter)
-            except (RuntimeError, OSError) as exc:
+            except (IBKRError, RuntimeError, OSError) as exc:
                 logger.warning(
                     "request_executions() failed (attempt %d): %s",
                     attempt + 1,

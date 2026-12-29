@@ -190,6 +190,7 @@ async def _run_gateway(config: SystemConfig, config_path: Path) -> None:  # noqa
     )
     from src.execution.shutdown import ShutdownManager
     from src.execution.state.reconciliation import BootReconciler, ReconciliationResult
+    from src.execution.state.reconnection import watch_reconnections
     from src.execution.state.state import StatePersistence
     from src.execution.universe.universe_scheduler import EODRefreshTask, UniverseRebalanceScheduler
     from src.gateway.gateway import IBKRGateway
@@ -304,6 +305,7 @@ async def _run_gateway(config: SystemConfig, config_path: Path) -> None:  # noqa
                 state_persistence=state_persistence,
                 execution_manager=execution_manager,
                 kill_switch_event=kill_switch_event,
+                apply_broker_events=order_events.drain,
             )
             recon_result = await reconciler.run()
             if recon_result == ReconciliationResult.FAILED:
@@ -317,6 +319,7 @@ async def _run_gateway(config: SystemConfig, config_path: Path) -> None:  # noqa
                 recon_result.value,
                 extra=_DOMAIN,
             )
+            await execution_manager.restore_protection()
 
             # ── Feature 5.4: Kill Switch & Circuit Breakers ──────────
             # Load persisted HWM from previous session (if available)
@@ -391,6 +394,7 @@ async def _run_gateway(config: SystemConfig, config_path: Path) -> None:  # noqa
                     shutdown_event=shutdown_event,
                     symbol_adjustment_locks=symbol_adjustment_locks,
                     notifier=context.notifier,
+                    apply_broker_events=order_events.drain,
                 )
 
             position_app = create_position_app(command_handler)
@@ -514,6 +518,7 @@ async def _run_gateway(config: SystemConfig, config_path: Path) -> None:  # noqa
                                 await asyncio.wait_for(asyncio.shield(sd_task), timeout=5.0)
                         await feed_manager.stop()
                         api_server.should_exit = True
+                        reconnection_task.cancel()
 
                     async def _watch_broker_connection() -> None:
                         """Shut down when broker events can no longer arrive."""
@@ -539,6 +544,14 @@ async def _run_gateway(config: SystemConfig, config_path: Path) -> None:  # noqa
                         )
                         await shutdown_manager.initiate("full")
 
+                    reconnection_task = tg.create_task(
+                        watch_reconnections(
+                            gateway=gateway,
+                            reconciler=reconciler,
+                            execution_manager=execution_manager,
+                            daily_breaker=daily_breaker,
+                        )
+                    )
                     tg.create_task(_lifecycle_coordinator())
                     tg.create_task(_watch_broker_connection())
             except* asyncio.CancelledError:

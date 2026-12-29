@@ -21,6 +21,7 @@ from ibapi.order import Order
 from src.core.config import load_and_validate_config
 from src.core.contracts import EquityContract
 from src.execution.orders.execution import ExecutionManager
+from src.execution.orders.risk import DailyCircuitBreaker
 from src.execution.shutdown import ShutdownManager
 from src.execution.state.reconciliation import BootReconciler
 from tests.e2e.sim_broker import ET, SimBroker
@@ -111,6 +112,7 @@ class Atlas:
     def __init__(self) -> None:
         self.shutdown_manager: ShutdownManager | None = None
         self.execution_manager: ExecutionManager | None = None
+        self.daily_breaker: DailyCircuitBreaker | None = None
 
     @property
     def gateway(self) -> IBKRGateway:
@@ -227,7 +229,7 @@ class Harness:
         self.config: dict[str, Any] = yaml.safe_load((repo_root / REPO_CONFIG).read_text(encoding="utf-8"))
         self.config["storage"]["historical_data_path"] = str(folder / "historical")
         self.config["capital"]["strategy_weights"] = {}
-        self.config.setdefault("monitoring", {})["api_port"] = _free_port()
+        self.config.setdefault("monitoring", {})
         (folder / "src/strategy/implementations").mkdir(parents=True)
         self._capture(monkeypatch)
 
@@ -275,6 +277,7 @@ class Harness:
     def run(self, script: Callable[[Atlas], Awaitable[None]], *, timeout: float = 20.0) -> int:
         """Run one Atlas process while *script* drives it. Returns the exit code."""
         path = self.folder / "config.yaml"
+        self.config["monitoring"]["api_port"] = _free_port()  # a crashed process may still hold the last one
         path.write_text(yaml.safe_dump(self.config), encoding="utf-8")
         config = load_and_validate_config(path)
         self.atlas = Atlas()
@@ -316,6 +319,7 @@ class Harness:
         """Keep references to the objects ``_run_gateway`` builds, and plug in the plans."""
         original_shutdown = ShutdownManager.__init__
         original_execution = ExecutionManager.__init__
+        original_breaker = DailyCircuitBreaker.__init__
         original_register = ExecutionManager.register_strategy
 
         def shutdown_init(instance: ShutdownManager, *args: Any, **kwargs: Any) -> None:
@@ -325,6 +329,10 @@ class Harness:
         def execution_init(instance: ExecutionManager, *args: Any, **kwargs: Any) -> None:
             original_execution(instance, *args, **kwargs)
             self.atlas.execution_manager = instance
+
+        def breaker_init(instance: DailyCircuitBreaker, *args: Any, **kwargs: Any) -> None:
+            original_breaker(instance, *args, **kwargs)
+            self.atlas.daily_breaker = instance
 
         def register(instance: ExecutionManager, name: str, strategy: Any) -> None:
             method = "generate_portfolio" if hasattr(strategy, "generate_portfolio") else "generate_signals"
@@ -336,6 +344,7 @@ class Harness:
         monkeypatch.setattr(ShutdownManager, "__init__", shutdown_init)
         monkeypatch.setattr(ShutdownManager, "register_signal_handlers", lambda _self, _loop: None)
         monkeypatch.setattr(ExecutionManager, "__init__", execution_init)
+        monkeypatch.setattr(DailyCircuitBreaker, "__init__", breaker_init)
         monkeypatch.setattr(ExecutionManager, "register_strategy", register)
 
     # ── What tests assert on ─────────────────────────────────────────────

@@ -11,19 +11,21 @@ from __future__ import annotations
 import asyncio
 import logging
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from decimal import ROUND_DOWN, Decimal
 from typing import TYPE_CHECKING, Any
 
+from src.core.contracts import EquityContract
 from src.core.precision import to_execution_decimal
 from src.execution.orders.execution import OrderResult, to_tick
+from src.execution.orders.risk import BracketPolicy
 
 
 if TYPE_CHECKING:
-    from datetime import datetime
+    from collections.abc import Collection
 
     from src.core.types import SymbolPriceProvider
     from src.execution.orders.execution import AuditedOrder, ExecutionManager
-    from src.execution.orders.risk import BracketPolicy
 
 
 logger = logging.getLogger(__name__)
@@ -158,6 +160,54 @@ class PositionChanger:
                 logger.critical(
                     "Shutdown did not wait for %s. Check its stop and target.", task.get_name(), extra=_DOMAIN
                 )
+
+    async def restore_protection(self, exempt: Collection[str]) -> set[str]:
+        """Check that every position has stops and targets for exactly its size, and repair those that do not.
+
+        Exits left over from a crash are cancelled first. Returns the
+        strategies that still have a position without a stop.
+        """
+        unprotected: set[str] = set()
+        ledger = self._manager.ledger
+        held = {(name, symbol) for name, positions in ledger.get_all_positions().items() for symbol in positions}
+        ordered = {(order.strategy_name, order.symbol) for order in self._manager.working_orders()}
+        for strategy_name, symbol in sorted(held | ordered):
+            if strategy_name in exempt:
+                continue
+            position = ledger.get_position(strategy_name, symbol)
+            change = PositionChange(
+                strategy_name=strategy_name,
+                contract=EquityContract(symbol=symbol),
+                target=position.quantity,
+                last_price=position.avg_entry_price,
+                bar_close_time=datetime.now(UTC),
+                timeframe="1 day",
+                bracket_policy=BracketPolicy.MANDATORY,
+            )
+            async with self._locks.setdefault(change.key, asyncio.Lock()):
+                if change.key not in self._exits and not await self._repair(change):
+                    unprotected.add(strategy_name)
+        return unprotected
+
+    async def _repair(self, change: PositionChange) -> bool:
+        protection = self.current_protection(change) or self._last_protection(change)
+        if not self._working_entries(change):
+            closers = self._manager.working_orders(*change.key)
+            stops = sum((abs(_signed_remaining(o)) for o in closers if o.order_type == "STP"), _ZERO)
+            targets = sum((abs(_signed_remaining(o)) for o in closers if o.order_type == "LMT"), _ZERO)
+            too_many = stops > abs(self._held(change))
+            if too_many or stops != targets or any(not o.parent_id for o in closers):
+                logger.warning(
+                    "Replacing the orders on %s of %s: they do not match its position of %s",
+                    change.symbol,
+                    change.strategy_name,
+                    self._held(change),
+                    extra=_DOMAIN,
+                )
+                if not await self._cancel(closers):
+                    logger.critical("Their cancel was not confirmed. Check them in TWS.", extra=_DOMAIN)
+                    return False
+        return await self.protect(change, protection)
 
     # ── Opening ──────────────────────────────────────────────────────────
 
@@ -304,6 +354,21 @@ class PositionChanger:
                 targets[order.parent_id] = to_execution_decimal(order.limit_price)
         newest = max(stops.keys() & targets.keys(), default=None)
         return Protection(stops[newest], targets[newest], newest) if newest is not None else None
+
+    def _last_protection(self, change: PositionChange) -> Protection | None:
+        """The newest stop and target that a position ever had, for when none is working."""
+        closing = _action(-self._held(change))
+        stop = target = None
+        for order in self._manager.past_protection(*change.key):
+            if order.action != closing:
+                continue
+            if order.order_type == "STP" and stop is None and order.aux_price:
+                stop = to_execution_decimal(order.aux_price)
+            elif order.order_type == "LMT" and target is None and order.limit_price:
+                target = to_execution_decimal(order.limit_price)
+            if stop is not None and target is not None:
+                return Protection(stop, target, order.parent_id or -1)
+        return None
 
     async def protect(self, change: PositionChange, protection: Protection | None) -> bool:
         """Make sure stops cover the whole position. Returns whether they do."""

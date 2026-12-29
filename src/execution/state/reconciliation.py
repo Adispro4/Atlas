@@ -41,6 +41,7 @@ from src.execution.state._position_utils import (
 
 
 if TYPE_CHECKING:
+    from collections.abc import Awaitable, Callable
     from pathlib import Path
 
     from src.core.context import LiveContext
@@ -137,6 +138,10 @@ class BootReconciler:
         Timeout for each IBKR request (``reqPositions``, etc.).
     position_grace_period_sec : float
         Grace period after ``position_end`` for late-arriving events.
+    apply_broker_events : callable or None
+        Waits until every order event delivered so far is in the ledger and
+        the audit database. Without it, comparisons with the broker could
+        miss a fill that is still in the queue.
     """
 
     def __init__(  # noqa: PLR0913
@@ -151,6 +156,7 @@ class BootReconciler:
         *,
         request_timeout_sec: float = 30.0,
         position_grace_period_sec: float = 5.0,
+        apply_broker_events: Callable[[], Awaitable[None]] | None = None,
     ) -> None:
         self._context = context
         self._config = context.config
@@ -166,6 +172,8 @@ class BootReconciler:
         self._audit_db_path: Path | None = context.audit_db_path
         self._trading_mode: str = self._config.ibkr.trading_mode
 
+        self._apply_broker_events = apply_broker_events
+
         # Timeout configuration
         self._request_timeout_sec = request_timeout_sec
         self._position_grace_period_sec = position_grace_period_sec
@@ -173,6 +181,7 @@ class BootReconciler:
         # Temporary consumer queue for gateway events during reconciliation
         self._consumer_queue: asyncio.Queue[dict[str, Any]] = asyncio.Queue()
         self._consumer_registered: bool = False
+        self._booting: bool = True
 
         # Physical positions cache (populated by _reconcile_positions, read by _verify_after_adoption)
         self._last_physical_positions: dict[tuple[str, str, str, str], Decimal] = {}
@@ -205,7 +214,7 @@ class BootReconciler:
         Logs CRITICAL, writes incident journal, sets phase to ``crashed``,
         and raises ``SystemExit(1)``.
         """
-        if self._kill_switch_event is not None and self._kill_switch_event.is_set():
+        if self._booting and self._kill_switch_event is not None and self._kill_switch_event.is_set():
             logger.critical(
                 "Kill switch activated during boot reconciliation — aborting",
                 extra=_DOMAIN_CORE,
@@ -536,13 +545,20 @@ class BootReconciler:
 
     # ── Order Reconciliation (Layer 4) ───────────────────────────────────
 
+    async def _catch_up(self) -> None:
+        """Wait until the ledger and audit database reflect every event received."""
+        if self._apply_broker_events is not None:
+            await self._apply_broker_events()
+
     async def _reconcile_orders(self) -> list[_UnmatchedOrder]:
         """Match local audit records against broker-reported open orders.
 
         Steps:
-        1. Burn ``PENDING_SUBMIT`` orders with no ``perm_id``.
-        2. Request open orders from the broker.
-        3. Match local ``SUBMITTED``/``PARTIAL_FILL`` records by ``perm_id``.
+        1. Request open orders from the broker.
+        2. At boot, burn ``PENDING_SUBMIT`` orders with no ``perm_id``. This
+           comes after step 1, because an order that did arrive before a
+           crash has a ``perm_id`` by then.
+        3. Match working local records by ``perm_id``.
         4. Update matched records, collect unmatched for fill recovery.
         5. Log unknown broker orders.
 
@@ -552,15 +568,17 @@ class BootReconciler:
             Local records with no matching broker order (candidates
             for downtime fill recovery).
         """
-        self._execution_manager.mark_burned_orders()
-
         self._check_kill_switch()
+        requested_at = datetime.now(UTC).isoformat()
         await self._gateway.request_open_orders()
         events = await self._collect_events("open_order_end")
+        await self._catch_up()
+        if self._booting:
+            self._execution_manager.mark_burned_orders()
 
         broker_orders, broker_by_perm_id = self._parse_broker_orders(events)
 
-        local_records = self._query_active_audit_records()
+        local_records = self._query_active_audit_records(requested_at)
 
         matched_perm_ids, unmatched = self._match_orders_by_perm_id(
             local_records,
@@ -580,33 +598,36 @@ class BootReconciler:
         Returns (broker_orders_by_order_id, broker_orders_by_perm_id).
         """
         broker_orders: dict[int, dict[str, Any]] = {}
-        order_statuses: dict[int, dict[str, Any]] = {}
+        order_statuses: list[dict[str, Any]] = []
         for ev in events:
             if ev.get("type") == "open_order":
                 if self._validate_open_order_event(ev):
                     broker_orders[ev.get("order_id", 0)] = ev
             elif ev.get("type") == "order_status":
-                order_statuses[ev.get("order_id", 0)] = ev
+                order_statuses.append(ev)
 
         broker_by_perm_id: dict[int, dict[str, Any]] = {}
-        for order_id, status_ev in order_statuses.items():
+        # Order IDs repeat between API clients, so they cannot serve as the key.
+        for status_ev in order_statuses:
             perm_id = status_ev.get("perm_id")
             if perm_id is not None and perm_id != 0:
                 broker_by_perm_id[perm_id] = {
-                    **broker_orders.get(order_id, {}),
+                    **broker_orders.get(status_ev.get("order_id", 0), {}),
                     **status_ev,
                 }
 
         return broker_orders, broker_by_perm_id
 
-    def _query_active_audit_records(self) -> list[tuple[Any, ...]]:
-        """Query the audit DB for SUBMITTED/PARTIAL_FILL order records."""
+    def _query_active_audit_records(self, submitted_before: str) -> list[tuple[Any, ...]]:
+        """Working orders that the broker must have known about when it was asked."""
         conn = self._get_audit_conn()
         try:
             cursor = conn.execute(
                 "SELECT order_id, perm_id, strategy_name, symbol, status, "
                 "filled_qty, remaining_qty, avg_fill_price "
-                "FROM order_audit WHERE status IN ('SUBMITTED', 'PARTIAL_FILL')"
+                "FROM order_audit WHERE status IN ('SUBMITTED', 'PARTIAL_FILL', 'PENDING_CANCEL') "
+                "AND COALESCE(submitted_at, created_at) < ?",
+                (submitted_before,),
             )
             return cursor.fetchall()
         finally:
@@ -702,7 +723,7 @@ class BootReconciler:
             }
             internal_status = status_map.get(broker_status, "SUBMITTED")
             conn.execute(
-                "UPDATE order_audit SET filled_qty = ?, remaining_qty = ?, "
+                "UPDATE order_audit SET filled_qty = MAX(filled_qty, ?), remaining_qty = MIN(remaining_qty, ?), "
                 "avg_fill_price = ?, status = ?, last_updated_at = ? "
                 "WHERE order_id = ?",
                 (broker_filled, broker_remaining, broker_avg_price, internal_status, now_iso, order_id),
@@ -732,237 +753,61 @@ class BootReconciler:
         self,
         unmatched: list[_UnmatchedOrder],
     ) -> None:
-        """Attempt to recover fills that occurred during downtime.
+        """Apply every execution that the ledger does not have yet.
 
-        Requests execution reports from the broker, matches them against
-        unmatched local orders by ``PermId``, and applies recovered
-        fills to the virtual ledger.
+        Each execution counts once, however often it is reported, so all of
+        today's are requested: also those of orders that are still working.
+        TWS reports no older ones, which the position check then finds.
 
         Parameters
         ----------
         unmatched : list[_UnmatchedOrder]
             Orders from ``_reconcile_orders()`` that had no matching
-            open order on the broker.
+            open order on the broker. Those without a fill are marked
+            as cancelled.
         """
-        if not unmatched:
-            logger.info("No unmatched orders — skipping downtime fill recovery", extra=_DOMAIN_ORDER)
-            return
-
-        unmatched_by_perm_id: dict[int, _UnmatchedOrder] = {u.perm_id: u for u in unmatched if u.perm_id != 0}
-
-        last_heartbeat = self._resolve_heartbeat_time()
-
         self._check_kill_switch()
-        exec_events, commission_reports = await self._request_and_parse_executions(last_heartbeat)
+        for event in await self._request_executions():
+            if event.get("type") == "commission_report":
+                self._execution_manager.apply_commission(event["exec_id"], event["commission"])
+            elif event.get("type") == "exec_details" and self._validate_exec_details_event(event):
+                self._apply_execution(event)
+        await self._catch_up()
+        self._mark_unresolvable(unmatched)
 
-        fills_by_perm_id = self._group_fills_by_perm_id(exec_events)
+    def _apply_execution(self, event: dict[str, Any]) -> None:
+        if self._execution_manager.apply_execution(event):
+            logger.warning(
+                "Recovered fill that was missed: symbol=%s side=%s shares=%s price=%s exec_id=%s",
+                event.get("contract", {}).get("symbol"),
+                event["side"],
+                event["shares"],
+                event["price"],
+                event.get("exec_id"),
+                extra=_DOMAIN_ORDER,
+            )
+        elif (
+            self._execution_manager.find_order(
+                order_id=event.get("order_id", 0), perm_id=event["perm_id"], client_id=event.get("client_id")
+            )
+            is None
+        ):
+            logger.warning(
+                "Execution report for unknown PermId=%d: not an Atlas order, ignoring",
+                event["perm_id"],
+                extra=_DOMAIN_ORDER,
+            )
 
-        recovered_perm_ids = self._apply_all_recovered_fills(
-            fills_by_perm_id,
-            unmatched_by_perm_id,
-            commission_reports,
-        )
-
-        remaining = [u for u in unmatched if u.perm_id not in recovered_perm_ids]
-        self._mark_unresolvable(remaining)
-
-    def _resolve_heartbeat_time(self) -> str:
-        """Resolve the last heartbeat time for execution filter."""
-        ss = self._state_persistence.get_session_state()
-        if ss is None:
-            return ""
-        raw_time = ss.get("last_heartbeat_time", "")
-        if not raw_time:
-            return ""
-        try:
-            dt = datetime.fromisoformat(str(raw_time))
-            return dt.strftime("%Y%m%d-%H:%M:%S")
-        except (ValueError, TypeError):
-            return ""
-
-    async def _request_and_parse_executions(
-        self,
-        last_heartbeat: str,
-    ) -> tuple[list[dict[str, Any]], dict[str, dict[str, Any]]]:
-        """Request execution reports from broker and parse results.
-
-        Returns (exec_detail_events, commission_reports_by_exec_id).
-
-        Raises
-        ------
-        TimeoutError
-            Propagated if the caller needs to handle unresolvable orders.
-        """
-        req_id = self._context.request_id_dispenser.next()
-
+    async def _request_executions(self) -> list[dict[str, Any]]:
+        """Ask the broker for today's executions and commissions."""
         from ibapi.execution import ExecutionFilter
 
-        exec_filter = ExecutionFilter()
-        exec_filter.time = last_heartbeat
-
-        await self._gateway.request_executions(req_id=req_id, exec_filter=exec_filter)
-        events = await self._collect_events("exec_details_end")
-
-        exec_events: list[dict[str, Any]] = []
-        commission_reports: dict[str, dict[str, Any]] = {}
-        for ev in events:
-            if ev.get("type") == "exec_details" and self._validate_exec_details_event(ev):
-                exec_events.append(ev)
-            elif ev.get("type") == "commission_report":
-                exec_id = ev.get("exec_id", "")
-                if exec_id:
-                    commission_reports[exec_id] = ev
-
-        return exec_events, commission_reports
-
-    @staticmethod
-    def _group_fills_by_perm_id(
-        exec_events: list[dict[str, Any]],
-    ) -> dict[int, list[dict[str, Any]]]:
-        """Group execution events by PermId for sequential application."""
-        fills_by_perm_id: dict[int, list[dict[str, Any]]] = {}
-        for ev in exec_events:
-            perm_id = ev.get("perm_id", 0)
-            if perm_id not in fills_by_perm_id:
-                fills_by_perm_id[perm_id] = []
-            fills_by_perm_id[perm_id].append(ev)
-        return fills_by_perm_id
-
-    def _apply_all_recovered_fills(
-        self,
-        fills_by_perm_id: dict[int, list[dict[str, Any]]],
-        unmatched_by_perm_id: dict[int, _UnmatchedOrder],
-        commission_reports: dict[str, dict[str, Any]],
-    ) -> set[int]:
-        """Apply recovered fills for all matched PermIds.
-
-        Returns the set of PermIds that were successfully recovered.
-        """
-        recovered_perm_ids: set[int] = set()
-        for perm_id, fills in fills_by_perm_id.items():
-            if perm_id not in unmatched_by_perm_id:
-                logger.warning(
-                    "Execution report for unknown PermId=%d — not in unmatched set, ignoring",
-                    perm_id,
-                    extra=_DOMAIN_ORDER,
-                )
-                continue
-
-            order_info = unmatched_by_perm_id[perm_id]
-            recovered_perm_ids.add(perm_id)
-
-            for fill_ev in fills:
-                self._apply_recovered_fill(order_info, fill_ev, commission_reports)
-
-        return recovered_perm_ids
-
-    def _apply_recovered_fill(
-        self,
-        order_info: _UnmatchedOrder,
-        fill_ev: dict[str, Any],
-        commission_reports: dict[str, dict[str, Any]],
-    ) -> None:
-        """Apply a single recovered fill to the virtual ledger and persist."""
-        shares = fill_ev.get("shares", 0.0)
-        price = fill_ev.get("price", 0.0)
-        side = fill_ev.get("side", "")
-        exec_id = fill_ev.get("exec_id", "")
-        perm_id = fill_ev.get("perm_id", 0)
-
-        fill_qty_decimal = to_execution_decimal(shares)
-        if side in ("SLD", "SELL"):
-            fill_qty_decimal = -fill_qty_decimal
-
-        fill_price_decimal = to_execution_decimal(price)
-        now = datetime.now(UTC)
-
-        updated_position = self._ledger.on_fill(
-            strategy_name=order_info.strategy_name,
-            symbol=order_info.symbol,
-            fill_qty=fill_qty_decimal,
-            fill_price=fill_price_decimal,
-            perm_id=perm_id,
-            timestamp=now,
-        )
-
-        commission = Decimal("0")
-        realized_pnl_delta = Decimal("0")
-        cr = commission_reports.get(exec_id)
-        if cr is not None:
-            commission = to_execution_decimal(cr.get("commission", 0.0))
-            realized_pnl_delta = to_execution_decimal(cr.get("realized_pnl", 0.0))
-        else:
-            logger.debug(
-                "No commission report for exec_id=%s — using zero commission",
-                exec_id,
-                extra=_DOMAIN_ORDER,
-            )
-
-        trade_side = "SELL" if fill_qty_decimal < Decimal("0") else "BUY"
-        try:
-            self._state_persistence.persist_fill(
-                updated_position,
-                trade_time=now,
-                side=trade_side,
-                fill_qty=fill_qty_decimal,
-                fill_price=fill_price_decimal,
-                perm_id=perm_id,
-                commission=commission,
-                realized_pnl_delta=realized_pnl_delta,
-            )
-        except (sqlite3.Error, OSError) as exc:
-            logger.warning(
-                "Failed to persist recovered fill for strategy=%s symbol=%s perm_id=%d: %s",
-                order_info.strategy_name,
-                order_info.symbol,
-                perm_id,
-                exc,
-                extra=_DOMAIN_ORDER,
-            )
-
-        self._update_audit_for_fill(order_info, perm_id, shares, price)
-
-        logger.info(
-            "Recovered downtime fill: strategy=%s symbol=%s perm_id=%d qty=%s price=%s side=%s",
-            order_info.strategy_name,
-            order_info.symbol,
-            perm_id,
-            fill_qty_decimal,
-            fill_price_decimal,
-            trade_side,
-            extra=_DOMAIN_ORDER,
-        )
-
-    def _update_audit_for_fill(
-        self,
-        order_info: _UnmatchedOrder,
-        perm_id: int,
-        shares: float,
-        price: float,
-    ) -> None:
-        """Update audit record after a recovered fill."""
-        conn = self._get_audit_conn()
-        try:
-            now_iso = datetime.now(UTC).isoformat()
-            conn.execute(
-                "UPDATE order_audit SET status = 'FILLED', filled_qty = ?, "
-                "remaining_qty = 0, avg_fill_price = ?, last_updated_at = ? "
-                "WHERE order_id = ? OR perm_id = ?",
-                (float(shares), float(price), now_iso, order_info.order_id, perm_id),
-            )
-            conn.commit()
-        except sqlite3.Error as exc:
-            logger.warning(
-                "Failed to update audit for recovered fill order_id=%d: %s",
-                order_info.order_id,
-                exc,
-                extra=_DOMAIN_ORDER,
-            )
-        finally:
-            conn.close()
+        req_id = self._context.request_id_dispenser.next()
+        await self._gateway.request_executions(req_id=req_id, exec_filter=ExecutionFilter())
+        return await self._collect_events("exec_details_end")
 
     def _mark_unresolvable(self, orders: list[_UnmatchedOrder]) -> None:
-        """Mark unrecovered orders as CANCELLED in the audit DB."""
+        """Mark orders that the broker no longer works, and that did not fill, as CANCELLED."""
         if not orders:
             return
 
@@ -970,12 +815,14 @@ class BootReconciler:
         try:
             now_iso = datetime.now(UTC).isoformat()
             for order in orders:
-                conn.execute(
+                changed = conn.execute(
                     "UPDATE order_audit SET status = 'CANCELLED', "
                     "rejection_reason = 'cancelled_during_downtime', "
-                    "last_updated_at = ? WHERE order_id = ?",
+                    "last_updated_at = ? WHERE order_id = ? AND status IN ('SUBMITTED', 'PARTIAL_FILL', 'PENDING_CANCEL')",
                     (now_iso, order.order_id),
                 )
+                if not changed.rowcount:
+                    continue  # it filled or was cancelled, and the audit database knows by now
                 logger.warning(
                     "Unresolvable order marked CANCELLED: order_id=%d perm_id=%d strategy=%s symbol=%s",
                     order.order_id,
@@ -1015,6 +862,7 @@ class BootReconciler:
             "position_end",
             grace_period_sec=self._position_grace_period_sec,
         )
+        await self._catch_up()
 
         # Build physical position dict from broker events
         physical: dict[tuple[str, str, str, str], Decimal] = {}
@@ -1449,6 +1297,9 @@ class BootReconciler:
             # Step 9: Position reconciliation
             self._check_kill_switch()
             discrepancies = await self._reconcile_positions()
+            if discrepancies and self._apply_broker_events is not None:
+                # A fill may have arrived after the broker listed its positions, so look once more.
+                discrepancies = await self._reconcile_positions()
 
             # Step 10: Policy enforcement
             if discrepancies:
@@ -1515,9 +1366,9 @@ class BootReconciler:
 
         except SystemExit:
             raise  # Kill switch — propagate
-        except (IBKRConnectionError, TimeoutError) as exc:
+        except (IBKRConnectionError, TimeoutError, sqlite3.Error) as exc:
             logger.critical(
-                "Reconciliation failed due to connection/timeout error: %s",
+                "Reconciliation failed due to connection, timeout or database error: %s",
                 exc,
                 extra=_DOMAIN_CORE,
             )
@@ -1565,6 +1416,21 @@ class BootReconciler:
             )
 
         return result
+
+    async def recheck_orders(self) -> None:
+        """Catch up with orders and fills after the connection was lost and came back.
+
+        Positions are left to the position monitor.
+        """
+        self._booting = False
+        self._consumer_queue = asyncio.Queue()
+        self._gateway.register_consumer(
+            name="order_recheck", queue=self._consumer_queue, event_types=self._RECONCILIATION_EVENT_TYPES
+        )
+        try:
+            await self._recover_downtime_fills(await self._reconcile_orders())
+        finally:
+            self._gateway.deregister_consumer("order_recheck")
 
     # ── Notification Utility ─────────────────────────────────────────────
 
