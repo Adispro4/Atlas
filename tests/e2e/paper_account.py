@@ -22,6 +22,9 @@ CLIENT_ID = 88
 
 _TIMEOUT_SECONDS = 15.0
 
+_ORDER_ID_GAP = 500
+"""TWS refuses an order ID that another client used, and Atlas counts up from the same number."""
+
 
 @dataclass(frozen=True)
 class OpenOrder:
@@ -75,7 +78,7 @@ class PaperAccount(EWrapper, EClient):  # type: ignore[misc]
         self._accounts_known.set()
 
     def nextValidId(self, orderId: int) -> None:  # noqa: N802, N803
-        self._next_order_id = orderId
+        self._next_order_id = orderId + _ORDER_ID_GAP
         self._ready.set()
 
     def position(self, account: str, contract: Any, position: Any, avgCost: float) -> None:  # noqa: N803
