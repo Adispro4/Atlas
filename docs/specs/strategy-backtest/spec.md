@@ -71,6 +71,13 @@ All read in the code. B1 to B3: existing backtests differ from live. B4 to B8: w
 - R22. IF a run made no trade, THEN it SHALL NOT be promoted. This covers `sma_crossover` and `rsi_mean_reversion`, which always return 0. Templates in the strategy builder take their place.
 - R23. Each run SHALL save which days were unseen during development. The number of parameter combinations that were tried for a strategy SHALL be saved with its run and its release.
 
+**Other symbols, test windows and data** (from Adam's comments on the dashboard plan)
+
+- R43. A strategy SHALL be able to read closed bars of symbols it does not trade. It names them in `extra_symbols`, and the runner sets `self.other_bars` before each call, as it does with the position. For each symbol only sessions that were complete at the time of the run count: a London strategy that runs at 07:15 sees the US close of the evening before. Bar checks and the fingerprint cover these symbols. They do not count for the rule of one fund per index.
+- R44. A run SHALL take a start date from which it trades, and load the bars before it that the warm-up needs. IF they are missing, THEN it SHALL say so and start later.
+- R45. Each run SHALL store the provider of its prices for every symbol. A run on other than IBKR's prices is allowed, but SHALL NOT be the one behind a release.
+- R46. Each run SHALL store the fingerprint of the exact strategy it tested. `promote` SHALL refuse if a required stage was done on another one.
+
 **Checks on daily bars**
 
 - R40. Before a strategy sees them, daily bars SHALL be checked by one function in `src/core/bar_checks.py`, live and in the backtest: a session is missing; high is below low, or open or close lies outside them; the price changes by more than a limit that can be set per symbol (default 25%) in a day; new bars differ from the stored history in a way that points to a split.
@@ -78,7 +85,7 @@ All read in the code. B1 to B3: existing backtests differ from live. B4 to B8: w
 
 **Comparing paper with the backtest**
 
-- R42. The backtester SHALL be able to run a release over the days it has traded, starting from its position, capital and entry prices on the first day, and give signals, orders and trades that can be matched with `strategy_signals`, `order_audit` and `strategy_trades`.
+- R42. The backtester SHALL be able to run a release over the days it has traded, starting from its position, capital and entry prices on the first day, with the changes of weight and size that were made meanwhile, such as a halving after a large fall, and give signals, orders and trades that can be matched with `strategy_signals`, `order_audit` and `strategy_trades`.
 
 **Currency**
 
@@ -175,6 +182,7 @@ Capital weights are not part of a release. They change how large the trades are,
 
 **Contract changes for strategies**
 
+- `BaseStrategy.extra_symbols: list[str]`, default empty, and `other_bars`, set by the runner.
 - `BaseStrategy.exit_reason(df) -> str | None`, default `None`. It may use `self.position`.
 
 - `SignalOutput.capital_share: float | None`, above 0 and up to 1. With it, `target_position_size` is only used to tell opening from closing. Live and backtest turn it into shares with the allocated capital of that morning.
@@ -212,11 +220,11 @@ Capital weights are not part of a release. They change how large the trades are,
 - [ ] 3. `[opus]` Universe strategies and several strategies at once. R7
 - [ ] 4. `[opus]` Same-as-live test through `live.py`
 - [ ] 4b. `[opus]` Checks on daily bars, live and backtest. R40, R41
-- [ ] 5. `[sonnet]` Tables, saving, progress, command. R12 to R14
+- [ ] 5. `[sonnet]` Tables, saving, progress, command. R12 to R14, R44 to R46
 
 **Stage 2: strategies that can be promoted**
 
-- [ ] 6. `[opus]` Parameters, share of capital, position view, closing rule, live and backtest. R18 to R20, R24 to R27
+- [ ] 6. `[opus]` Parameters, share of capital, position view, closing rule, live and backtest. R18 to R20, R24 to R27. The interface of R43; the dashboard plan builds the live side of it
 - [ ] 7. `[sonnet]` Refuse old ad-hoc files and runs without trades. R21, R22
 
 **Stage 3: only tested strategies trade**
@@ -237,7 +245,7 @@ Tasks 2 to 4 go to Opus although they are research code, because their purpose i
 | C | What closes a position | The stop-loss, target or closing rule of the strategy. A zero signal does not, unless there is no closing logic at all (Adam) |
 | D | What may trade | Only what was tested in exactly the same form, with no way around it (Adam) |
 | E | Capital weights | Not part of the tested form, because adding a strategy changes all of them. Set by me |
-| F | Stages before a strategy trades | Order (Adam): this backtest, always; walk-forward, if ranges of parameters were tried; paper trading, always before live. The marks are defined in the dashboard plan, section 7 (its R69 to R77). To paper: the confidence score on days the strategy was not developed on, and no overfitting flag. To live: 30 trading days, 10 complete trades for daily strategies or 3 for weekly ones, and no unexplained difference from the backtest over the same days. Profit on paper is not a mark |
+| F | Stages before a strategy trades | Order (Adam): this backtest, always; walk-forward, if ranges of parameters were tried; paper trading, always before live. The marks are defined in the dashboard plan, section 7 (its R69 to R77). To paper: the confidence score on days the strategy was not developed on, and no overfitting flag. To live: 30 trading days, a number of complete trades that comes from the strategy's own backtest and is stored in the release, and no unexplained difference from the backtest over the same days. Profit on paper is not a mark |
 
 A and B were recommended and not changed by Adam.
 
