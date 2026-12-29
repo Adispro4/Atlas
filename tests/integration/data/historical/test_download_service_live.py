@@ -226,7 +226,7 @@ def test_service_single_symbol_download(
 
     # --- Parquet file existence ---
     bar_size_compact = _BAR_SIZE.replace(" ", "")
-    parquet_dir = storage_root / "historical" / "STK" / _SYMBOL / bar_size_compact
+    parquet_dir = storage_root / "STK" / _SYMBOL / bar_size_compact
     assert parquet_dir.exists(), f"Expected directory {parquet_dir} was not created."
 
     parquet_files = list(parquet_dir.glob("*.parquet"))
@@ -416,7 +416,7 @@ def test_service_multi_symbol_four_hour_batch(
         )
 
         # Parquet file must exist for this symbol.
-        parquet_dir = storage_root / "historical" / "STK" / symbol / bar_size_compact
+        parquet_dir = storage_root / "STK" / symbol / bar_size_compact
         assert parquet_dir.exists(), f"[{symbol}] Expected Parquet directory {parquet_dir} was not created."
         parquet_files = list(parquet_dir.glob("*.parquet"))
         assert len(parquet_files) == 1, (

@@ -1,8 +1,8 @@
 """Live integration tests for options historical data downloads — AAPL calls.
 
 Downloads OHLCV (TRADES) and Implied Volatility (OPTION_IMPLIED_VOLATILITY)
-bars for a mini options chain: AAPL Dec 2026 calls at 5 strikes near
-the money (285, 290, 295, 300, 305 — centred around AAPL ~$299).
+bars for a mini options chain: AAPL calls at the 5 listed strikes nearest the
+money, about three months from expiry. The test asks IBKR which contracts exist.
 
 What this tests
 ---------------
@@ -44,6 +44,7 @@ from __future__ import annotations
 
 import os
 import zoneinfo
+from collections import Counter
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
@@ -64,18 +65,17 @@ pytestmark = pytest.mark.live_connection
 
 
 # ---------------------------------------------------------------------------
-# Contract constants -- AAPL Dec 2026 calls
+# Contract constants
 # ---------------------------------------------------------------------------
 
 _SYMBOL: str = "AAPL"
 _EXCHANGE: str = "SMART"
 _CURRENCY: str = "USD"
-_EXPIRY: str = "20261218"
 _RIGHT: str = "C"  # Calls
 _MULTIPLIER: str = "100"
 
-# 5 near-the-money strikes centred around the current AAPL price (~$299)
-_STRIKES: list[float] = [285.0, 290.0, 295.0, 300.0, 305.0]
+# Which of the listed strikes to use, counted from the one at the money
+_OFFSETS: list[int] = [-2, -1, 0, 1, 2]
 
 # Default bar size for options (daily is most reliable -- intraday options
 # have very sporadic volume at individual strikes)
@@ -113,21 +113,29 @@ def _make_research_client(config: IBKRConfig) -> ResearchClient:
     )
 
 
-def _make_option_contract(strike: float) -> Contract:
-    """Return an ibapi Contract for an AAPL call option at the given strike.
+@pytest.fixture(scope="module")
+def calls() -> dict[int, Contract]:
+    """AAPL calls about three months from expiry, by their distance in strikes from the money."""
+    stock = Contract()
+    stock.symbol, stock.secType, stock.exchange, stock.currency = _SYMBOL, "STK", _EXCHANGE, _CURRENCY
+    chain = Contract()
+    chain.symbol, chain.secType, chain.exchange, chain.currency = _SYMBOL, "OPT", _EXCHANGE, _CURRENCY
+    chain.right, chain.multiplier = _RIGHT, _MULTIPLIER
+    chain.lastTradeDateOrContractMonth = f"{datetime.now(UTC) + timedelta(days=90):%Y%m}"
 
-    Uses the Dec 2026 expiry (20261218) with SMART routing.
-    """
-    c = Contract()
-    c.symbol = _SYMBOL
-    c.secType = "OPT"
-    c.exchange = _EXCHANGE
-    c.currency = _CURRENCY
-    c.lastTradeDateOrContractMonth = _EXPIRY
-    c.strike = strike
-    c.right = _RIGHT
-    c.multiplier = _MULTIPLIER
-    return c
+    with _make_research_client(_load_ibkr_config()) as client:
+        bars = client.fetch_historical_data(
+            contract=stock, end_datetime="", duration_str="5 D", bar_size="1 day", what_to_show="TRADES", use_rth=1
+        )
+        listed = [details.contract for details in client.fetch_contract_details(chain)]
+
+    # The monthly expiry has the most strikes.
+    expiry, _count = Counter(c.lastTradeDateOrContractMonth for c in listed).most_common(1)[0]
+    by_strike = {c.strike: c for c in listed if c.lastTradeDateOrContractMonth == expiry}
+    strikes = sorted(by_strike)
+    price = bars[-1]["close"]
+    middle = min(range(len(strikes)), key=lambda n: abs(strikes[n] - price))
+    return {offset: by_strike[strikes[middle + offset]] for offset in _OFFSETS}
 
 
 def _date_range() -> tuple[datetime, datetime]:
@@ -173,17 +181,17 @@ def _date_range() -> tuple[datetime, datetime]:
 
 
 @pytest.mark.live_connection
-def test_option_trades_returns_bars() -> None:
+def test_option_trades_returns_bars(calls: dict[int, Contract]) -> None:
     """fetch_historical_data() for an AAPL call with whatToShow=TRADES.
 
     Verifies:
-    - At least one daily bar is returned for the 200-strike call.
+    - At least one daily bar is returned for the call at the money.
     - All canonical keys are present in every bar dict.
     - Prices are positive (options have positive premium).
     - Timestamps are UTC-aware and chronologically ordered.
     """
     config = _load_ibkr_config()
-    contract = _make_option_contract(strike=200.0)
+    contract = calls[0]
 
     with _make_research_client(config) as client:
         bars = client.fetch_historical_data(
@@ -196,7 +204,7 @@ def test_option_trades_returns_bars() -> None:
         )
 
     assert len(bars) >= 1, (
-        "AAPL 200C Dec 2026 returned no TRADES bars. Ensure paper TWS has US equity options market data subscription."
+        "The AAPL call at the money returned no TRADES bars. Ensure paper TWS has US equity options market data subscription."
     )
 
     for bar in bars:
@@ -215,16 +223,16 @@ def test_option_trades_returns_bars() -> None:
 
 
 @pytest.mark.live_connection
-def test_option_iv_returns_bars() -> None:
+def test_option_iv_returns_bars(calls: dict[int, Contract]) -> None:
     """fetch_historical_data() with whatToShow=OPTION_IMPLIED_VOLATILITY.
 
     Verifies:
-    - At least one daily IV bar is returned for the 200-strike call.
+    - At least one daily IV bar is returned for the call at the money.
     - The OHLCV "prices" in IV bars are actually IV values (between 0 and 5.0).
     - IV values are positive (options always have positive implied vol).
     """
     config = _load_ibkr_config()
-    contract = _make_option_contract(strike=200.0)
+    contract = calls[0]
 
     with _make_research_client(config) as client:
         bars = client.fetch_historical_data(
@@ -237,7 +245,7 @@ def test_option_iv_returns_bars() -> None:
         )
 
     assert len(bars) >= 1, (
-        "AAPL 200C Dec 2026 returned no IV bars. Ensure paper TWS has US equity options market data subscription."
+        "The AAPL call at the money returned no IV bars. Ensure paper TWS has US equity options market data subscription."
     )
 
     for bar in bars:
@@ -256,8 +264,8 @@ def test_option_iv_returns_bars() -> None:
 
 
 @pytest.mark.live_connection
-@pytest.mark.parametrize("strike", _STRIKES, ids=[f"C{int(s)}" for s in _STRIKES])
-def test_multi_strike_trades_and_iv(strike: float) -> None:
+@pytest.mark.parametrize("offset", _OFFSETS)
+def test_multi_strike_trades_and_iv(offset: int, calls: dict[int, Contract]) -> None:
     """Download both TRADES and IV daily bars for each strike in the mini chain.
 
     Each strike opens its own ResearchClient connection and makes two
@@ -271,8 +279,8 @@ def test_multi_strike_trades_and_iv(strike: float) -> None:
     - Both data types can be fetched for the same contract in one session
     """
     config = _load_ibkr_config()
-    contract = _make_option_contract(strike=strike)
-    strike_label = f"AAPL {_EXPIRY} {int(strike)}C"
+    contract = calls[offset]
+    strike_label = f"AAPL {contract.lastTradeDateOrContractMonth} {contract.strike:g}C"
 
     with _make_research_client(config) as client:
         # Request 1: OHLCV premium bars
@@ -323,9 +331,10 @@ def test_multi_strike_trades_and_iv(strike: float) -> None:
 
 
 @pytest.mark.live_connection
-@pytest.mark.parametrize("strike", _STRIKES, ids=[f"C{int(s)}" for s in _STRIKES])
+@pytest.mark.parametrize("offset", _OFFSETS)
 def test_persistent_options_download(
-    strike: float,
+    offset: int,
+    calls: dict[int, Contract],
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     """Download TRADES + IV daily bars for each strike, merge into one DataFrame.
@@ -348,8 +357,8 @@ def test_persistent_options_download(
 
     _PERSISTENT_STORAGE_ROOT.mkdir(parents=True, exist_ok=True)
     config = _load_ibkr_config()
-    contract = _make_option_contract(strike=strike)
-    strike_label = f"C{int(strike)}_{_EXPIRY}"
+    contract = calls[offset]
+    strike_label = f"C{contract.strike:g}_{contract.lastTradeDateOrContractMonth}"
 
     with _make_research_client(config) as client:
         # Pass 1: OHLCV premium bars

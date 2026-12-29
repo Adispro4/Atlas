@@ -25,8 +25,8 @@ Running:
     pytest tests/integration/data/historical/test_live_normalization.py -m live_connection --run-live -v -s
 
 Inspecting results after run:
-    dir data\\verification_normalization\\historical\\stk\\AAPL\\5mins
-    python -c "import pandas as pd; df = pd.read_parquet('data/verification_normalization/historical/stk/AAPL/5mins'); print(f'Shape: {df.shape}'); print(df.tail(10))"
+    dir data\\verification_normalization\\STK\\AAPL\\5mins
+    python -c "import pandas as pd; df = pd.read_parquet('data/verification_normalization/STK/AAPL/5mins'); print(f'Shape: {df.shape}'); print(df.tail(10))"
     python -c "import sqlite3; conn = sqlite3.connect('data/verification_normalization/metadata.sqlite'); print(conn.execute('SELECT COUNT(*) FROM data_gaps').fetchone()); print(conn.execute('SELECT * FROM trading_schedule').fetchall())"
 
 Requirement Trace: Req 1.1, 2.1, 3.1, 4.1, 6.1, 7.1, NFR-4, NFR-6
@@ -299,14 +299,14 @@ def test_live_download_and_normalize_pipeline(capsys: pytest.CaptureFixture[str]
     # -- Print human-readable summary --
     with capsys.disabled():
         print("\n" + "=" * 70)
-        print("LIVE NORMALIZATION TEST — RESULTS SUMMARY")
+        print("LIVE NORMALIZATION TEST - RESULTS SUMMARY")
         print("=" * 70)
         print(f"  Download status:          {contract_result.status}")
         print(f"  Bars downloaded:          {contract_result.bars_downloaded}")
         print(f"  Trading schedule (first 80): {trading_hours[:80]}")
         print(f"  Timezone:                 {timezone_id}")
         print(f"  Pre-norm shape:           {pre_norm_shape}")
-        print(f"  Pre-norm date range:      {pre_norm_date_range[0]} → {pre_norm_date_range[1]}")
+        print(f"  Pre-norm date range:      {pre_norm_date_range[0]} -> {pre_norm_date_range[1]}")
         print(f"  Gaps detected:            {norm_result.gaps_detected}")
         print(f"  Placeholders inserted:    {norm_result.placeholders_inserted}")
         print(f"  Post-norm shape:          {post_norm_shape}")
@@ -318,7 +318,7 @@ def test_live_download_and_normalize_pipeline(capsys: pytest.CaptureFixture[str]
 
         # Parquet file info
         bar_size_compact = _BAR_SIZE.replace(" ", "")
-        parquet_dir = storage_root / "historical" / _SEC_TYPE.lower() / _SYMBOL / bar_size_compact
+        parquet_dir = storage_root / _SEC_TYPE / _SYMBOL / bar_size_compact
         parquet_files = list(parquet_dir.glob("*.parquet")) if parquet_dir.exists() else []
         if parquet_files:
             pf = parquet_files[0]

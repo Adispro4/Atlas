@@ -43,9 +43,8 @@ Left out of that work:
 
 From running the live tests that place no orders on paper TWS: 47 of 65 passed.
 
-- [ ] 9 stock download tests look for files under an extra `historical` folder.
-- [ ] 7 option tests use AAPL calls that expired on 18 December 2026. Pick a current expiry at run time. Live option downloads are unconfirmed until then.
-- [ ] The normalisation test crashes printing an arrow on a Windows console, and writes to the real `data` folder.
+- [ ] 9 stock download tests, 7 option tests and the normalisation test are corrected. Confirm them on paper TWS.
+- [ ] `test_position_monitor_live.py` holds four placeholders that only skip. `tests/e2e/test_paper_tws.py` now covers them. Delete the file?
 - [ ] Plain `pytest` runs live tests by default (`pytest_configure` in `tests/conftest.py`). Consider making them opt-in again.
 
 ## Rule questions for Adam

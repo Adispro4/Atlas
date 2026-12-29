@@ -342,7 +342,7 @@ class ParquetStore:
     def _resolve_dir(self, sec_type: str, symbol: str, bar_size: str) -> Path:
         """Build the leaf directory path for a contract.
 
-        Layout: ``{root}/historical/{sec_type}/{symbol}/{compact_bar_size}/``
+        Layout: ``{root}/{sec_type}/{symbol}/{compact_bar_size}/``
         """
         compact = self._compact_bar_size(bar_size)
         return self._root / sec_type / symbol / compact

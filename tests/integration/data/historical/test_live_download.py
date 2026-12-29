@@ -271,9 +271,8 @@ def test_download_creates_parquet_with_canonical_schema(
     )
 
     # Locate the Parquet file on disk.
-    sec_type_lower = spec.sec_type.lower()
     bar_size_compact = _BAR_SIZE.replace(" ", "")
-    expected_dir = storage_root / "historical" / sec_type_lower / _SYMBOL / bar_size_compact
+    expected_dir = storage_root / spec.sec_type / _SYMBOL / bar_size_compact
     assert expected_dir.exists(), f"Expected directory {expected_dir} was not created by ParquetStore."
 
     parquet_files = list(expected_dir.glob("*.parquet"))
@@ -651,8 +650,7 @@ def test_download_one_week_various_bar_sizes(
 
     # Parquet file existence
     bar_compact = bar_size.replace(" ", "")
-    sec_type_lower = spec.sec_type.lower()
-    expected_dir = storage_root / "historical" / sec_type_lower / _SYMBOL / bar_compact
+    expected_dir = storage_root / spec.sec_type / _SYMBOL / bar_compact
     parquet_files = list(expected_dir.glob("*.parquet"))
     assert len(parquet_files) == 1, (
         f"[{bar_size}] Expected 1 Parquet file in {expected_dir}, found {len(parquet_files)}."
@@ -709,7 +707,7 @@ def test_download_one_week_various_bar_sizes(
 #
 # After running, inspect the files with:
 #   Get-ChildItem data\verification_download -Recurse -Filter "*.parquet"
-#   python -c "import pandas as pd; print(pd.read_parquet('data/verification_download/historical/stk/AAPL/5mins').head())"
+#   python -c "import pandas as pd; print(pd.read_parquet('data/verification_download/STK/AAPL/5mins').head())"
 # ---------------------------------------------------------------------------
 
 # Persistent storage root -- survives after test session for manual inspection.
@@ -800,7 +798,7 @@ def test_persistent_download_for_inspection(
             print(f"\n  Last 5 rows:\n{df.tail(5).to_string()}\n")
 
         bar_compact = bar_size.replace(" ", "")
-        parquet_dir = _PERSISTENT_STORAGE_ROOT / "historical" / spec.sec_type.lower() / _SYMBOL / bar_compact
+        parquet_dir = _PERSISTENT_STORAGE_ROOT / spec.sec_type / _SYMBOL / bar_compact
         parquet_files = list(parquet_dir.glob("*.parquet"))
         if parquet_files:
             size_kb = parquet_files[0].stat().st_size // 1024
