@@ -7,10 +7,16 @@ Hooks added in Task 8.2
   ``@pytest.mark.live_connection`` unless the operator explicitly opts in
   via ``--run-live`` or the ``IBKR_LIVE_TESTS=1`` environment variable.
 
+Live tests run by default: ``pytest_configure`` sets both opt-in variables
+unless they are already set (``IBKR_LIVE_TESTS=0`` turns ``live_connection``
+tests off again). Before any live test runs, ``pytest_collection_finish``
+checks that TWS is logged into a paper account and aborts the run if not.
+
 Requirement Trace: Req 14.3, 14.4, 14.5
 """
 
 import os
+import threading
 from pathlib import Path
 
 import pytest
@@ -43,6 +49,62 @@ _TWS_ENV_VAR: str = "TWS_HOST"
 _TWS_CLI_FLAG: str = "--run-tws"
 
 _TWS_SKIP_REASON: str = "requires_tws test skipped — pass --run-tws or set TWS_HOST env var to enable"
+
+
+# ---------------------------------------------------------------------------
+# Paper-account guard
+# ---------------------------------------------------------------------------
+
+_PAPER_PREFIXES: tuple[str, ...] = ("DU", "DF")
+_GUARD_CLIENT_ID: int = 997
+_CONFIG_PATH: Path = Path(__file__).resolve().parent.parent / "config" / "config.yaml"
+
+
+def _managed_accounts(host: str, port: int, timeout: float = 10.0) -> list[str]:
+    """Return the account IDs TWS reports on this port, or [] if it does not answer."""
+    from ibapi.client import EClient
+    from ibapi.wrapper import EWrapper
+
+    accounts: list[str] = []
+    received = threading.Event()
+
+    class _Probe(EWrapper, EClient):
+        def __init__(self) -> None:
+            EClient.__init__(self, self)
+
+        def managedAccounts(self, accountsList: str) -> None:  # noqa: N802, N803
+            accounts.extend(a.strip() for a in accountsList.split(",") if a.strip())
+            received.set()
+
+    probe = _Probe()
+    probe.connect(host, port, _GUARD_CLIENT_ID)
+    if probe.isConnected():
+        threading.Thread(target=probe.run, daemon=True).start()
+        received.wait(timeout)
+        probe.disconnect()
+    return accounts
+
+
+def pytest_collection_finish(session: "pytest.Session") -> None:
+    """Abort before any live test unless every TWS account is a paper account."""
+    if session.config.getoption("collectonly", default=False):
+        return
+    will_run_live = any(
+        (item.get_closest_marker(_LIVE_MARKER) or item.get_closest_marker(_TWS_MARKER))
+        and not item.get_closest_marker("skip")
+        for item in session.items
+    )
+    if not will_run_live:
+        return
+
+    ibkr = yaml.safe_load(_CONFIG_PATH.read_text(encoding="utf-8"))["ibkr"]
+    # Some live tests hardcode 7497, the rest use the configured port.
+    for port in sorted({7497, int(ibkr["port"])}):
+        accounts = _managed_accounts(ibkr["host"], port)
+        if not accounts:
+            pytest.exit(f"Live tests not run: no account reported by TWS on port {port}.", returncode=2)
+        if not all(a.startswith(_PAPER_PREFIXES) for a in accounts):
+            pytest.exit(f"Live tests not run: TWS on port {port} is not a paper account.", returncode=2)
 
 
 # ---------------------------------------------------------------------------
@@ -309,7 +371,7 @@ def tmp_log_dir(tmp_path: Path) -> Path:
 
 
 def pytest_configure(config):
-    """Patch Zipline's atexit tempdir cleanup for Windows compatibility.
+    """Enable live tests by default and patch Zipline's cleanup on Windows.
 
     Zipline sets ``tempfile.tempdir`` to a custom tmpdir and registers an
     ``atexit`` handler that ``shutil.rmtree``'s it.  On Windows, SQLite files
@@ -321,6 +383,9 @@ def pytest_configure(config):
     are unaffected.
     """
     import sys
+
+    os.environ.setdefault(_ENV_VAR, "1")
+    os.environ.setdefault(_TWS_ENV_VAR, "127.0.0.1")
 
     if sys.platform != "win32":
         return

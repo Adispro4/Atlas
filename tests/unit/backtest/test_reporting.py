@@ -650,7 +650,7 @@ class TestReportGeneratorGenerate:
         gen = ReportGenerator(parquet_store=store, report_base_dir=tmp_path)
         sweep = FakeSweepOutput(results=[])
         result = gen.generate(sweep)
-        content = (result / "report.md").read_text()
+        content = (result / "report.md").read_text(encoding="utf-8")
         assert "No viable candidates" in content or "no viable candidates" in content.lower()
 
     def test_generate_with_top_n_limits_candidates(self, tmp_path: Path) -> None:
@@ -660,7 +660,7 @@ class TestReportGeneratorGenerate:
         candidates = [FakePerformanceProfile(rank=i, composite_score=1.0 - i * 0.1) for i in range(1, 6)]
         sweep = FakeSweepOutput(results=candidates)
         result = gen.generate(sweep, top_n=2)
-        content = (result / "report.md").read_text()
+        content = (result / "report.md").read_text(encoding="utf-8")
         # Should have rank 1 and rank 2 but not rank 3+
         assert "Rank 1" in content
         assert "Rank 2" in content
@@ -693,7 +693,7 @@ class TestReportGeneratorGenerate:
         sweep = FakeSweepOutput()
         with caplog.at_level(logging.WARNING):
             result = gen.generate(sweep)
-        content = (result / "report.md").read_text()
+        content = (result / "report.md").read_text(encoding="utf-8")
         assert content  # Report still produced
         assert any("OHLCV data not found" in r.message for r in caplog.records)
 
@@ -704,7 +704,7 @@ class TestReportGeneratorGenerate:
         sweep = FakeSweepOutput()
         eval_result = FakeEvaluationResult(decision="pass")
         result = gen.generate(sweep, evaluation_result=eval_result)
-        content = (result / "report.md").read_text()
+        content = (result / "report.md").read_text(encoding="utf-8")
         assert "Pass" in content
 
     def test_generate_nfr1_timing_logs_emitted(self, tmp_path: Path, caplog: pytest.LogCaptureFixture) -> None:
@@ -730,7 +730,7 @@ class TestReportGeneratorSections:
         gen = ReportGenerator(parquet_store=store, report_base_dir=tmp_path)
         sweep = FakeSweepOutput()
         result = gen.generate(sweep)
-        content = (result / "report.md").read_text()
+        content = (result / "report.md").read_text(encoding="utf-8")
         required_headers = [
             "Report Metadata",
             "Executive Summary",
@@ -756,7 +756,7 @@ class TestReportGeneratorSections:
         ]
         sweep = FakeSweepOutput(results=candidates)
         result = gen.generate(sweep)
-        content = (result / "report.md").read_text()
+        content = (result / "report.md").read_text(encoding="utf-8")
         # Verify rank 1 appears before rank 2 and rank 2 before rank 3
         pos1 = content.find("| 1 |")
         pos2 = content.find("| 2 |")
@@ -770,7 +770,7 @@ class TestReportGeneratorSections:
         sweep = FakeSweepOutput()
         eval_result = FakeBatchEvaluationResult(total_passed=1, total_discarded=0)
         result = gen.generate(sweep, evaluation_result=eval_result)
-        content = (result / "report.md").read_text()
+        content = (result / "report.md").read_text(encoding="utf-8")
         assert "Test Further" in content
 
     def test_action_conclusion_discard_when_evaluator_triggers(self, tmp_path: Path) -> None:
@@ -784,7 +784,7 @@ class TestReportGeneratorSections:
             total_discarded=1,
         )
         result = gen.generate(sweep, evaluation_result=eval_result)
-        content = (result / "report.md").read_text()
+        content = (result / "report.md").read_text(encoding="utf-8")
         assert "Discard" in content
         assert "sharpe degradation" in content
 
@@ -794,7 +794,7 @@ class TestReportGeneratorSections:
         gen = ReportGenerator(parquet_store=store, report_base_dir=tmp_path)
         sweep = FakeSweepOutput()
         result = gen.generate(sweep)
-        content = (result / "report.md").read_text()
+        content = (result / "report.md").read_text(encoding="utf-8")
         assert "Sensitivity analysis not yet available" in content
 
     def test_is_oos_degradation_warning_applied(self, tmp_path: Path) -> None:
@@ -807,7 +807,7 @@ class TestReportGeneratorSections:
         candidate = FakePerformanceProfile(is_metrics=is_metrics, oos_metrics=oos_metrics)
         sweep = FakeSweepOutput(results=[candidate])
         result = gen.generate(sweep)
-        content = (result / "report.md").read_text()
+        content = (result / "report.md").read_text(encoding="utf-8")
         assert ">35% degradation" in content
 
 
@@ -871,7 +871,7 @@ class TestReportGeneratorImageReferences:
         # No portfolios provided, so charts won't actually render — but let's verify
         # if they DID render, paths would be relative
         result = gen.generate(sweep)
-        content = (result / "report.md").read_text()
+        content = (result / "report.md").read_text(encoding="utf-8")
         # Find all image references
         import re as re_mod
 
