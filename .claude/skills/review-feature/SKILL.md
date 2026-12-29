@@ -9,7 +9,7 @@ Review the code itself, not the implementer's summary.
 
 ## 1. Run the tools
 
-Run the offline tests for the affected areas, `ruff check .`, `ruff format --check .`, `lint-imports`, and coverage where the rules set a target. Quote real results. Run live tests only if Adam asked for them.
+Run the offline tests for the affected areas (the full offline suite only if this is the last review before the merge, and it has not run since the last code change), `ruff check .`, `ruff format --check .`, `lint-imports`, and coverage where the rules set a target. Quote real results. Run live tests only if Adam asked for them.
 
 ## 2. Check that it is connected
 

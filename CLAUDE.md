@@ -14,12 +14,14 @@ Use `uv` and the project `.venv` (Windows: `.venv\Scripts\python.exe`).
 
 ```
 uv sync --extra dev --extra research
-pytest -m "not live_connection and not requires_tws"     # offline suite, the default choice
+pytest <paths> -m "not live_connection and not requires_tws"   # offline tests, only those relevant to the change
 ruff check . && ruff format --check . && lint-imports
 mypy src                                                 # has a known backlog: add no new errors
 ```
 
 **A plain `pytest` is not safe to run casually.** `tests/conftest.py` turns live tests on by default. They connect to TWS, place paper orders and can cancel every open order on the account. Always pass the `-m` filter above unless Adam asked for live tests.
+
+**Run only the tests that a change can affect.** Tests mirror the source: for `src/execution/state` run `tests/unit/execution/state` and `tests/integration/execution`. Add `tests/e2e` for any change to the live path, and the tests of every module that uses changed shared code. Re-run only what failed while fixing it. Run the full offline suite (no paths) once, before a branch is merged.
 
 Live tests need TWS in paper mode, one pytest process at a time (they share client IDs), and US market hours (from 14:30 London, normally) for anything that must fill. Never bypass the paper-account guard in `tests/conftest.py`.
 
