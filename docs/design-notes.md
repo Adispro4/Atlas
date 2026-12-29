@@ -416,7 +416,7 @@ The strategy receives the same `pd.DataFrame` with the same UTC DatetimeIndex an
 
 ## 31. How the Kill Switch Closes Positions
 
-**Built on 29 December 2026.** Whether to widen the limit is a question put to Adam. `risk.liquidation_limit_steps_pct: [1.0]` turns it off.
+**Built on 29 December 2026.** Adam chose to widen the limit in steps of 1%, 3% and 5% the same day. `risk.liquidation_limit_steps_pct: [1.0]` turns it off.
 
 - Stocks are closed with a limit order 1% through the latest price, not with `MKT PRT`. IBKR refuses `MKT PRT` for stocks with error 387 (tested on paper TWS on 29 December 2026).
 - If the order does not fill in 5 seconds, its limit moves to 3%, then 5%. It is always the same order, so it cannot fill twice.
