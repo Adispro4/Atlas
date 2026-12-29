@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 from typing import TYPE_CHECKING
 
+from src.execution.universe.universe_scheduler import EODRefreshTask
 from src.gateway.gateway import IBKRGateway
 
 
@@ -65,3 +66,23 @@ def test_stops_when_the_connection_cannot_be_restored(harness: Harness, monkeypa
         await asyncio.sleep(30)
 
     assert harness.run(script) == 1
+
+
+def test_unexpected_error_in_a_background_task_ends_with_an_error_code(
+    harness: Harness, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    die = asyncio.Event()
+
+    async def dies(_self: EODRefreshTask, _shutdown_event: asyncio.Event) -> None:
+        await die.wait()
+        raise RuntimeError("unexpected")
+
+    monkeypatch.setattr(EODRefreshTask, "run", dies)
+
+    async def script(atlas: Atlas) -> None:
+        await atlas.started()
+        die.set()
+        await asyncio.sleep(30)
+
+    assert harness.run(script) == 1
+    assert harness.rows("live_state", "SELECT phase, session_dirty FROM session_state") == [("stopped", 0)]

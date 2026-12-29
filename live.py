@@ -539,7 +539,7 @@ async def _run_gateway(config: SystemConfig, config_path: Path) -> None:  # noqa
             logger.info("Live system running. Press Ctrl+C to shut down.", extra=_DOMAIN)
 
             # ── TaskGroup: host all background tasks (tech_constraints.md §2) ──
-            broker_lost = False
+            broker_lost = task_failed = False
             try:
                 async with asyncio.TaskGroup() as tg:
                     fm_task = tg.create_task(feed_manager.run())  # noqa: F841 — managed by TaskGroup
@@ -608,6 +608,7 @@ async def _run_gateway(config: SystemConfig, config_path: Path) -> None:  # noqa
             except* asyncio.CancelledError:
                 logger.info("TaskGroup tasks cancelled -- shutting down", extra=_DOMAIN)
             except* Exception as eg:
+                task_failed = True
                 for exc in eg.exceptions:
                     logger.critical(
                         "Unhandled TaskGroup exception: %s",
@@ -623,7 +624,7 @@ async def _run_gateway(config: SystemConfig, config_path: Path) -> None:  # noqa
 
             # ── Feature 5.5: Orderly teardown via ShutdownManager ────
             exit_code = await shutdown_manager.run_teardown()
-            if broker_lost or kill_switch_event.is_set():
+            if broker_lost or task_failed or kill_switch_event.is_set():
                 exit_code = 1
 
             broker_events_task.cancel()

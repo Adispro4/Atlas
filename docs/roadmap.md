@@ -7,7 +7,7 @@ What is built, what comes next, and what each feature depends on. Update this fi
 | Phase | State |
 |---|---|
 | 1 Foundation, 2 Data, 3 Backtesting | Built, except 3.4b position sizing evaluation (deferred, see `position-sizing-evaluation.md`) |
-| 4 Gateway and execution, 5 Live strategies, 8 Universe strategies | Components built and unit-tested. **`live.py` does not yet work end to end**: see "Live path faults" in `backlog.md` |
+| 4 Gateway and execution, 5 Live strategies, 8 Universe strategies | Built. Daily and weekly strategies on US stocks and ETFs work end to end against a simulated broker (`tests/e2e`). Paper TWS tests of the whole path are under way. Intraday strategies are deferred |
 | 9 Pre-dashboard enhancements | Built |
 | 6 Operator interface | **Next.** Only the flatten and reduce API exists (`src/dashboard/position_routes.py`). No notifier exists, so alerts currently go nowhere |
 | 7 AI generation | Not started, optional |
