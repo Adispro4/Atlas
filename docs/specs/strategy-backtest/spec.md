@@ -1,6 +1,6 @@
 # Backtest that runs a strategy as it trades live
 
-Status: **approved by Adam on 29 December 2026** with two changes: positions close by the strategy's own closing rules and not by a zero signal (C), and nothing trades that has not been tested in exactly the same form (D, R28 to R36). Open: which research stages are required besides this backtest (choice F). No code is written yet.
+Status: **approved by Adam on 29 December 2026** with two changes: positions close by the strategy's own closing rules and not by a zero signal (C), and nothing trades that has not been tested in exactly the same form (D, R28 to R36). Walk-forward is required after a sweep, and paper trading always comes before live (F). Open: the details in choice F. No code is written yet.
 Written against commit `d43fac2` on `claude/fix-live-path`. The parts that change live trading are critical: Opus plans, implements and reviews them.
 
 ## 1. Goal and scope
@@ -71,6 +71,11 @@ All read in the code. B1 to B3: existing backtests differ from live. B4 to B8: w
 - R22. IF a run made no trade, THEN it SHALL NOT be promoted. This covers `sma_crossover` and `rsi_mean_reversion`, which always return 0. Templates in the strategy builder take their place.
 - R23. The number of parameter combinations that were tried for a strategy SHALL be saved with its run and its release.
 
+**Currency**
+
+- R37. Capital, sizes, limits, equity and P&L SHALL be in GBP, the account's base currency, using IBKR's daily exchange rate of each day. Prices and orders stay in the currency of the stock or fund. P&L SHALL be split into price and currency. IF a rate is missing for a day, THEN the last one before it counts, and a run without any rate SHALL fail.
+- R38. Each run SHALL also save its daily equity and figures as seen in USD, for the switch in the dashboard. The trades are the same in both views.
+
 **Closing positions** (choice C)
 
 - R24. A position SHALL be closed by its stop-loss, its target, or the strategy's closing rule, `exit_reason()`. The runner calls it for each held position before it asks for a new signal, live and in the backtest. A text means "close at the next open, for this reason", and `None` means hold.
@@ -80,14 +85,14 @@ All read in the code. B1 to B3: existing backtests differ from live. B4 to B8: w
 
 **Only tested strategies trade** (choice D)
 
-- R28. `research.py promote --run RUN_ID --strategy NAME [--as RELEASE_NAME]` SHALL create a release: a fixed copy of the source, parameters, symbols, schedule and the trading settings of that backtest, with their fingerprint. It SHALL refuse a run that failed, was stopped, or lacks a required stage (choice F), and a strategy that imports another strategy's file. The release name, by default the strategy's, SHALL be the strategy name in weights, ledger, orders and records, so that one strategy can trade several symbols or settings side by side. Promoting under a name in use replaces that release and takes over its open position.
+- R28. `research.py promote --run RUN_ID --strategy NAME [--as RELEASE_NAME]` SHALL create a release: a fixed copy of the source, parameters, symbols, schedule and the trading settings of that backtest, with their fingerprint. It SHALL refuse a run that failed, was stopped, or lacks a required stage (choice F: this backtest always, walk-forward if the parameters come from a sweep), and a strategy that imports another strategy's file. The release name, by default the strategy's, SHALL be the strategy name in weights, ledger, orders and records, so that one strategy can trade several symbols or settings side by side. Promoting under a name in use replaces that release and takes over its open position.
 - R29. Live, paper and dry run SHALL trade releases only. Source, parameters, symbols and schedule come from the release. The configuration (`execution.strategies`, `capital.strategy_weights`) names the releases to run and their capital weights, and nothing else about them. IF it still holds parameters or symbols of a strategy, THEN Atlas SHALL refuse to start and say what to remove.
 - R30. The fingerprint SHALL cover the strategy's source, all Atlas code that decides its trades (indicators, strategy base classes, `order_rules.py`), the versions of numpy and pandas, parameters, symbols, schedule, and the settings that change its trades, such as `risk.entry_collar_pct` and the weekly run day. Line endings do not count.
 - R31. WHEN the shared code or a setting has changed since the release, the strategy SHALL not open positions. Its stop-losses and targets stay in the market and its closing rule still runs. Atlas SHALL alert with the reason.
 - R32. `research.py recheck` SHALL run the test of each release again with the current code. IF all trades and daily equity are identical, THEN the release SHALL be confirmed for the new code, with a record of it. Otherwise the strategy has to be promoted again. With `--dry-run --json` it SHALL only list which releases would open no positions with the current code and settings, and why, without running or saving anything.
 - R33. Editing a strategy file SHALL not change what trades. The release keeps trading until a new version is tested and promoted, or the old one is retired.
 - R34. A new release SHALL take effect at the next start. Orders, signals and trades SHALL be stored with the release they came from.
-- R35. There SHALL be no setting, mode or option that skips these checks. A release for paper SHALL NOT trade live until Adam promotes that same release to live, by a command that asks for confirmation.
+- R35. There SHALL be no setting, mode or option that skips these checks. A release SHALL trade on paper first. Adam promotes that same release to live by a separate command that asks for confirmation and refuses a release that has not traded on paper (choice F).
 - R36. WHEN Atlas starts, it SHALL log each strategy's release, date, fingerprint and backtest run, and the dashboard can show the same.
 
 ## 4. Connections
@@ -145,8 +150,8 @@ class StrategyBacktester:
 |---|---|
 | `backtest_runs` | label, status, error, progress day, started, finished, code version, request (JSON), metrics (JSON), first loss limit day, first kill switch day |
 | `backtest_strategies` | strategy, source hash, parameters (JSON), symbols, schedule, weight, metrics (JSON) |
-| `backtest_equity` | day, strategy (empty for the portfolio), equity, cash used, exposure |
-| `backtest_trades` | strategy, symbol, side, quantity, entry day and price, exit day, price and reason, P&L, commission |
+| `backtest_equity` | day, strategy (empty for the portfolio), currency of the view (GBP or USD), equity, cash used, exposure |
+| `backtest_trades` | strategy, symbol, side, quantity, entry day and price, exit day, price and reason, exchange rates at entry and exit, P&L from price and from currency, commission |
 | `backtest_signals` | day, strategy, symbol, signal, wanted size, order type and price, outcome, reason, filled quantity and price |
 
 | `strategy_releases` | release, release name, strategy, kind, source (text), fingerprints of source, shared code and settings, parameters, symbols, schedule, settings (JSON), run ID, stages passed (JSON), level (`paper` or `live`), created, retired |
@@ -191,6 +196,7 @@ Capital weights are not part of a release. They change how large the trades are,
 **Stage 1: the backtest**
 
 - [ ] 1. `[opus]` Shared rules moved to `src/core/order_rules.py`. R3, R4, R6
+- [ ] 1b. `[opus]` `src/core/currency.py`: rates, conversion, P&L split, shared with live. Download of the daily rate GBP.USD. R37
 - [ ] 2. `[opus]` Daily loop for single-symbol strategies. R1 to R6, R8 to R11, R15 to R17
 - [ ] 3. `[opus]` Universe strategies and several strategies at once. R7
 - [ ] 4. `[opus]` Same-as-live test through `live.py`
@@ -218,7 +224,7 @@ Tasks 2 to 4 go to Opus although they are research code, because their purpose i
 | C | What closes a position | The stop-loss, target or closing rule of the strategy. A zero signal does not, unless there is no closing logic at all (Adam) |
 | D | What may trade | Only what was tested in exactly the same form, with no way around it (Adam) |
 | E | Capital weights | Not part of the tested form, because adding a strategy changes all of them. Set by me |
-| F | Research stages required before promotion, besides this backtest | **Open.** Recommendation: walk-forward and an out-of-sample part on the live rules, for strategies whose parameters were optimised |
+| F | Stages before a strategy trades | This backtest, always. Walk-forward, if the parameters come from a sweep. Then paper trading, before live (Adam). **Open:** how long on paper, and what walk-forward and paper results have to show. The dashboard work is looking these up in the older documents that Adam pointed to |
 
 A and B were recommended and not changed by Adam.
 
