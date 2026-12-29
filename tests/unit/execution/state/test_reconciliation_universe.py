@@ -72,7 +72,7 @@ def _make_reconciler(
     ledger = VirtualLedger()
     mock_sp = MagicMock()
     mock_sp._write_incident = MagicMock()
-    mock_sp.get_session_state = MagicMock(return_value=None)
+    mock_sp.previous_session = None
     mock_sp.update_phase = MagicMock()
     mock_em = MagicMock()
     mock_em.mark_burned_orders = MagicMock()

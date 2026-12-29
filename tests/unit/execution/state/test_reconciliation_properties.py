@@ -101,7 +101,7 @@ def _make_reconciler_for_property(
     ledger = VirtualLedger()
     mock_sp = MagicMock()
     mock_sp._write_incident = MagicMock()
-    mock_sp.get_session_state = MagicMock(return_value=None)
+    mock_sp.previous_session = None
     mock_sp.update_phase = MagicMock()
     mock_sp.persist_position = MagicMock()
     mock_sp.get_intentionally_closed_positions = MagicMock(return_value={})
@@ -219,7 +219,7 @@ class TestProperty3CrashDetectionCompleteness:
     @settings(max_examples=20, suppress_health_check=[HealthCheck.function_scoped_fixture])
     def test_dirty_non_stopped_is_crash(self, phase: str, tmp_path: Path) -> None:
         r, _, mock_sp = _make_reconciler_for_property(tmp_path)
-        mock_sp.get_session_state.return_value = {
+        mock_sp.previous_session = {
             "session_dirty": 1,
             "phase": phase,
             "pid": 999999,
@@ -234,7 +234,7 @@ class TestProperty3CrashDetectionCompleteness:
 
     def test_dirty_stopped_is_not_crash(self, tmp_path: Path) -> None:
         r, _, mock_sp = _make_reconciler_for_property(tmp_path)
-        mock_sp.get_session_state.return_value = {
+        mock_sp.previous_session = {
             "session_dirty": 1,
             "phase": "stopped",
             "pid": None,

@@ -73,6 +73,10 @@ def _crash_after(harness: Harness, before: Script) -> None:
     assert harness.run(script) == -1
 
 
+def _crash_reports(harness: Harness) -> int:
+    return len(list(harness.folder.glob("logs/incidents/*_crash_detected.json")))
+
+
 # ── Restarts ─────────────────────────────────────────────────────────────
 
 
@@ -87,6 +91,7 @@ def test_restart_leaves_a_protected_position_alone(harness: Harness) -> None:
     assert harness.broker.sent == []
     assert "cancelOrder" not in harness.broker.calls
     assert _orders(harness) == _protected(100)
+    assert _crash_reports(harness) == 0
     harness.assert_consistent()
 
 
@@ -136,6 +141,7 @@ def test_entry_that_fills_while_atlas_is_down(harness: Harness) -> None:
         (70, 99.5),
     ]
     assert _orders(harness) == _protected(100)
+    assert _crash_reports(harness) == 1
     harness.assert_consistent()
 
 

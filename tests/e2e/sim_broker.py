@@ -481,6 +481,7 @@ class SimBroker:
         """Run the opening auction at *prices*, then start normal trading."""
         with self._lock:
             self.prices.update(prices)
+            self.send_marks()  # so that an order sent after a cancel below uses the new price
             for order in [o for o in self.orders.values() if o.working and o.is_opening]:
                 if self.faults.auction_ignores:
                     continue

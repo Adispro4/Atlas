@@ -101,7 +101,7 @@ def _make_reconciler(
     ledger = VirtualLedger()
     mock_sp = MagicMock()
     mock_sp._write_incident = MagicMock()
-    mock_sp.get_session_state = MagicMock(return_value=None)
+    mock_sp.previous_session = None
     mock_sp.update_phase = MagicMock()
     mock_em = MagicMock()
     mock_em.mark_burned_orders = MagicMock()
@@ -473,7 +473,7 @@ class TestDetectPreviousCrash:
         caplog: pytest.LogCaptureFixture,
     ) -> None:
         r, _, _, sp, _ = _make_reconciler(tmp_path)
-        sp.get_session_state.return_value = {
+        sp.previous_session = {
             "session_dirty": 1,
             "phase": "operational",
             "pid": 999999,  # Non-existent PID
@@ -490,7 +490,7 @@ class TestDetectPreviousCrash:
 
     def test_no_crash_dirty_stopped(self, tmp_path: Path) -> None:
         r, _, _, sp, _ = _make_reconciler(tmp_path)
-        sp.get_session_state.return_value = {
+        sp.previous_session = {
             "session_dirty": 1,
             "phase": "stopped",
             "pid": None,
@@ -505,7 +505,7 @@ class TestDetectPreviousCrash:
 
     def test_no_crash_first_boot(self, tmp_path: Path) -> None:
         r, _, _, sp, _ = _make_reconciler(tmp_path)
-        sp.get_session_state.return_value = None
+        sp.previous_session = None
         r._detect_previous_crash()
         sp._write_incident.assert_not_called()
 
@@ -516,10 +516,10 @@ class TestDetectPreviousCrash:
     ) -> None:
         """PID still running → WARNING, not classified as crash."""
         r, _, _, sp, _ = _make_reconciler(tmp_path)
-        sp.get_session_state.return_value = {
+        sp.previous_session = {
             "session_dirty": 1,
             "phase": "operational",
-            "pid": os.getpid(),  # Current process — definitely alive
+            "pid": os.getppid(),  # Another process that is definitely alive
             "process_start_time": "",
             "last_heartbeat_time": "",
             "active_strategies": "[]",

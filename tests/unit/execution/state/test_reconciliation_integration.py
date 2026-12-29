@@ -109,7 +109,7 @@ def _make_integration_reconciler(
     ledger = VirtualLedger()
     mock_sp = MagicMock()
     mock_sp._write_incident = MagicMock()
-    mock_sp.get_session_state = MagicMock(return_value=session_state)
+    mock_sp.previous_session = session_state
     mock_sp.update_phase = MagicMock()
     mock_sp.persist_position = MagicMock()
     mock_sp.persist_fill = MagicMock()

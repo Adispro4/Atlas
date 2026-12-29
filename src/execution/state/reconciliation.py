@@ -232,7 +232,7 @@ class BootReconciler:
     def _detect_previous_crash(self) -> None:
         """Detect whether the previous session crashed.
 
-        Reads ``session_state`` from the database.  If ``session_dirty=1``
+        Reads the session that the last process left.  If ``session_dirty=1``
         and ``phase != 'stopped'``, classifies as a prior crash — unless
         the recorded PID is still running (stale dirty flag from a
         concurrent process).
@@ -240,7 +240,7 @@ class BootReconciler:
         On crash detection: writes incident journal, logs CRITICAL,
         sends notification.
         """
-        ss = self._state_persistence.get_session_state()
+        ss = self._state_persistence.previous_session
         if ss is None:
             logger.info("No previous session state found (first boot)", extra=_DOMAIN_CORE)
             return
@@ -259,7 +259,8 @@ class BootReconciler:
 
         # Dirty + non-stopped — potential crash
         previous_pid = ss.get("pid")
-        if previous_pid is not None and self._is_pid_alive(int(previous_pid)):
+        # Our own PID means that the system reused the number of a process that has ended.
+        if previous_pid not in (None, os.getpid()) and self._is_pid_alive(int(previous_pid)):
             logger.warning(
                 "Previous process (PID %d) still running — not classifying as crash",
                 previous_pid,
@@ -490,7 +491,7 @@ class BootReconciler:
 
         return compute_net_virtual_positions(self._ledger, physical_identity_map)
 
-    # ── Orphaned Universe Strategy Detection ────────────────────────────
+    # ── Orphaned Strategy Detection ─────────────────────────────────────
 
     def _detect_orphaned_universe_strategies(self) -> list[str]:
         """Detect strategies with positions in the ledger but absent from config.
@@ -533,7 +534,7 @@ class BootReconciler:
             if strategy_name not in configured_names:
                 orphaned.append(strategy_name)
                 logger.warning(
-                    "Orphaned universe strategy detected: name=%s symbols=%d total_qty=%s "
+                    "Orphaned strategy detected: name=%s symbols=%d total_qty=%s "
                     "(positions exist but strategy not in config)",
                     strategy_name,
                     symbol_count,

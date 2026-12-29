@@ -470,6 +470,7 @@ class StatePersistence:
 
         # Connection state (set in __aenter__)
         self._conn: sqlite3.Connection | None = None
+        self._previous_session: dict[str, object] | None = None
 
         # Optional notifier for CRITICAL alerts (Feature 6.1)
         self._notifier: NotifierProtocol | None = context.notifier
@@ -496,7 +497,8 @@ class StatePersistence:
              ``StateCorruptionError`` (corruption recovery in Layer 8).
           5. Create all 6 tables via ``CREATE TABLE IF NOT EXISTS``.
           6. Create ``strategy_transitions`` table in audit DB if enabled.
-          7. Upsert ``session_state`` singleton row with ``session_dirty=1``.
+          7. Keep the last session's row for crash detection, then start a new
+             session in it with ``session_dirty=1``.
 
         Returns
         -------
@@ -517,6 +519,7 @@ class StatePersistence:
         self._check_integrity()
         self._run_migrations()
         self._init_audit_db()
+        self._previous_session = self.get_session_state()
         self._upsert_session_state()
 
         logger.info(
@@ -1150,6 +1153,11 @@ class StatePersistence:
             phase,
             extra={"domain": "[SYSTEM.CORE]"},
         )
+
+    @property
+    def previous_session(self) -> dict[str, object] | None:
+        """The session row as the last process left it, or ``None`` on the first start."""
+        return self._previous_session
 
     def get_session_state(self) -> dict[str, object] | None:
         """Read the current ``session_state`` singleton row.
