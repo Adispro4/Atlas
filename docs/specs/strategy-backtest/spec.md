@@ -1,6 +1,6 @@
 # Backtest that runs a strategy as it trades live
 
-Status: **approved by Adam on 29 December 2026** with two changes: positions close by the strategy's own closing rules and not by a zero signal (C), and nothing trades that has not been tested in exactly the same form (D, R28 to R36). Walk-forward is required after a sweep, and paper trading always comes before live (F). Open: what paper trading has to show before live (F). No code is written yet.
+Status: **approved by Adam on 29 December 2026** with two changes: positions close by the strategy's own closing rules and not by a zero signal (C), and nothing trades that has not been tested in exactly the same form (D, R28 to R36). Walk-forward is required after a sweep, and paper trading always comes before live (F).  No code is written yet.
 Written against commit `d43fac2` on `claude/fix-live-path`. The parts that change live trading are critical: Opus plans, implements and reviews them.
 
 ## 1. Goal and scope
@@ -69,7 +69,16 @@ All read in the code. B1 to B3: existing backtests differ from live. B4 to B8: w
 - R20. Before each call, the runner SHALL give the strategy a read-only view of its position: side, quantity, average entry price, and completed sessions held. Restarts SHALL not change it.
 - R21. Generated strategy files of the ad-hoc builder SHALL NOT be promoted. The strategy builder replaces them.
 - R22. IF a run made no trade, THEN it SHALL NOT be promoted. This covers `sma_crossover` and `rsi_mean_reversion`, which always return 0. Templates in the strategy builder take their place.
-- R23. The number of parameter combinations that were tried for a strategy SHALL be saved with its run and its release.
+- R23. Each run SHALL save which days were unseen during development. The number of parameter combinations that were tried for a strategy SHALL be saved with its run and its release.
+
+**Checks on daily bars**
+
+- R40. Before a strategy sees them, daily bars SHALL be checked by one function in `src/core/bar_checks.py`, live and in the backtest: a session is missing; high is below low, or open or close lies outside them; the price changes by more than a limit that can be set per symbol (default 25%) in a day; new bars differ from the stored history in a way that points to a split.
+- R41. On a finding, live SHALL skip that day for each strategy that uses the symbol, keep its position with stop and target, and alert with the reason. The backtest SHALL do the same and list the findings. A jump that Adam has marked as real counts as correct in both.
+
+**Comparing paper with the backtest**
+
+- R42. The backtester SHALL be able to run a release over the days it has traded, starting from its position, capital and entry prices on the first day, and give signals, orders and trades that can be matched with `strategy_signals`, `order_audit` and `strategy_trades`.
 
 **Currency**
 
@@ -93,7 +102,7 @@ All read in the code. B1 to B3: existing backtests differ from live. B4 to B8: w
 - R33. Editing a strategy file SHALL not change what trades. The release keeps trading until a new version is tested and promoted, or the old one is retired.
 - R34. A new release SHALL take effect at the next start. Orders, signals and trades SHALL be stored with the release they came from.
 - R35. There SHALL be no setting, mode or option that skips these checks. A release SHALL trade on paper first. Adam promotes that same release to live by a separate command that asks for confirmation and refuses a release that has not traded on paper (choice F).
-- R39. The marks of choice F SHALL be settings, so that Adam can change them. Each release SHALL keep the marks that applied, the values it reached, and whether it passed. A stage itself cannot be switched off.
+- R39. All marks SHALL be checked in one function, `src/backtest/promotion.py`, which returns for each stage its name, value, mark and result. The marks are settings, so that Adam can change them. Each release SHALL keep the marks that applied, the values it reached, and whether it passed. A stage itself cannot be switched off.
 - R36. WHEN Atlas starts, it SHALL log each strategy's release, date, fingerprint and backtest run, and the dashboard can show the same.
 
 ## 4. Connections
@@ -190,6 +199,7 @@ Capital weights are not part of a release. They change how large the trades are,
 - **End to end:** the command on a small data folder, then the rows it saved. A strategy with nested parameters trades through `live.py`.
 - **Closing:** a zero signal with a held position changes nothing, live and in the backtest; a closing rule sells at the next open with its reason; a universe symbol that leaves the target is sold.
 - **Releases, through `live.py`:** no release, no order; file edited after promotion, old version trades on; parameters in `config.yaml`, no start; shared code or setting changed, no entry, but stop-loss and closing rule work; `recheck` with the same and with another result; paper release in live mode refused; damaged source in the database refused; the same signals from the release as in its backtest.
+- **Bars:** each finding of R40 made by hand, live and in the backtest: day skipped, stops still in the market, alert sent, next good day trades again.
 - **Speed:** ten years of one daily strategy in less than 30 seconds beside the strategy's own time.
 
 ## 8. Tasks
@@ -201,6 +211,7 @@ Capital weights are not part of a release. They change how large the trades are,
 - [ ] 2. `[opus]` Daily loop for single-symbol strategies. R1 to R6, R8 to R11, R15 to R17
 - [ ] 3. `[opus]` Universe strategies and several strategies at once. R7
 - [ ] 4. `[opus]` Same-as-live test through `live.py`
+- [ ] 4b. `[opus]` Checks on daily bars, live and backtest. R40, R41
 - [ ] 5. `[sonnet]` Tables, saving, progress, command. R12 to R14
 
 **Stage 2: strategies that can be promoted**
@@ -210,7 +221,8 @@ Capital weights are not part of a release. They change how large the trades are,
 
 **Stage 3: only tested strategies trade**
 
-- [ ] 8. `[opus]` `ReleaseStore`, fingerprints, tables, commands `promote`, `recheck`, `retire`. R23, R28, R30, R32
+- [ ] 7b. `[opus]` Run a release over the days it has traded. R42
+- [ ] 8. `[opus]` `ReleaseStore`, fingerprints, tables, commands `promote`, `recheck`, `retire`. R23, R28, R30, R32, R39
 - [ ] 9. `[opus]` Live side: load releases only, refuse the rest, release ID in the records. R29, R31, R33 to R36
 - [ ] 10. `[opus]` End to end: backtest, promote, trade on the simulated broker, then one share on paper TWS. Full offline suite, rules, roadmap, review
 
@@ -225,7 +237,7 @@ Tasks 2 to 4 go to Opus although they are research code, because their purpose i
 | C | What closes a position | The stop-loss, target or closing rule of the strategy. A zero signal does not, unless there is no closing logic at all (Adam) |
 | D | What may trade | Only what was tested in exactly the same form, with no way around it (Adam) |
 | E | Capital weights | Not part of the tested form, because adding a strategy changes all of them. Set by me |
-| F | Stages before a strategy trades | Order (Adam): this backtest, always; walk-forward, if the parameters come from a sweep; then paper trading, before live. **For paper**, `promote` requires at least one trade, and the marks that the project already uses: on the last 30% of the period a Sharpe above 0 after costs, at most 35% below that of the first 70%, and a drawdown at most 1.5 times as deep; walk-forward efficiency of at least 0.5. Whether a sweep was run is read from the saved runs. **For live, open with Adam in the dashboard plan (its R69 to R74):** proposed are 30 trading days and 10 closed trades on paper, no open incident, and drift below 2.0. The older documents name no paper stage |
+| F | Stages before a strategy trades | Order (Adam): this backtest, always; walk-forward, if ranges of parameters were tried; paper trading, always before live. The marks are defined in the dashboard plan, section 7 (its R69 to R77). To paper: the confidence score on days the strategy was not developed on, and no overfitting flag. To live: 30 trading days, 10 complete trades for daily strategies or 3 for weekly ones, and no unexplained difference from the backtest over the same days. Profit on paper is not a mark |
 
 A and B were recommended and not changed by Adam.
 
