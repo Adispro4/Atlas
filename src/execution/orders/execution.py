@@ -38,7 +38,7 @@ from src.core.precision import to_execution_decimal
 
 
 if TYPE_CHECKING:
-    from collections.abc import Callable
+    from collections.abc import Callable, Iterable
     from pathlib import Path
 
     from src.core.context import LiveContext
@@ -1016,6 +1016,7 @@ class ExecutionManager:
         rebalance_id: str | None = None,
         strategy_type: str = "single_symbol",
         is_exit_order: bool = False,
+        before_open: bool = False,
     ) -> OrderResult:
         """Submit a validated signal for risk evaluation and order submission.
 
@@ -1023,6 +1024,8 @@ class ExecutionManager:
         ``PositionChanger``, which compares it with the ledger to decide
         whether to open, add, reduce, close or reverse. *is_exit_order*
         only restricts that: a change that would open or add is refused.
+        *before_open* marks a decision that was made before the open even if
+        the order goes out after it. Before the open it is always assumed.
 
         Returns an ``OrderResult`` for every outcome — validation errors,
         flat signals, zero-delta, risk gate rejections, and successful
@@ -1158,7 +1161,7 @@ class ExecutionManager:
             rebalance_id=rebalance_id,
             strategy_type=strategy_type,
             only_reduce=is_exit_order,
-            before_open=self.next_open(symbol) is not None,
+            before_open=before_open or self.next_open(symbol) is not None,
         )
         try:
             return await self._changer.change(change)
@@ -1171,6 +1174,15 @@ class ExecutionManager:
                 extra=_DOMAIN,
             )
             return OrderResult(status="audit_write_failed")
+
+    async def wait_for_exits(self, strategy_name: str, symbols: Iterable[str]) -> None:
+        """Wait until the exits of these positions have filled or given up."""
+        await self._changer.wait_for_exits(strategy_name, symbols)
+
+    def reserved_capital(self, strategy_name: str, *, except_symbol: str) -> Decimal:
+        """Capital that a strategy's working entries will use, leaving out one symbol."""
+        pending = self._risk_gate.pending_exposure(self.working_orders(strategy_name), self._ledger)
+        return sum((usd for (_name, symbol), usd in pending.items() if symbol != except_symbol), _ZERO)
 
     async def finish_position_changes(self, timeout: float) -> None:
         """Wait for exits that are under way, so that no position is left without its stop."""

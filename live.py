@@ -448,14 +448,16 @@ async def _run_gateway(config: SystemConfig, config_path: Path) -> None:  # noqa
             api_server = uvicorn.Server(api_config)
 
             # ── Feature 8.2: Universe Rebalance Scheduler + EOD Refresh ──
-            rebalance_lock = asyncio.Lock()
             universe_scheduler = UniverseRebalanceScheduler(
                 context=context,
                 execution_manager=execution_manager,
                 state_persistence=state_persistence,
                 capital_allocator=capital_allocator,
                 parquet_store=parquet_store,
-                gateway=gateway,
+                schedule=schedule,
+                requests=requests,
+                prices=prices,
+                equity_provider=equity_provider,
                 kill_switch_event=kill_switch_event,
                 notifier=context.notifier,
             )
@@ -464,7 +466,6 @@ async def _run_gateway(config: SystemConfig, config_path: Path) -> None:  # noqa
                 gateway=gateway,
                 parquet_store=parquet_store,
                 kill_switch_event=kill_switch_event,
-                rebalance_lock=rebalance_lock,
             )
 
             # ── Feature 5.1: Strategy Dispatcher ─────────────────────

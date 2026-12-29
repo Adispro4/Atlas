@@ -133,9 +133,14 @@ Only the lockfile is built today. The pipe and socket triggers are still planned
 
 ### Universe Strategy Scheduling (Phase 8)
 - Universe strategies run on the same mornings and times as daily strategies (`data-pipeline.md` §15), daily, weekly or monthly.
-- Signal freshness window: N/A — `generate_portfolio()` is called at wake time and orders submitted immediately.
+- `generate_portfolio()` gets bars up to the last completed session. Share targets use those closes and the equity of that moment.
+- Missing daily bars are downloaded before the run. A symbol without the last close is neither bought nor sold that day. Below `execution.min_fresh_data_pct` complete symbols (default 90%) there is no rebalance (CRITICAL).
+- A held symbol that is no longer in the target is sold.
+- Each order carries the wanted position in shares, not the difference. Repeating a rebalance therefore changes nothing.
+- Sells go first. Buys that fit the free capital go into the same auction. The others wait until the sells have filled, then follow at once as `DAY` limits priced from the last close, shrunk to the capital that is really there.
+- A strategy that is paused or a process that stops before those buys does not send them (WARNING with the symbols).
 - Session-close no-fly zone: universe strategy rebalance orders EXEMPT (same as Daily strategies).
-- No live market data feed required — universe strategies consume EOD data from ParquetStore.
+- No live market data feed required: the bars come from ParquetStore and historical requests.
 
 ### Price Cap Guard (entries only)
 - Entry limit orders must be within a configurable threshold of current market (ask for BUY, bid for SELL). Default: 0.5% (`config.yaml → risk.price_cap_pct`, range 0.1–5.0%).
@@ -170,7 +175,7 @@ Only the lockfile is built today. The pipe and socket triggers are still planned
 - Orders submitted by `BaseUniverseStrategy` execution path are EXEMPT from mandatory bracket attachment.
 - Universe strategies manage risk at the portfolio level (weight limits, sector caps, account drawdown) — not per-trade SL/TP.
 - The execution layer MUST determine bracket policy based on strategy type: `BaseStrategy` → brackets mandatory, `BaseUniverseStrategy` → brackets exempted.
-- Universe strategy orders use `DAY` TIF by default (rebalance orders should not persist overnight if unfilled).
+- Universe strategy orders never persist overnight: they are `OPG` or `DAY`, as described below.
 - Kill switch and account-level circuit breakers still apply universally to both strategy types.
 
 ### Orders Before the Open (daily, weekly and universe strategies)

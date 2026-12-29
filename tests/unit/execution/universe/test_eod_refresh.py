@@ -90,7 +90,6 @@ def _make_task(
     gateway: MagicMock | None = None,
     parquet_store: MagicMock | None = None,
     kill_switch: asyncio.Event | None = None,
-    rebalance_lock: asyncio.Lock | None = None,
     start_req_id: int = 5000,
 ) -> EODRefreshTask:
     """Build an EODRefreshTask with sensible mock defaults."""
@@ -99,7 +98,6 @@ def _make_task(
         gateway=gateway or _make_gateway(),
         parquet_store=parquet_store or _make_parquet_store(),
         kill_switch_event=kill_switch or asyncio.Event(),
-        rebalance_lock=rebalance_lock or asyncio.Lock(),
     )
 
 
@@ -515,35 +513,6 @@ class TestEODRefreshWeekendSkip:
         assert wake_et.minute == 30
 
 
-class TestEODRefreshLockTimeout:
-    """Test 10: 30-min lock timeout → skip refresh."""
-
-    def test_lock_timeout_skips(self) -> None:
-        async def _run() -> None:
-            gw = _make_gateway()
-            ps = _make_parquet_store()
-            lock = asyncio.Lock()
-            task = _make_task(gateway=gw, parquet_store=ps, rebalance_lock=lock)
-
-            # Pre-acquire the lock so the task can't get it.
-            await lock.acquire()
-
-            # Override the timeout to a very short value for the test.
-            task._LOCK_TIMEOUT = 0.1
-
-            shutdown = asyncio.Event()
-            success, total = await task._locked_refresh(["AAPL"], "STK", shutdown)
-
-            # Should have timed out and returned zeros.
-            assert success == 0
-            assert total == 1
-            gw.request_historical_data.assert_not_awaited()
-
-            lock.release()
-
-        asyncio.run(_run())
-
-
 class TestEODRefreshRetryPass:
     """Test 11: retry pass only retries stale symbols."""
 
@@ -574,14 +543,14 @@ class TestEODRefreshRetryPass:
             assert task._is_symbol_fresh("AAPL", "STK", prev_day)
             assert not task._is_symbol_fresh("MSFT", "STK", prev_day)
 
-            # Now test _locked_refresh is called only with stale symbols.
+            # Now test _refresh_symbols is called only with stale symbols.
             refresh_calls: list[list[str]] = []
 
             async def _mock_locked(symbols: list[str], sec_type: str, shutdown: asyncio.Event) -> tuple[int, int]:
                 refresh_calls.append(symbols)
                 return len(symbols), len(symbols)
 
-            task._locked_refresh = _mock_locked  # type: ignore[assignment]
+            task._refresh_symbols = _mock_locked  # type: ignore[assignment]
             task._compute_wake_utc = MagicMock(return_value=datetime.now(UTC) - timedelta(seconds=1))
             task._sleep_until = AsyncMock(return_value=True)
 
@@ -624,7 +593,7 @@ class TestEODRefreshRetryAllFresh:
                 refresh_calls.append(symbols)
                 return len(symbols), len(symbols)
 
-            task._locked_refresh = _mock_locked  # type: ignore[assignment]
+            task._refresh_symbols = _mock_locked  # type: ignore[assignment]
             task._compute_wake_utc = MagicMock(return_value=datetime.now(UTC) - timedelta(seconds=1))
             task._sleep_until = AsyncMock(return_value=True)
 

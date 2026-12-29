@@ -747,6 +747,7 @@ class PortfolioRiskPolicy:
             positions=new_positions,
             confidence=original.confidence,
             metadata=original.metadata,
+            limit_prices=original.limit_prices,
         )
 
     # ── Layer 5: Public validate() orchestrator ──────────────────────────

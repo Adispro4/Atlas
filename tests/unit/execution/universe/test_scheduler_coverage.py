@@ -3,10 +3,8 @@
 Targets the untested regions in src/execution/universe_scheduler.py:
 - _DeltaComputationEngine: zero-qty positions, missing prices, reversal,
   non-positive avg_entry_price exits
-- _SnapshotCollector: timeout → close_fallback, kill switch abort
 - _run_rebalance_cycle: error recovery, consecutive failure escalation,
   isolation trigger
-- Weekly/monthly wake time computation across month boundaries
 - ATR bracket computation edge cases
 - EODRefreshTask retry logic and error handling
 - _check_isolation and notifier alert path
@@ -15,11 +13,10 @@ Targets the untested regions in src/execution/universe_scheduler.py:
 from __future__ import annotations
 
 import asyncio
-import contextlib
 from datetime import UTC, datetime
 from decimal import Decimal
 from typing import Any
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock
 from zoneinfo import ZoneInfo
 
 from src.execution.orders.execution import VirtualPosition
@@ -29,9 +26,9 @@ from src.execution.universe.universe_scheduler import (
     _ActiveUniverseStrategy,
     _BracketConfig,
     _DeltaComputationEngine,
-    _SnapshotCollector,
 )
 from src.strategy.models import PortfolioTarget
+from tests.unit.execution.universe.doubles import morning_inputs
 
 
 _US_EASTERN = ZoneInfo("US/Eastern")
@@ -105,8 +102,6 @@ def _make_scheduler(
     ctx.config.execution.universe_bracket_overrides = {}
     ctx.config.execution.daily_wake_time_et = daily_wake_time_et
     ctx.config.execution.order_submission_deadline_et = deadline_et
-    ctx.config.execution.snapshot_timeout_sec = 5
-    ctx.config.execution.stale_inline_refresh_max = 0
     ctx.config.execution.min_fresh_data_pct = 90.0
     ctx.config.execution.weekly_rebalance_day = weekly_rebalance_day
     ctx.config.backtest.universe_computation_timeout_sec = 10
@@ -138,7 +133,7 @@ def _make_scheduler(
         state_persistence=sp,
         capital_allocator=MagicMock(),
         parquet_store=MagicMock(),
-        gateway=MagicMock(),
+        **morning_inputs(),
         kill_switch_event=asyncio.Event(),
         signal_ranker=signal_ranker,
         notifier=notifier,
@@ -295,309 +290,6 @@ class TestDeltaShortPositionExit:
 
 
 # ═══════════════════════════════════════════════════════════════════════════════
-# _SnapshotCollector edge cases
-# ═══════════════════════════════════════════════════════════════════════════════
-
-
-class TestSnapshotCollectorTimeout:
-    """Timeout on LAST tick → falls back to CLOSE if available."""
-
-    def test_close_fallback_on_timeout(self) -> None:
-        async def _run() -> None:
-            gw = MagicMock()
-            gw.request_market_data = AsyncMock()
-            gw.cancel_market_data = AsyncMock()
-            gw.register_consumer = MagicMock()
-            gw.deregister_consumer = MagicMock()
-
-            disp_counter = {"val": 1000}
-
-            def _next() -> int:
-                v = disp_counter["val"]
-                disp_counter["val"] += 1
-                return v
-
-            disp = MagicMock()
-            disp.next = _next
-
-            collector = _SnapshotCollector(
-                gateway=gw,
-                request_id_dispenser=disp,
-                kill_switch_event=asyncio.Event(),
-                shutdown_event=asyncio.Event(),
-                snapshot_timeout_sec=1,
-            )
-
-            captured_queue: asyncio.Queue[dict[str, Any]] | None = None
-
-            def _capture(name: str, queue: Any, events: Any) -> None:
-                nonlocal captured_queue
-                captured_queue = queue
-
-            gw.register_consumer.side_effect = _capture
-
-            contracts = {"AAPL": MagicMock()}
-
-            async def _feed_close() -> None:
-                await asyncio.sleep(0.05)
-                if captured_queue is not None:
-                    # Send CLOSE tick (type 9) — no LAST tick
-                    await captured_queue.put(
-                        {
-                            "type": "tick_price",
-                            "req_id": 1000,
-                            "tick_type": 9,  # CLOSE
-                            "price": 155.0,
-                        }
-                    )
-
-            feeder = asyncio.create_task(_feed_close())
-            prices = await collector.collect(["AAPL"], contracts)
-            await feeder
-            # Should fall back to CLOSE price
-            assert "AAPL" in prices
-            assert prices["AAPL"] == 155.0
-
-        asyncio.run(_run())
-
-
-class TestSnapshotCollectorKillSwitch:
-    """Kill switch during collection aborts and returns empty."""
-
-    def test_kill_switch_aborts_collection(self) -> None:
-        async def _run() -> None:
-            gw = MagicMock()
-            gw.request_market_data = AsyncMock()
-            gw.cancel_market_data = AsyncMock()
-            gw.register_consumer = MagicMock()
-            gw.deregister_consumer = MagicMock()
-
-            disp_counter = {"val": 1000}
-
-            def _next() -> int:
-                v = disp_counter["val"]
-                disp_counter["val"] += 1
-                return v
-
-            disp = MagicMock()
-            disp.next = _next
-
-            kill_switch = asyncio.Event()
-
-            collector = _SnapshotCollector(
-                gateway=gw,
-                request_id_dispenser=disp,
-                kill_switch_event=kill_switch,
-                shutdown_event=asyncio.Event(),
-                snapshot_timeout_sec=2,
-            )
-
-            def _capture(name: str, queue: Any, events: Any) -> None:
-                pass
-
-            gw.register_consumer.side_effect = _capture
-
-            # Set kill switch before collect
-            kill_switch.set()
-            contracts = {"AAPL": MagicMock()}
-            prices = await collector.collect(["AAPL"], contracts)
-            assert prices == {}
-
-        asyncio.run(_run())
-
-
-class TestSnapshotCollectorMissingContract:
-    """Symbols without a contract in the mapping are skipped."""
-
-    def test_missing_contract_skipped(self) -> None:
-        async def _run() -> None:
-            gw = MagicMock()
-            gw.request_market_data = AsyncMock()
-            gw.cancel_market_data = AsyncMock()
-            gw.register_consumer = MagicMock()
-            gw.deregister_consumer = MagicMock()
-
-            disp_counter = {"val": 1000}
-
-            def _next() -> int:
-                v = disp_counter["val"]
-                disp_counter["val"] += 1
-                return v
-
-            disp = MagicMock()
-            disp.next = _next
-
-            collector = _SnapshotCollector(
-                gateway=gw,
-                request_id_dispenser=disp,
-                kill_switch_event=asyncio.Event(),
-                shutdown_event=asyncio.Event(),
-                snapshot_timeout_sec=1,
-            )
-
-            gw.register_consumer.side_effect = lambda *a: None
-
-            # AAPL has a contract, MSFT does not
-            contracts = {"AAPL": MagicMock()}
-
-            async def _feed() -> None:
-                await asyncio.sleep(0.5)
-
-            feeder = asyncio.create_task(_feed())
-            prices = await collector.collect(["AAPL", "MSFT"], contracts)
-            feeder.cancel()
-            with contextlib.suppress(asyncio.CancelledError):
-                await feeder
-            # MSFT should not appear
-            assert "MSFT" not in prices
-
-        asyncio.run(_run())
-
-
-class TestSnapshotCollectorValidPrice:
-    """Test _is_valid_price static method."""
-
-    def test_sentinel_minus_one_invalid(self) -> None:
-        assert _SnapshotCollector._is_valid_price(-1.0) is False
-
-    def test_zero_invalid(self) -> None:
-        assert _SnapshotCollector._is_valid_price(0.0) is False
-
-    def test_negative_invalid(self) -> None:
-        assert _SnapshotCollector._is_valid_price(-5.0) is False
-
-    def test_nan_invalid(self) -> None:
-        assert _SnapshotCollector._is_valid_price(float("nan")) is False
-
-    def test_inf_invalid(self) -> None:
-        assert _SnapshotCollector._is_valid_price(float("inf")) is False
-
-    def test_positive_valid(self) -> None:
-        assert _SnapshotCollector._is_valid_price(150.0) is True
-
-
-class TestSnapshotCollectorEmptySymbols:
-    """collect() with empty symbols returns empty dict without gateway calls."""
-
-    def test_empty_symbols_returns_empty(self) -> None:
-        async def _run() -> None:
-            gw = MagicMock()
-            gw.register_consumer = MagicMock()
-            disp = MagicMock()
-            collector = _SnapshotCollector(
-                gateway=gw,
-                request_id_dispenser=disp,
-                kill_switch_event=asyncio.Event(),
-                shutdown_event=asyncio.Event(),
-                snapshot_timeout_sec=1,
-            )
-            prices = await collector.collect([], {})
-            assert prices == {}
-            gw.register_consumer.assert_not_called()
-
-        asyncio.run(_run())
-
-
-# ═══════════════════════════════════════════════════════════════════════════════
-# Weekly/monthly wake time computation
-# ═══════════════════════════════════════════════════════════════════════════════
-
-
-class TestWeeklyWakeComputation:
-    """Weekly wake time computation across weekends."""
-
-    def test_weekly_monday_wake(self) -> None:
-        """Monday 0 target_day with now on Tuesday → next Monday."""
-        scheduler = _make_scheduler(weekly_rebalance_day=0)
-        strat = _make_strat(rebalance_frequency="weekly")
-        # Tuesday 2025-01-07 16:00 ET
-        now_utc = datetime(2025, 1, 7, 21, 0, 0, tzinfo=UTC)
-        wake = scheduler._compute_next_wake(strat, now_utc)
-        wake_et = wake.astimezone(_US_EASTERN)
-        assert wake_et.weekday() == 0  # Monday
-
-    def test_weekly_same_day_past_time(self) -> None:
-        """If today is target_day but wake time has passed, advance to next week."""
-        scheduler = _make_scheduler(weekly_rebalance_day=0, daily_wake_time_et="15:30")
-        strat = _make_strat(rebalance_frequency="weekly")
-        # Monday 2025-01-06 21:00 UTC (16:00 ET — past 15:30)
-        now_utc = datetime(2025, 1, 6, 21, 0, 0, tzinfo=UTC)
-        wake = scheduler._compute_next_wake(strat, now_utc)
-        wake_et = wake.astimezone(_US_EASTERN)
-        assert wake_et.weekday() == 0  # Next Monday
-        assert wake_et.date() > now_utc.astimezone(_US_EASTERN).date()
-
-    def test_weekly_friday_target(self) -> None:
-        """Friday target_day=4 from Monday → next Friday."""
-        scheduler = _make_scheduler(weekly_rebalance_day=4)
-        strat = _make_strat(rebalance_frequency="weekly")
-        # Monday 2025-01-06 15:00 ET
-        now_utc = datetime(2025, 1, 6, 20, 0, 0, tzinfo=UTC)
-        wake = scheduler._compute_next_wake(strat, now_utc)
-        wake_et = wake.astimezone(_US_EASTERN)
-        assert wake_et.weekday() == 4  # Friday
-
-
-class TestMonthlyWakeComputation:
-    """Monthly wake time — first trading day of next month."""
-
-    def test_monthly_from_mid_month(self) -> None:
-        """From Jan 15 → first trading day of February."""
-        scheduler = _make_scheduler()
-        strat = _make_strat(rebalance_frequency="monthly")
-        now_utc = datetime(2025, 1, 15, 21, 0, 0, tzinfo=UTC)
-        wake = scheduler._compute_next_wake(strat, now_utc)
-        wake_et = wake.astimezone(_US_EASTERN)
-        # Feb 1 2025 is a Saturday → should be Monday Feb 3
-        assert wake_et.month == 2
-        assert wake_et.weekday() < 5  # weekday
-
-    def test_monthly_from_december(self) -> None:
-        """From Dec 15 → first trading day of January next year."""
-        scheduler = _make_scheduler()
-        strat = _make_strat(rebalance_frequency="monthly")
-        now_utc = datetime(2025, 12, 15, 21, 0, 0, tzinfo=UTC)
-        wake = scheduler._compute_next_wake(strat, now_utc)
-        wake_et = wake.astimezone(_US_EASTERN)
-        assert wake_et.year == 2026
-        assert wake_et.month == 1
-        assert wake_et.weekday() < 5
-
-    def test_monthly_first_not_yet_passed(self) -> None:
-        """If first trading day of current month hasn't passed, use it."""
-        scheduler = _make_scheduler(daily_wake_time_et="15:30")
-        strat = _make_strat(rebalance_frequency="monthly")
-        # Jan 1 2025 is a Wednesday — wake is at 15:30 ET
-        # If now is Jan 1 at 14:00 ET (before wake), use Jan 1
-        now_utc = datetime(2025, 1, 1, 19, 0, 0, tzinfo=UTC)  # 14:00 ET
-        wake = scheduler._compute_next_wake(strat, now_utc)
-        wake_et = wake.astimezone(_US_EASTERN)
-        assert wake_et.month == 1
-        assert wake_et.day == 1
-
-
-class TestSkipWeekends:
-    """_skip_weekends_dt advances Saturday/Sunday to Monday."""
-
-    def test_saturday_to_monday(self) -> None:
-        sat = datetime(2025, 1, 4, 15, 30, tzinfo=_US_EASTERN)
-        result = UniverseRebalanceScheduler._skip_weekends_dt(sat)
-        assert result.weekday() == 0
-        assert result.day == 6
-
-    def test_sunday_to_monday(self) -> None:
-        sun = datetime(2025, 1, 5, 15, 30, tzinfo=_US_EASTERN)
-        result = UniverseRebalanceScheduler._skip_weekends_dt(sun)
-        assert result.weekday() == 0
-        assert result.day == 6
-
-    def test_weekday_unchanged(self) -> None:
-        wed = datetime(2025, 1, 8, 15, 30, tzinfo=_US_EASTERN)
-        result = UniverseRebalanceScheduler._skip_weekends_dt(wed)
-        assert result == wed
-
-
-# ═══════════════════════════════════════════════════════════════════════════════
 # ATR bracket computation
 # ═══════════════════════════════════════════════════════════════════════════════
 
@@ -741,7 +433,7 @@ class TestGeneratePortfolioErrors:
         async def _run() -> None:
             scheduler = _make_scheduler()
             strat = _make_strat()
-            strat.instance.generate_portfolio = MagicMock(side_effect=lambda _: __import__("time").sleep(100))
+            strat.instance.generate_portfolio = MagicMock(side_effect=lambda _: __import__("time").sleep(0.2))
 
             # Set a very short timeout
             scheduler._context.config.backtest.universe_computation_timeout_sec = 0.01
@@ -837,7 +529,6 @@ class TestEODRefreshWakeComputation:
             gateway=MagicMock(),
             parquet_store=MagicMock(),
             kill_switch_event=asyncio.Event(),
-            rebalance_lock=asyncio.Lock(),
         )
         # Now is 17:00 ET → target 16:30 already passed
         now_utc = datetime(2025, 1, 8, 22, 0, 0, tzinfo=UTC)  # ~17:00 ET
@@ -854,7 +545,6 @@ class TestEODRefreshWakeComputation:
             gateway=MagicMock(),
             parquet_store=MagicMock(),
             kill_switch_event=asyncio.Event(),
-            rebalance_lock=asyncio.Lock(),
         )
         # Friday late → Saturday candidate → should skip to Monday
         now_utc = datetime(2025, 1, 3, 22, 0, 0, tzinfo=UTC)  # Friday 17:00 ET
@@ -917,7 +607,6 @@ class TestEODRefreshFreshness:
             gateway=MagicMock(),
             parquet_store=MagicMock(),
             kill_switch_event=asyncio.Event(),
-            rebalance_lock=asyncio.Lock(),
         )
         today = datetime(2025, 1, 7, tzinfo=UTC)
         idx = pd.DatetimeIndex([today], tz="UTC", name="timestamp")
@@ -936,7 +625,6 @@ class TestEODRefreshFreshness:
             gateway=MagicMock(),
             parquet_store=MagicMock(),
             kill_switch_event=asyncio.Event(),
-            rebalance_lock=asyncio.Lock(),
         )
         old_date = datetime(2025, 1, 3, tzinfo=UTC)
         today = datetime(2025, 1, 7, tzinfo=UTC)
@@ -954,7 +642,6 @@ class TestEODRefreshFreshness:
             gateway=MagicMock(),
             parquet_store=MagicMock(),
             kill_switch_event=asyncio.Event(),
-            rebalance_lock=asyncio.Lock(),
         )
         task._parquet_store.read = MagicMock(return_value=None)
         today = datetime(2025, 1, 7, tzinfo=UTC)
@@ -968,58 +655,11 @@ class TestEODRefreshFreshness:
             gateway=MagicMock(),
             parquet_store=MagicMock(),
             kill_switch_event=asyncio.Event(),
-            rebalance_lock=asyncio.Lock(),
         )
         df = pd.DataFrame()
         task._parquet_store.read = MagicMock(return_value=df)
         today = datetime(2025, 1, 7, tzinfo=UTC)
         assert task._is_symbol_fresh("AAPL", "STK", today) is False
-
-
-# ═══════════════════════════════════════════════════════════════════════════════
-# _is_past_deadline
-# ═══════════════════════════════════════════════════════════════════════════════
-
-
-class TestIsPastDeadline:
-    """Tests for _is_past_deadline()."""
-
-    def test_before_deadline(self) -> None:
-        scheduler = _make_scheduler(deadline_et="15:55")
-        with patch("src.execution.universe.universe_scheduler.datetime") as mock_dt:
-            mock_dt.now.return_value = datetime(2025, 1, 7, 15, 30, tzinfo=_US_EASTERN)
-            mock_dt.side_effect = lambda *a, **k: datetime(*a, **k)
-            result = scheduler._is_past_deadline()
-            assert result is False
-
-    def test_after_deadline(self) -> None:
-        scheduler = _make_scheduler(deadline_et="15:55")
-        with patch("src.execution.universe.universe_scheduler.datetime") as mock_dt:
-            mock_dt.now.return_value = datetime(2025, 1, 7, 15, 56, tzinfo=_US_EASTERN)
-            mock_dt.side_effect = lambda *a, **k: datetime(*a, **k)
-            result = scheduler._is_past_deadline()
-            assert result is True
-
-
-# ═══════════════════════════════════════════════════════════════════════════════
-# _already_rebalanced_today
-# ═══════════════════════════════════════════════════════════════════════════════
-
-
-class TestAlreadyRebalancedToday:
-    """Tests for double-wake prevention."""
-
-    def test_returns_true_when_already_rebalanced(self) -> None:
-        scheduler = _make_scheduler()
-        scheduler._state_persistence.has_rebalance_for_date = MagicMock(return_value=True)
-        now = datetime(2025, 1, 7, tzinfo=UTC)
-        assert scheduler._already_rebalanced_today("test_strat", now) is True
-
-    def test_returns_false_when_not_rebalanced(self) -> None:
-        scheduler = _make_scheduler()
-        scheduler._state_persistence.has_rebalance_for_date = MagicMock(return_value=False)
-        now = datetime(2025, 1, 7, tzinfo=UTC)
-        assert scheduler._already_rebalanced_today("test_strat", now) is False
 
 
 # ═══════════════════════════════════════════════════════════════════════════════

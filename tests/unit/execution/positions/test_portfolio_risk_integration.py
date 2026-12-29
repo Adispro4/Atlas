@@ -18,7 +18,7 @@ import logging
 from dataclasses import dataclass
 from decimal import Decimal
 from typing import Any
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 from pydantic import ValidationError
@@ -35,6 +35,7 @@ from src.execution.universe.universe_scheduler import (
     _ActiveUniverseStrategy,
 )
 from src.strategy.models import PortfolioTarget
+from tests.unit.execution.universe.doubles import DAY, daily_bars, morning_inputs
 
 
 # ── Helpers ──────────────────────────────────────────────────────────────────
@@ -50,8 +51,6 @@ def _make_context(
     ctx.config.execution.universe_bracket_overrides = {}
     ctx.config.execution.daily_wake_time_et = "15:30"
     ctx.config.execution.order_submission_deadline_et = "15:55"
-    ctx.config.execution.snapshot_timeout_sec = 5
-    ctx.config.execution.stale_inline_refresh_max = 0
     ctx.config.execution.min_fresh_data_pct = 90.0
     ctx.config.backtest.universe_computation_timeout_sec = 10
     counter = {"val": 5000}
@@ -109,7 +108,7 @@ def _make_scheduler(
         state_persistence=sp,
         capital_allocator=ca,
         parquet_store=MagicMock(),
-        gateway=gw,
+        **morning_inputs(),
         kill_switch_event=asyncio.Event(),
         portfolio_risk_policy=portfolio_risk_policy,
     )
@@ -243,19 +242,12 @@ class TestPolicyNoneSkipsStepSixFive:
         shutdown = asyncio.Event()
 
         # Mock steps 1-6 to reach step 6.5/7.
-        sched._is_past_deadline = MagicMock(return_value=False)  # type: ignore[method-assign]
-        sched._already_rebalanced_today = MagicMock(return_value=False)  # type: ignore[method-assign]
         sched._generate_portfolio = AsyncMock(return_value=target)  # type: ignore[method-assign]
-        sched._load_universe_data = AsyncMock(return_value={"AAPL": MagicMock()})  # type: ignore[method-assign]
+        sched._load_universe_data = AsyncMock(return_value={"AAPL": daily_bars(150.0), "MSFT": daily_bars(300.0)})  # type: ignore[method-assign]
         sched._submit_rebalance_orders = AsyncMock()  # type: ignore[method-assign]
 
         # Patch snapshot collector to return prices.
-        with patch(
-            "src.execution.universe.universe_scheduler._SnapshotCollector.collect",
-            new_callable=AsyncMock,
-            return_value={"AAPL": 150.0, "MSFT": 300.0},
-        ):
-            asyncio.run(sched._run_rebalance_cycle(strat, shutdown))
+        asyncio.run(sched._run_rebalance_cycle(strat, DAY, shutdown))
 
         # No policy → no validate() call (nothing to assert on a None policy).
         # Delta computation should have been reached.
@@ -273,19 +265,11 @@ class TestAcceptedResetsConsecutiveFailures:
         sched = _make_scheduler(portfolio_risk_policy=policy)
         strat = _make_strat(consecutive_failures=2)
         shutdown = asyncio.Event()
-
-        sched._is_past_deadline = MagicMock(return_value=False)  # type: ignore[method-assign]
-        sched._already_rebalanced_today = MagicMock(return_value=False)  # type: ignore[method-assign]
         sched._generate_portfolio = AsyncMock(return_value=target)  # type: ignore[method-assign]
-        sched._load_universe_data = AsyncMock(return_value={"AAPL": MagicMock()})  # type: ignore[method-assign]
+        sched._load_universe_data = AsyncMock(return_value={"AAPL": daily_bars(150.0), "MSFT": daily_bars(300.0)})  # type: ignore[method-assign]
         sched._submit_rebalance_orders = AsyncMock()  # type: ignore[method-assign]
 
-        with patch(
-            "src.execution.universe.universe_scheduler._SnapshotCollector.collect",
-            new_callable=AsyncMock,
-            return_value={"AAPL": 150.0, "MSFT": 300.0},
-        ):
-            asyncio.run(sched._run_rebalance_cycle(strat, shutdown))
+        asyncio.run(sched._run_rebalance_cycle(strat, DAY, shutdown))
 
         assert strat.consecutive_failures == 0
         policy.validate.assert_called_once()
@@ -303,19 +287,11 @@ class TestRejectedIncrementsFailures:
         sched = _make_scheduler(portfolio_risk_policy=policy)
         strat = _make_strat(consecutive_failures=0)
         shutdown = asyncio.Event()
-
-        sched._is_past_deadline = MagicMock(return_value=False)  # type: ignore[method-assign]
-        sched._already_rebalanced_today = MagicMock(return_value=False)  # type: ignore[method-assign]
         sched._generate_portfolio = AsyncMock(return_value=target)  # type: ignore[method-assign]
-        sched._load_universe_data = AsyncMock(return_value={"AAPL": MagicMock()})  # type: ignore[method-assign]
+        sched._load_universe_data = AsyncMock(return_value={"AAPL": daily_bars(150.0), "MSFT": daily_bars(300.0)})  # type: ignore[method-assign]
         sched._submit_rebalance_orders = AsyncMock()  # type: ignore[method-assign]
 
-        with patch(
-            "src.execution.universe.universe_scheduler._SnapshotCollector.collect",
-            new_callable=AsyncMock,
-            return_value={"AAPL": 150.0, "MSFT": 300.0},
-        ):
-            asyncio.run(sched._run_rebalance_cycle(strat, shutdown))
+        asyncio.run(sched._run_rebalance_cycle(strat, DAY, shutdown))
 
         assert strat.consecutive_failures == 1
         sched._submit_rebalance_orders.assert_not_called()
@@ -343,25 +319,17 @@ class TestTruncatedModifiesTarget:
         sched = _make_scheduler(portfolio_risk_policy=policy)
         strat = _make_strat(consecutive_failures=1)
         shutdown = asyncio.Event()
-
-        sched._is_past_deadline = MagicMock(return_value=False)  # type: ignore[method-assign]
-        sched._already_rebalanced_today = MagicMock(return_value=False)  # type: ignore[method-assign]
         sched._generate_portfolio = AsyncMock(return_value=original_target)  # type: ignore[method-assign]
-        sched._load_universe_data = AsyncMock(return_value={"AAPL": MagicMock()})  # type: ignore[method-assign]
+        sched._load_universe_data = AsyncMock(return_value={"AAPL": daily_bars(150.0), "MSFT": daily_bars(300.0)})  # type: ignore[method-assign]
         sched._submit_rebalance_orders = AsyncMock()  # type: ignore[method-assign]
 
-        with patch(
-            "src.execution.universe.universe_scheduler._SnapshotCollector.collect",
-            new_callable=AsyncMock,
-            return_value={"AAPL": 150.0, "MSFT": 300.0},
-        ):
-            asyncio.run(sched._run_rebalance_cycle(strat, shutdown))
+        asyncio.run(sched._run_rebalance_cycle(strat, DAY, shutdown))
 
         assert strat.consecutive_failures == 0
 
         # Verify the modified target was passed to order submission.
         call_args = sched._submit_rebalance_orders.call_args
-        submitted_target = call_args.kwargs.get("portfolio_target") or call_args[0][4]
+        submitted_target = call_args.kwargs.get("portfolio_target") or call_args[0][3]
         # The truncated result has modified positions {"AAPL": 0.3, "MSFT": 0.2}
         assert submitted_target.positions == {"AAPL": 0.3, "MSFT": 0.2}
 
@@ -386,19 +354,11 @@ class TestPrecisionErrorTreatedAsRejection:
         sched = _make_scheduler(portfolio_risk_policy=policy)
         strat = _make_strat(consecutive_failures=0)
         shutdown = asyncio.Event()
-
-        sched._is_past_deadline = MagicMock(return_value=False)  # type: ignore[method-assign]
-        sched._already_rebalanced_today = MagicMock(return_value=False)  # type: ignore[method-assign]
         sched._generate_portfolio = AsyncMock(return_value=_make_portfolio_target())  # type: ignore[method-assign]
-        sched._load_universe_data = AsyncMock(return_value={"AAPL": MagicMock()})  # type: ignore[method-assign]
+        sched._load_universe_data = AsyncMock(return_value={"AAPL": daily_bars(150.0), "MSFT": daily_bars(300.0)})  # type: ignore[method-assign]
         sched._submit_rebalance_orders = AsyncMock()  # type: ignore[method-assign]
 
-        with patch(
-            "src.execution.universe.universe_scheduler._SnapshotCollector.collect",
-            new_callable=AsyncMock,
-            return_value={"AAPL": 150.0, "MSFT": 300.0},
-        ):
-            asyncio.run(sched._run_rebalance_cycle(strat, shutdown))
+        asyncio.run(sched._run_rebalance_cycle(strat, DAY, shutdown))
 
         assert strat.consecutive_failures == 1
         sched._submit_rebalance_orders.assert_not_called()
@@ -422,19 +382,11 @@ class TestValidationErrorTreatedAsRejection:
         sched = _make_scheduler(portfolio_risk_policy=policy)
         strat = _make_strat(consecutive_failures=0)
         shutdown = asyncio.Event()
-
-        sched._is_past_deadline = MagicMock(return_value=False)  # type: ignore[method-assign]
-        sched._already_rebalanced_today = MagicMock(return_value=False)  # type: ignore[method-assign]
         sched._generate_portfolio = AsyncMock(return_value=_make_portfolio_target())  # type: ignore[method-assign]
-        sched._load_universe_data = AsyncMock(return_value={"AAPL": MagicMock()})  # type: ignore[method-assign]
+        sched._load_universe_data = AsyncMock(return_value={"AAPL": daily_bars(150.0), "MSFT": daily_bars(300.0)})  # type: ignore[method-assign]
         sched._submit_rebalance_orders = AsyncMock()  # type: ignore[method-assign]
 
-        with patch(
-            "src.execution.universe.universe_scheduler._SnapshotCollector.collect",
-            new_callable=AsyncMock,
-            return_value={"AAPL": 150.0, "MSFT": 300.0},
-        ):
-            asyncio.run(sched._run_rebalance_cycle(strat, shutdown))
+        asyncio.run(sched._run_rebalance_cycle(strat, DAY, shutdown))
 
         assert strat.consecutive_failures == 1
         sched._submit_rebalance_orders.assert_not_called()

@@ -24,6 +24,7 @@ from src.execution.universe.universe_scheduler import (
     _ActiveUniverseStrategy,
     _DeltaOrder,
 )
+from tests.unit.execution.universe.doubles import DAY, morning_inputs, unlimited_capital
 
 
 # ── Helpers ──────────────────────────────────────────────────────────────────
@@ -39,7 +40,6 @@ def _make_scheduler(
     ctx.config.execution.universe_bracket_overrides = bracket_overrides or {}
     ctx.config.execution.daily_wake_time_et = "15:30"
     ctx.config.execution.order_submission_deadline_et = "15:55"
-    ctx.config.execution.snapshot_timeout_sec = 5
     ctx.config.backtest.universe_computation_timeout_sec = 10
 
     sched = UniverseRebalanceScheduler(
@@ -48,10 +48,10 @@ def _make_scheduler(
         state_persistence=MagicMock(),
         capital_allocator=MagicMock(),
         parquet_store=MagicMock(),
-        gateway=MagicMock(),
+        **morning_inputs(),
         kill_switch_event=asyncio.Event(),
     )
-    return sched  # noqa: RET504
+    return unlimited_capital(sched)
 
 
 # ── Property 10: Bracket policy resolution order ────────────────────────────
@@ -136,27 +136,20 @@ class TestProp6KillSwitch:
         async def _run() -> None:
             if checkpoint == "before_cycle":
                 # Kill switch is already set — cycle should return immediately.
-                await sched._run_rebalance_cycle(strat, shutdown)
+                await sched._run_rebalance_cycle(strat, DAY, shutdown)
                 # If kill switch is set at start, no data loading should happen.
                 sched._parquet_store.read.assert_not_called()
 
             elif checkpoint == "before_portfolio":
                 # Set kill switch after snapshot but before portfolio gen.
-                sched._is_past_deadline = MagicMock(return_value=False)
-                sched._already_rebalanced_today = MagicMock(return_value=False)
-
-                # Mock snapshot to set kill switch mid-way.
-                async def _mock_collect(symbols: Any, contracts: Any) -> dict[str, float]:
-                    sched._kill_switch_event.set()
-                    return {"AAPL": 150.0}
 
                 # Just verify kill switch check directly.
                 sched._kill_switch_event.set()
-                await sched._run_rebalance_cycle(strat, shutdown)
+                await sched._run_rebalance_cycle(strat, DAY, shutdown)
 
             elif checkpoint == "during_submission":
                 sched._kill_switch_event.set()
-                await sched._run_rebalance_cycle(strat, shutdown)
+                await sched._run_rebalance_cycle(strat, DAY, shutdown)
 
         asyncio.run(_run())
 
@@ -182,7 +175,6 @@ class TestProp7RebalanceIdUniqueness:
         from src.strategy.models import PortfolioTarget
 
         sched = _make_scheduler()
-        sched._is_past_deadline = MagicMock(return_value=False)
 
         strat = _ActiveUniverseStrategy(
             instance=MagicMock(),
@@ -194,16 +186,19 @@ class TestProp7RebalanceIdUniqueness:
             bracket_config=None,
         )
 
-        deltas = [
-            _DeltaOrder(
-                symbol=f"SYM{i}",
-                action="BUY",
-                quantity=Decimal("10"),
-                limit_price=Decimal("100"),
-                rebalance_id="placeholder",  # overridden by submission
-            )
-            for i in range(n_orders)
-        ]
+        def deltas_of(rebalance_id: str) -> list[_DeltaOrder]:
+            return [
+                _DeltaOrder(
+                    symbol=f"SYM{i}",
+                    action="BUY",
+                    quantity=Decimal("10"),
+                    limit_price=Decimal("100"),
+                    rebalance_id=rebalance_id,
+                    target=Decimal("10"),
+                )
+                for i in range(n_orders)
+            ]
+
         portfolio = PortfolioTarget(positions={}, confidence=0.5, metadata={})
         shutdown = asyncio.Event()
 
@@ -229,22 +224,18 @@ class TestProp7RebalanceIdUniqueness:
             sched._execution_manager.submit_signal = _capture_1
             await sched._submit_rebalance_orders(
                 strat,
-                deltas,
-                {},
+                deltas_of(rid_1),
                 {},
                 portfolio,
                 shutdown,
-                rid_1,
             )
             sched._execution_manager.submit_signal = _capture_2
             await sched._submit_rebalance_orders(
                 strat,
-                deltas,
-                {},
+                deltas_of(rid_2),
                 {},
                 portfolio,
                 shutdown,
-                rid_2,
             )
 
         asyncio.run(_run())

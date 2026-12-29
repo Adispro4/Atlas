@@ -100,6 +100,7 @@ class PortfolioTarget:
     positions: dict[str, float]      # symbol → target weight (0.0 = exit, sum ≤ 1.0)
     confidence: float                # aggregate confidence [0.0, 1.0]
     metadata: dict[str, object]      # audit trail (factor scores, rankings, etc.)
+    limit_prices: dict[str, float]   # optional entry prices; without one: near the last close, in the auction
 ```
 
 #### Implementation Rules (same spirit as BaseStrategy)

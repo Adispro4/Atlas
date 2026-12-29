@@ -581,9 +581,7 @@ class ExecutionConfig(BaseModel):
     """No strategy order for the open is sent after this. A missed run is skipped."""
     eod_refresh_time_et: str = Field(default="16:30")
     eod_refresh_enabled: bool = True
-    snapshot_timeout_sec: int = Field(default=10, ge=1)
     snapshot_failure_alert_threshold_pct: float = Field(default=0.0, ge=0.0, le=100.0)
-    stale_inline_refresh_max: int = Field(default=10, ge=0, le=50)
     min_fresh_data_pct: float = Field(default=90.0, gt=0.0, le=100.0)
     universe_bracket_overrides: dict[str, UniverseBracketOverrideConfig] = Field(default_factory=dict)
     eod_refresh_retry_time_et: str = Field(default="08:00")

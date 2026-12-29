@@ -38,6 +38,7 @@ from src.execution.orders.execution import ExecutionManager, VirtualLedger
 from src.execution.orders.risk import RiskGate
 from src.execution.universe.universe_scheduler import UniverseRebalanceScheduler
 from src.gateway.order_ids import OrderIdDispenser
+from tests.unit.execution.universe.doubles import DAY, daily_bars, morning_inputs
 
 
 # ── Helpers ───────────────────────────────────────────────────────────────────
@@ -335,8 +336,6 @@ def _make_scheduler_context(
     cfg.execution.order_submission_deadline_et = "15:55"
     cfg.execution.weekly_rebalance_day = 0
     cfg.execution.universe_bracket_overrides = {}
-    cfg.execution.snapshot_timeout_sec = 5.0
-    cfg.execution.stale_inline_refresh_max = 0
     cfg.execution.min_fresh_data_pct = 90.0
     cfg.backtest.universe_computation_timeout_sec = 10
     cfg.capital.strategy_weights = {}
@@ -373,7 +372,7 @@ class TestSchedulerMonitorIntegration:
             state_persistence=mock_sp,
             capital_allocator=MagicMock(),
             parquet_store=MagicMock(),
-            gateway=MagicMock(),
+            **morning_inputs(),
             kill_switch_event=asyncio.Event(),
             theoretical_monitor=mock_monitor,
         )
@@ -399,22 +398,20 @@ class TestSchedulerMonitorIntegration:
 
         # Patch internal methods to control the cycle
         with (
-            patch.object(scheduler, "_is_past_deadline", return_value=False),
-            patch.object(scheduler, "_already_rebalanced_today", return_value=False),
-            patch.object(scheduler, "_load_universe_data", new_callable=AsyncMock, return_value={"AAPL": MagicMock()}),
+            patch.object(
+                scheduler,
+                "_load_universe_data",
+                new_callable=AsyncMock,
+                return_value={"AAPL": daily_bars(150.0), "MSFT": daily_bars(300.0)},
+            ),
             patch.object(scheduler, "_generate_portfolio", new_callable=AsyncMock, return_value=mock_portfolio_target),
             patch.object(scheduler, "_submit_rebalance_orders", new_callable=AsyncMock) as mock_submit,
             patch(
                 "src.execution.universe.universe_scheduler._DeltaComputationEngine.compute",
                 return_value=[mock_delta],
             ),
-            patch(
-                "src.execution.universe.universe_scheduler._SnapshotCollector.collect",
-                new_callable=AsyncMock,
-                return_value={"AAPL": 155.0, "MSFT": 310.0},
-            ),
         ):
-            asyncio.run(scheduler._run_rebalance_cycle(mock_strategy, asyncio.Event()))
+            asyncio.run(scheduler._run_rebalance_cycle(mock_strategy, DAY, asyncio.Event()))
 
         # register called before capture
         assert call_order == ["register", "capture"]
@@ -446,7 +443,7 @@ class TestSchedulerMonitorIntegration:
             state_persistence=MagicMock(),
             capital_allocator=MagicMock(),
             parquet_store=MagicMock(),
-            gateway=MagicMock(),
+            **morning_inputs(),
             kill_switch_event=asyncio.Event(),
             theoretical_monitor=mock_monitor,
         )
@@ -460,21 +457,19 @@ class TestSchedulerMonitorIntegration:
         mock_portfolio_target.model_dump_json.return_value = '{"positions": {}}'
 
         with (
-            patch.object(scheduler, "_is_past_deadline", return_value=False),
-            patch.object(scheduler, "_already_rebalanced_today", return_value=False),
-            patch.object(scheduler, "_load_universe_data", new_callable=AsyncMock, return_value={"AAPL": MagicMock()}),
+            patch.object(
+                scheduler,
+                "_load_universe_data",
+                new_callable=AsyncMock,
+                return_value={"AAPL": daily_bars(150.0), "MSFT": daily_bars(300.0)},
+            ),
             patch.object(scheduler, "_generate_portfolio", new_callable=AsyncMock, return_value=mock_portfolio_target),
             patch(
                 "src.execution.universe.universe_scheduler._DeltaComputationEngine.compute",
                 return_value=[],
             ),
-            patch(
-                "src.execution.universe.universe_scheduler._SnapshotCollector.collect",
-                new_callable=AsyncMock,
-                return_value={"AAPL": 155.0},
-            ),
         ):
-            asyncio.run(scheduler._run_rebalance_cycle(mock_strategy, asyncio.Event()))
+            asyncio.run(scheduler._run_rebalance_cycle(mock_strategy, DAY, asyncio.Event()))
 
         mock_monitor.register_cycle.assert_not_called()
         mock_monitor.capture_orders_from_audit.assert_not_called()
@@ -491,7 +486,7 @@ class TestSchedulerMonitorIntegration:
             state_persistence=MagicMock(),
             capital_allocator=MagicMock(),
             parquet_store=MagicMock(),
-            gateway=MagicMock(),
+            **morning_inputs(),
             kill_switch_event=asyncio.Event(),
             theoretical_monitor=None,
         )
@@ -507,22 +502,20 @@ class TestSchedulerMonitorIntegration:
         mock_delta = MagicMock()
 
         with (
-            patch.object(scheduler, "_is_past_deadline", return_value=False),
-            patch.object(scheduler, "_already_rebalanced_today", return_value=False),
-            patch.object(scheduler, "_load_universe_data", new_callable=AsyncMock, return_value={"AAPL": MagicMock()}),
+            patch.object(
+                scheduler,
+                "_load_universe_data",
+                new_callable=AsyncMock,
+                return_value={"AAPL": daily_bars(150.0), "MSFT": daily_bars(300.0)},
+            ),
             patch.object(scheduler, "_generate_portfolio", new_callable=AsyncMock, return_value=mock_portfolio_target),
             patch.object(scheduler, "_submit_rebalance_orders", new_callable=AsyncMock),
             patch(
                 "src.execution.universe.universe_scheduler._DeltaComputationEngine.compute",
                 return_value=[mock_delta],
             ),
-            patch(
-                "src.execution.universe.universe_scheduler._SnapshotCollector.collect",
-                new_callable=AsyncMock,
-                return_value={"AAPL": 155.0},
-            ),
         ):
-            asyncio.run(scheduler._run_rebalance_cycle(mock_strategy, asyncio.Event()))
+            asyncio.run(scheduler._run_rebalance_cycle(mock_strategy, DAY, asyncio.Event()))
 
         # No exception raised — test passes implicitly
 

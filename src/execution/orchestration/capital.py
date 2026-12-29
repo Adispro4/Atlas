@@ -184,12 +184,16 @@ class CapitalAllocator:
     # ── Private helpers ───────────────────────────────────────────────────────
 
     def _compute_exposure(self, strategy_name: str) -> Decimal:
-        """Sum ``abs(quantity * avg_entry_price)`` for all positions of this strategy."""
+        """Current value of all positions of this strategy.
+
+        Allocated capital follows the current value of the account, so a
+        position counts at its current value too, not at its cost.
+        """
         positions = self._ledger.get_positions_for_strategy(strategy_name)
         total = _ZERO
         for pos in positions.values():
             if pos.side != "FLAT":
-                total += abs(pos.quantity) * pos.avg_entry_price
+                total += abs(pos.quantity * pos.avg_entry_price + pos.unrealized_pnl)
         return total
 
     @property
@@ -231,10 +235,10 @@ class CapitalAllocator:
         Called from ``StrategyDispatcher._activate_single_strategy()``
         between Step 5 (duplicate check) and Step 7 (DB state check).
 
-        Checks in order (stop on first failure):
-          (a) weight exists
-          (b) equity available
-          (c) not over-allocated
+        Checks that it has a weight and that the account equity is known.
+        Holding more than its share only logs a warning. That happens when
+        equity falls or a weight is lowered, and a strategy that is refused
+        could not reduce its positions. The risk gate blocks new entries.
         """
         # Check (a): Weight exists
         if strategy_name not in self._weights:
@@ -248,8 +252,12 @@ class CapitalAllocator:
         allocated = self._account_equity * self._weights[strategy_name]
         exposure = self._compute_exposure(strategy_name)
         if exposure > allocated:
-            raise ConfigurationError(
-                f"Strategy '{strategy_name}' is over-allocated: exposure={exposure}, allocated={allocated}"
+            logger.warning(
+                "Strategy '%s' holds more than its share of the account: exposure=%s, allocated=%s",
+                strategy_name,
+                exposure,
+                allocated,
+                extra=_STRATEGY_DOMAIN,
             )
 
     # ── Visibility methods ────────────────────────────────────────────────────

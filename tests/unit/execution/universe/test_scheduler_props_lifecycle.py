@@ -12,7 +12,6 @@ Requirements traced: Req 1.7, 2.5, 6.4, 6.5.
 from __future__ import annotations
 
 import asyncio
-from datetime import UTC, datetime
 from typing import Any
 from unittest.mock import MagicMock
 
@@ -23,6 +22,7 @@ from src.execution.universe.universe_scheduler import (
     UniverseRebalanceScheduler,
     _ActiveUniverseStrategy,
 )
+from tests.unit.execution.universe.doubles import morning_inputs
 
 
 # ── Helpers ──────────────────────────────────────────────────────────────────
@@ -46,7 +46,6 @@ def _make_scheduler(
     ctx.config.execution.universe_bracket_overrides = {}
     ctx.config.execution.daily_wake_time_et = "15:30"
     ctx.config.execution.order_submission_deadline_et = "15:55"
-    ctx.config.execution.snapshot_timeout_sec = 5
     ctx.config.backtest.universe_computation_timeout_sec = 10
 
     em = MagicMock()
@@ -69,7 +68,7 @@ def _make_scheduler(
         state_persistence=sp,
         capital_allocator=ca,
         parquet_store=MagicMock(),
-        gateway=MagicMock(),
+        **morning_inputs(),
         kill_switch_event=asyncio.Event(),
     )
     return sched  # noqa: RET504
@@ -135,32 +134,6 @@ class TestProp12NameCollision:
             assert result is None, f"Should refuse collision for '{name}'"
         else:
             assert result is not None, f"Should accept unique name '{name}'"
-
-
-# ── Property 8: Double-wake prevention ───────────────────────────────────────
-
-
-class TestProp8DoubleWake:
-    """_already_rebalanced_today delegates to StatePersistence.has_rebalance_for_date."""
-
-    @given(
-        name=_strategy_name_st(),
-        has_row=st.booleans(),
-    )
-    @settings(max_examples=100, deadline=None)
-    def test_prop_8_double_wake(self, name: str, has_row: bool) -> None:
-        sched = _make_scheduler()
-        now = datetime.now(UTC)
-
-        # Mock the public method on state_persistence.
-        sched._state_persistence.has_rebalance_for_date = MagicMock(return_value=has_row)
-
-        result = sched._already_rebalanced_today(name, now)
-
-        if has_row:
-            assert result is True
-        else:
-            assert result is False
 
 
 # ── Property 16: Consecutive failure isolation ───────────────────────────────

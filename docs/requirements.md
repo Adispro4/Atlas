@@ -107,6 +107,9 @@ execution:
   daily_wake_time_et: "09:00"  # when daily, weekly and monthly strategies run
   order_submission_deadline_et: "09:20"  # at most 09:25
   weekly_rebalance_day: 0  # 0 = Monday
+  universe_strategies: []
+  min_fresh_data_pct: 90.0  # universe strategies: symbols that must have the last close
+  eod_refresh_enabled: true  # download universe bars after the close, to save time in the morning
 
 data:
   base_bar_interval: "5 mins"

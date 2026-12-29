@@ -578,17 +578,24 @@ class TestValidateActivation:
         with pytest.raises(ConfigurationError, match="equity not yet available"):
             allocator.validate_activation("my_sma")
 
-    def test_raises_when_over_allocated(self) -> None:
-        """Over-allocated raises ConfigurationError with 'over-allocated' and values."""
+    def test_over_allocated_strategy_activates_with_a_warning(self, caplog: pytest.LogCaptureFixture) -> None:
+        """It must stay able to reduce what it holds. The risk gate blocks new entries."""
         ledger = VirtualLedger()
         ledger.restore_position(_make_position("my_sma", "AAPL", "LONG", Decimal("500"), Decimal("150")))
         allocator = _make_allocator({"my_sma": 0.5}, ledger=ledger)
         allocator.update_account_equity(Decimal("100000"))
-        # allocated = 50000, exposure = 75000 → over-allocated
-        with pytest.raises(ConfigurationError, match="over-allocated") as exc_info:
-            allocator.validate_activation("my_sma")
-        assert "exposure=" in str(exc_info.value)
-        assert "allocated=" in str(exc_info.value)
+        allocator.validate_activation("my_sma")
+        assert "exposure=75000, allocated=50000" in caplog.text
+
+    def test_exposure_counts_positions_at_their_current_value(self) -> None:
+        """Otherwise a gain would let a strategy buy more than its share, and a loss would lock it."""
+        ledger = VirtualLedger()
+        ledger.restore_position(_make_position("my_sma", "AAPL", "LONG", Decimal("100"), Decimal("100")))
+        ledger.restore_position(_make_position("my_sma", "MSFT", "SHORT", Decimal("-100"), Decimal("100")))
+        ledger.mark_to_market({"AAPL": Decimal("120"), "MSFT": Decimal("130")}.get)
+        allocator = _make_allocator({"my_sma": 1.0}, ledger=ledger)
+        allocator.update_account_equity(Decimal("100000"))
+        assert allocator.get_capital_summary("my_sma").available == Decimal("75000")
 
     def test_ordered_validation_weight_before_equity(self) -> None:
         """When both weight missing AND equity None, error is about missing weight (first check)."""

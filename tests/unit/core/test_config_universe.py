@@ -59,9 +59,7 @@ class TestUniverseConfigDefaults:
         assert cfg.order_submission_deadline_et == "09:20"
         assert cfg.eod_refresh_time_et == "16:30"
         assert cfg.eod_refresh_enabled is True
-        assert cfg.snapshot_timeout_sec == 10
         assert cfg.snapshot_failure_alert_threshold_pct == 0.0
-        assert cfg.stale_inline_refresh_max == 10
         assert cfg.min_fresh_data_pct == 90.0
         assert cfg.universe_bracket_overrides == {}
         assert cfg.eod_refresh_retry_time_et == "08:00"
@@ -262,16 +260,6 @@ class TestUniverseFieldBoundaries:
         """Values above 100.0 are rejected (le=100.0)."""
         with pytest.raises(ValidationError, match="min_fresh_data_pct"):
             _exec_cfg(min_fresh_data_pct=100.1)
-
-    def test_snapshot_timeout_sec_zero_rejected(self) -> None:
-        """snapshot_timeout_sec must be >= 1."""
-        with pytest.raises(ValidationError, match="snapshot_timeout_sec"):
-            _exec_cfg(snapshot_timeout_sec=0)
-
-    def test_stale_inline_refresh_max_above_50_rejected(self) -> None:
-        """stale_inline_refresh_max must be <= 50."""
-        with pytest.raises(ValidationError, match="stale_inline_refresh_max"):
-            _exec_cfg(stale_inline_refresh_max=51)
 
     def test_bracket_override_atr_period_below_2_rejected(self) -> None:
         """atr_period must be >= 2."""

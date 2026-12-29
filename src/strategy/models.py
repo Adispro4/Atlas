@@ -167,6 +167,9 @@ class PortfolioTarget(BaseModel):
     metadata:
         Audit trail: factor scores, rankings, diagnostics.  No structural
         constraint — operator-authored strategies are trusted.
+    limit_prices:
+        Optional entry price for each symbol to buy. A symbol without one
+        is bought in the opening auction, near the last close.
 
     Requirements traced: Req 2.1, 2.2, 2.3, 2.4
     """
@@ -176,6 +179,15 @@ class PortfolioTarget(BaseModel):
     positions: dict[str, float]
     confidence: float = Field(ge=0.0, le=1.0)
     metadata: dict[str, object]
+    limit_prices: dict[str, float] = Field(default_factory=dict)
+
+    @model_validator(mode="after")
+    def _validate_limit_prices(self) -> "PortfolioTarget":
+        for symbol, price in self.limit_prices.items():
+            if not (math.isfinite(price) and price > 0):
+                msg = f"limit price for '{symbol}' must be positive and finite, got {price}"
+                raise ValueError(msg)
+        return self
 
     @model_validator(mode="after")
     def _validate_positions(self) -> "PortfolioTarget":
@@ -221,3 +233,4 @@ class PortfolioTargetDict(TypedDict, total=False):
     positions: dict[str, float]
     confidence: float
     metadata: dict[str, object]
+    limit_prices: dict[str, float]

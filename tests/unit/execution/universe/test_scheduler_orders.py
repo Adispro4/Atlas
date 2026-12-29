@@ -20,6 +20,7 @@ from src.execution.universe.universe_scheduler import (
     _DeltaOrder,
 )
 from src.strategy.models import PortfolioTarget
+from tests.unit.execution.universe.doubles import morning_inputs, unlimited_capital
 
 
 # ── Helpers ──────────────────────────────────────────────────────────────────
@@ -35,8 +36,6 @@ def _make_scheduler(
     ctx.config.execution.universe_bracket_overrides = {}
     ctx.config.execution.daily_wake_time_et = "15:30"
     ctx.config.execution.order_submission_deadline_et = deadline_et
-    ctx.config.execution.snapshot_timeout_sec = 5
-    ctx.config.execution.stale_inline_refresh_max = 0
     ctx.config.execution.min_fresh_data_pct = 90.0
     ctx.config.backtest.universe_computation_timeout_sec = 10
 
@@ -50,16 +49,17 @@ def _make_scheduler(
     sp.get_state = MagicMock(return_value=None)
     sp.transition_state = MagicMock()
 
-    return UniverseRebalanceScheduler(
+    scheduler = UniverseRebalanceScheduler(
         context=ctx,
         execution_manager=em,
         state_persistence=sp,
         capital_allocator=MagicMock(),
         parquet_store=MagicMock(),
-        gateway=MagicMock(),
+        **morning_inputs(),
         kill_switch_event=asyncio.Event(),
         signal_ranker=signal_ranker,
     )
+    return unlimited_capital(scheduler)
 
 
 def _make_strat(
@@ -91,6 +91,7 @@ def _make_delta(
         quantity=quantity,
         limit_price=limit_price,
         rebalance_id=rebalance_id,
+        target=quantity if action == "BUY" else Decimal(0),
     )
 
 
@@ -111,7 +112,6 @@ class TestSellBeforeBuy:
     def test_sell_before_buy_ordering(self) -> None:
         sched = _make_scheduler()
         strat = _make_strat()
-        sched._is_past_deadline = MagicMock(return_value=False)
 
         deltas = [
             _make_delta("GOOG", "BUY", Decimal("5"), Decimal("100")),
@@ -133,11 +133,9 @@ class TestSellBeforeBuy:
             await sched._submit_rebalance_orders(
                 strat,
                 deltas,
-                {"AAPL": 150.0, "GOOG": 100.0, "MSFT": 200.0},
                 {},
                 portfolio,
                 asyncio.Event(),
-                "test_rid",
             )
 
         asyncio.run(_run())
@@ -160,7 +158,7 @@ class TestDeadlineCheckPerOrder:
             call_count += 1
             return call_count > 1  # Past deadline after first order.
 
-        sched._is_past_deadline = _deadline_check
+        sched._schedule.is_past_deadline = _deadline_check
         sched._execution_manager.submit_signal = AsyncMock(
             return_value=_MockResult(status="submitted"),
         )
@@ -178,32 +176,13 @@ class TestDeadlineCheckPerOrder:
                 strat,
                 deltas,
                 {},
-                {},
                 portfolio,
                 asyncio.Event(),
-                "test_rid",
             )
 
         asyncio.run(_run())
         # Only the first order should go through.
         assert sched._execution_manager.submit_signal.call_count == 1
-
-
-class TestDeadlineBeforeSnapshot:
-    """Past deadline at cycle start → skip rebalance."""
-
-    def test_past_deadline_skips(self) -> None:
-        sched = _make_scheduler()
-        strat = _make_strat()
-        sched._is_past_deadline = MagicMock(return_value=True)
-        sched._already_rebalanced_today = MagicMock(return_value=False)
-        sched._kill_switch_event = asyncio.Event()
-
-        async def _run() -> None:
-            await sched._run_rebalance_cycle(strat, asyncio.Event())
-
-        asyncio.run(_run())
-        sched._execution_manager.submit_signal.assert_not_called()
 
 
 class TestGate1AbortAll:
@@ -212,7 +191,6 @@ class TestGate1AbortAll:
     def test_kill_switch_abort(self) -> None:
         sched = _make_scheduler()
         strat = _make_strat()
-        sched._is_past_deadline = MagicMock(return_value=False)
 
         sched._execution_manager.submit_signal = AsyncMock(
             return_value=_MockResult(status="aborted_kill_switch"),
@@ -230,10 +208,8 @@ class TestGate1AbortAll:
                 strat,
                 deltas,
                 {},
-                {},
                 portfolio,
                 asyncio.Event(),
-                "test_rid",
             )
 
         asyncio.run(_run())
@@ -247,7 +223,6 @@ class TestOtherRejectionsContine:
     def test_rejected_continues(self) -> None:
         sched = _make_scheduler()
         strat = _make_strat()
-        sched._is_past_deadline = MagicMock(return_value=False)
 
         sched._execution_manager.submit_signal = AsyncMock(
             return_value=_MockResult(status="rejected", rejection_reason="Gate 6"),
@@ -265,10 +240,8 @@ class TestOtherRejectionsContine:
                 strat,
                 deltas,
                 {},
-                {},
                 portfolio,
                 asyncio.Event(),
-                "test_rid",
             )
 
         asyncio.run(_run())
@@ -282,7 +255,6 @@ class TestGatewayFailureAbort:
     def test_gateway_exception(self) -> None:
         sched = _make_scheduler()
         strat = _make_strat()
-        sched._is_past_deadline = MagicMock(return_value=False)
 
         sched._execution_manager.submit_signal = AsyncMock(
             side_effect=RuntimeError("connection lost"),
@@ -300,10 +272,8 @@ class TestGatewayFailureAbort:
                 strat,
                 deltas,
                 {},
-                {},
                 portfolio,
                 asyncio.Event(),
-                "test_rid",
             )
 
         asyncio.run(_run())
@@ -317,7 +287,6 @@ class TestRebalanceIdTagging:
     def test_shared_rebalance_id(self) -> None:
         sched = _make_scheduler()
         strat = _make_strat()
-        sched._is_past_deadline = MagicMock(return_value=False)
 
         captured_ids: list[str | None] = []
 
@@ -339,10 +308,8 @@ class TestRebalanceIdTagging:
                 strat,
                 deltas,
                 {},
-                {},
                 portfolio,
                 asyncio.Event(),
-                "test_rid",
             )
 
         asyncio.run(_run())
@@ -358,7 +325,6 @@ class TestSummaryLog:
     def test_summary(self) -> None:
         sched = _make_scheduler()
         strat = _make_strat()
-        sched._is_past_deadline = MagicMock(return_value=False)
 
         results = iter(
             [
@@ -383,10 +349,8 @@ class TestSummaryLog:
                 strat,
                 deltas,
                 {},
-                {},
                 portfolio,
                 asyncio.Event(),
-                "test_rid",
             )
 
         asyncio.run(_run())
@@ -400,7 +364,6 @@ class TestKillSwitchCheckpoints:
     def test_kill_during_submission(self) -> None:
         sched = _make_scheduler()
         strat = _make_strat()
-        sched._is_past_deadline = MagicMock(return_value=False)
 
         async def _set_kill_and_return(**kwargs: Any) -> _MockResult:
             sched._kill_switch_event.set()
@@ -420,10 +383,8 @@ class TestKillSwitchCheckpoints:
                 strat,
                 deltas,
                 {},
-                {},
                 portfolio,
                 asyncio.Event(),
-                "test_rid",
             )
 
         asyncio.run(_run())
@@ -502,7 +463,6 @@ class TestDAYTIFExpiry:
         # strategy_type parameter is passed.
         sched = _make_scheduler()
         strat = _make_strat()
-        sched._is_past_deadline = MagicMock(return_value=False)
 
         sched._execution_manager.submit_signal = AsyncMock(
             return_value=_MockResult(status="submitted"),
@@ -515,11 +475,9 @@ class TestDAYTIFExpiry:
             await sched._submit_rebalance_orders(
                 strat,
                 deltas,
-                {"AAPL": 150.0},
                 {},
                 portfolio,
                 asyncio.Event(),
-                "test_rid",
             )
 
         asyncio.run(_run())
@@ -537,7 +495,6 @@ class TestPartialFill:
         # We verify the order is submitted correctly.
         sched = _make_scheduler()
         strat = _make_strat()
-        sched._is_past_deadline = MagicMock(return_value=False)
 
         sched._execution_manager.submit_signal = AsyncMock(
             return_value=_MockResult(status="submitted"),
@@ -550,11 +507,9 @@ class TestPartialFill:
             await sched._submit_rebalance_orders(
                 strat,
                 deltas,
-                {"AAPL": 150.0},
                 {},
                 portfolio,
                 asyncio.Event(),
-                "test_rid",
             )
 
         asyncio.run(_run())
@@ -582,7 +537,6 @@ class TestUniverseSchedulerRanking:
 
         sched = _make_scheduler(signal_ranker=mock_ranker)
         strat = _make_strat()
-        sched._is_past_deadline = MagicMock(return_value=False)
 
         deltas = [
             _make_delta("AAPL", "SELL", Decimal("10"), Decimal("150.00"), "rid1"),
@@ -603,10 +557,8 @@ class TestUniverseSchedulerRanking:
                 strat,
                 deltas,
                 {},
-                {},
                 portfolio,
                 asyncio.Event(),
-                "rid1",
             )
 
         asyncio.run(_run())
@@ -627,7 +579,7 @@ class TestUniverseSchedulerRanking:
         assert aapl_entry.limit_price == 150.0
         assert aapl_entry.target_weight == 0.0  # AAPL not in portfolio_target.positions
         assert aapl_entry.is_exit is True
-        assert aapl_entry.signal.signal == -1
+        assert aapl_entry.signal.target_position_size == 0.0  # the wanted position, not the order
 
         # Verify UniverseDeltaEntry for a BUY.
         msft_entry = next(e for e in entries if e.symbol == "MSFT")
@@ -636,7 +588,7 @@ class TestUniverseSchedulerRanking:
         assert msft_entry.limit_price == 200.0
         assert msft_entry.target_weight == 0.3
         assert msft_entry.is_exit is False
-        assert msft_entry.signal.signal == 1
+        assert msft_entry.signal.target_position_size == 8.0
 
         # Existing submit_signal loop NOT called.
         sched._execution_manager.submit_signal.assert_not_called()
@@ -645,7 +597,6 @@ class TestUniverseSchedulerRanking:
         """When signal_ranker is None, the existing sequential submit_signal loop runs."""
         sched = _make_scheduler(signal_ranker=None)
         strat = _make_strat()
-        sched._is_past_deadline = MagicMock(return_value=False)
 
         sched._execution_manager.submit_signal = AsyncMock(
             return_value=_MockResult(status="submitted"),
@@ -663,10 +614,8 @@ class TestUniverseSchedulerRanking:
                 strat,
                 deltas,
                 {},
-                {},
                 portfolio,
                 asyncio.Event(),
-                "test_rid",
             )
 
         asyncio.run(_run())
@@ -681,7 +630,6 @@ class TestUniverseSchedulerRanking:
 
         sched = _make_scheduler(signal_ranker=mock_ranker)
         strat = _make_strat()
-        sched._is_past_deadline = MagicMock(return_value=False)
 
         deltas = [_make_delta("AAPL", "BUY", Decimal("5"), Decimal("100.00"))]
         portfolio = PortfolioTarget(positions={"AAPL": 0.5}, confidence=0.8, metadata={})
@@ -691,10 +639,8 @@ class TestUniverseSchedulerRanking:
                 strat,
                 deltas,
                 {},
-                {},
                 portfolio,
                 asyncio.Event(),
-                "test_rid",
             )
 
         asyncio.run(_run())

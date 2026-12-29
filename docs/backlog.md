@@ -29,6 +29,11 @@ Left out of that work:
 - [ ] **`pause` shutdown mode** exits the process, so `resume` cannot be reached.
 - [ ] **A crash is never reported at the next start.** `StatePersistence` writes the new process ID before `BootReconciler._detect_previous_crash()` reads the old one, so it always finds a process that is still running. Recovery itself does not depend on it. Keep the previous row for the check.
 - [ ] **A position closed in TWS adds no profit or loss** to the ledger, because the price is not known. Equity is off by that amount until corrected.
+- [ ] **Universe strategies with `atr_bracket`** get their stops once, with the entry. `restore_protection()` skips all universe strategies, so a stop lost later is not put back.
+- [ ] **Splits.** Stored daily bars are only extended, so after a split the older bars are on another scale than the new ones. Download the whole history again when the overlap differs.
+- [ ] **Small daily corrections.** A daily universe strategy trades every difference of one share. A minimum trade size per symbol would save commissions.
+- [ ] **Universe ranking** (`ranking.universe_ranking_enabled`, not connected in `live.py`) skips buys that lack capital instead of waiting for the sells.
+- [ ] **Alerts.** Several `send_alert()` calls do not match `NotifierProtocol` (no `event_type`, or an unknown severity), in `shutdown.py`, `drift.py`, `ranking.py`, `risk.py` and `dispatcher.py`. No notifier exists yet. Correct them when it is built.
 - [ ] **Market data after code 1101.** TWS drops data requests then. Account updates are requested again, and tick subscriptions are not. Needed for intraday strategies.
 
 ## Live test faults (29 December 2026)
@@ -233,7 +238,6 @@ From running the live tests that place no orders on paper TWS: 47 of 65 passed.
 ### T3: Consider for Future
 
 - [ ] `src/execution/universe_scheduler.py` / `_get_universe_symbols()` in `EODRefreshTask` — Instantiates each strategy class (`cls()`) solely to access `universe_symbols`. If a strategy has required constructor parameters, this will fail. **Consider**: Extracting `universe_symbols` from the class definition without instantiation (e.g., class-level default or class method) would be more robust.
-- [ ] `src/execution/universe_scheduler.py` / Overall module size (~2400 lines) — The module hosts 6 classes/functions plus 3 dataclasses. **Consider**: Extracting `_SnapshotCollector` and `_DeltaComputationEngine` into separate private modules (e.g., `_snapshot.py`, `_delta.py`) if the file grows further with Features 8.3/8.4.
 - [ ] `src/execution/universe_scheduler.py` / `_check_isolation()` isolation count tracking — Does not persist isolation count across process restarts. The `isolation_count` column exists in `StatePersistence` but is not read/incremented by the scheduler's isolation protocol. **Consider**: Reading and incrementing `isolation_count` via `StatePersistence` to enforce the "3rd isolation in same session → auto-disable" rule across restarts.
 
 

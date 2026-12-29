@@ -1517,6 +1517,12 @@ class RiskGate:
         self._price_cap_ratio: Decimal = to_execution_decimal(config.risk.price_cap_pct) / Decimal("100")
         self._entry_collar_ratio: Decimal = to_execution_decimal(config.risk.entry_collar_pct) / Decimal("100")
 
+    def pending_exposure(
+        self, working_orders: Sequence[AuditedOrder], ledger: VirtualLedger | None
+    ) -> dict[tuple[str, str], Decimal]:
+        """USD that working orders could still add, for each strategy and symbol."""
+        return _pending_exposure(working_orders, ledger, self._price_provider)
+
     def evaluate(  # noqa: PLR0911, PLR0912, PLR0913, PLR0915
         self,
         *,
@@ -1739,7 +1745,7 @@ class RiskGate:
             )
 
         # ── Gate 6: Portfolio concentration ──────────────────────────
-        pending = _pending_exposure(working_orders, virtual_ledger, self._price_provider)
+        pending = self.pending_exposure(working_orders, virtual_ledger)
         order_notional = current_qty * last_price
         if not is_exit_order and self._equity_provider is not None:
             equity = self._equity_provider()

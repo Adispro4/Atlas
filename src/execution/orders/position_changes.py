@@ -23,7 +23,7 @@ from src.execution.orders.risk import BracketPolicy
 
 
 if TYPE_CHECKING:
-    from collections.abc import Collection
+    from collections.abc import Collection, Iterable
 
     from src.core.types import SymbolPriceProvider
     from src.execution.orders.execution import AuditedOrder, ExecutionManager
@@ -160,6 +160,12 @@ class PositionChanger:
         self._exits[change.key] = task
         task.add_done_callback(lambda _task: self._exits.pop(change.key, None))
         return first_order
+
+    async def wait_for_exits(self, strategy_name: str, symbols: Iterable[str]) -> None:
+        """Wait until the exits of these positions have filled or given up."""
+        running = {self._exits[key] for symbol in symbols if (key := (strategy_name, symbol)) in self._exits}
+        if running:
+            await asyncio.wait(running)
 
     async def finish(self, timeout: float) -> None:
         """Wait for running exits. Once shutdown starts they stop trying and restore the stop and target."""
