@@ -102,6 +102,8 @@ Options (checked on paper TWS, 29 December 2026):
 - **IBKR has no daily bars of option contracts.** It answers with error 162, "No data of type EODChart". Hourly bars work, so build daily bars from those.
 - **Implied volatility history** (`whatToShow="OPTION_IMPLIED_VOLATILITY"`) works for the underlying stock.
 
+London-listed ETFs (checked on paper TWS, 29 December 2026): two years of daily bars of CSPX (USD), VUAG and VUSA (both GBP) download without a subscription. CSPX is found through SMART only with `primaryExchange="LSEETF"`. `minTick` is not their price step, which comes from `reqMarketRule`. `OPG` orders are not offered. Details: `docs/specs/london-etfs/spec.md`.
+
 ---
 
 ## Error Codes to Watch
