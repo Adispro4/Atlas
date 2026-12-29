@@ -132,6 +132,7 @@ class SimBroker:
     half_days: set[date] = field(default_factory=set)
     unknown_symbols: set[str] = field(default_factory=set)
     faults: Faults = field(default_factory=Faults)
+    account: str = ACCOUNT
 
     def __post_init__(self) -> None:
         self._lock = threading.RLock()
@@ -196,6 +197,8 @@ class SimBroker:
             client.clientId = client_id
             self._clients[id(client)] = (client, queue.Queue())
             next_id = max([0, *self.orders]) + 1
+        if self.account:
+            self._send(client, "managedAccounts", self.account)
         self._send(client, "nextValidId", next_id)
 
     def _disconnect(self, client: Any) -> None:

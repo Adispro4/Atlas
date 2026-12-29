@@ -39,6 +39,7 @@ __all__: list[str] = [
     "SweepExecutionError",
     "TradeAnalysisError",
     "WalkForwardError",
+    "WrongAccountError",
     "ZiplineCompatibilityError",
 ]
 
@@ -86,6 +87,10 @@ class IBKRConnectionError(IBKRError):
     def __init__(self, message: str, original_error: Exception | None = None) -> None:
         self.original_error: Exception | None = original_error
         super().__init__(error_code=0, severity="fatal", message=message)
+
+
+class WrongAccountError(IBKRConnectionError):
+    """TWS is logged in to an account that does not fit the trading mode."""
 
 
 class MarketHoursError(Exception):

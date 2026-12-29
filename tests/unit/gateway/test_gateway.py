@@ -18,7 +18,7 @@ import pytest
 
 from src.core.config import SystemConfig
 from src.core.context import LiveContext
-from src.core.errors import IBKRConnectionError
+from src.core.errors import IBKRConnectionError, WrongAccountError
 from src.core.request_ids import RequestIdDispenser
 from src.gateway.gateway import ConnectionState, IBKRGateway
 
@@ -251,6 +251,7 @@ class TestConnect:
                     await asyncio.sleep(0)
                     if gw._handshake_event is not None:
                         gw._handshake_event.set()
+                        gw.managedAccounts("DU0000000")
 
                 asyncio.get_event_loop().create_task(_set_handshake())
                 await gw.connect()
@@ -306,6 +307,49 @@ class TestConnect:
         with pytest.raises(IBKRConnectionError, match="Server version"):
             asyncio.run(_run())
         assert gw._connection_state == ConnectionState.DISCONNECTED
+
+
+class TestAccountCheck:
+    """The account TWS is logged in to has to fit the trading mode."""
+
+    @staticmethod
+    def _check(trading_mode: str, accounts: str | None) -> None:
+        gw, _ = _make_gateway(trading_mode="paper")
+        gw._trading_mode, gw._is_dry_run = trading_mode, trading_mode == "dry_run"
+        gw._heartbeat_timeout_sec = 0
+        if accounts is not None:
+            gw.managedAccounts(accounts)
+        asyncio.run(gw._check_account())
+
+    @pytest.mark.parametrize(
+        ("trading_mode", "accounts"),
+        [
+            ("paper", "DU0000000"),
+            ("paper", "DF0000000,DU0000001,"),
+            ("live", "U0000000"),
+            ("live", "F0000000, U0000001"),
+            ("dry_run", "U0000000"),
+            ("dry_run", "DU0000000"),
+            ("dry_run", None),
+        ],
+    )
+    def test_fitting_account_passes(self, trading_mode: str, accounts: str | None) -> None:
+        self._check(trading_mode, accounts)
+
+    @pytest.mark.parametrize(
+        ("trading_mode", "accounts"),
+        [("paper", "U0000000"), ("paper", "DU0000000,U0000001"), ("live", "DU0000000"), ("live", "U0000000,DU0000001")],
+    )
+    def test_other_account_is_refused(self, trading_mode: str, accounts: str, caplog: pytest.LogCaptureFixture) -> None:
+        with pytest.raises(WrongAccountError, match=f"Atlas runs in {trading_mode} mode"):
+            self._check(trading_mode, accounts)
+        assert "0000000" not in caplog.text
+
+    @pytest.mark.parametrize("trading_mode", ["paper", "live"])
+    @pytest.mark.parametrize("accounts", [None, "", ","])
+    def test_unknown_account_is_refused(self, trading_mode: str, accounts: str | None) -> None:
+        with pytest.raises(IBKRConnectionError, match="did not say which account"):
+            self._check(trading_mode, accounts)
 
 
 # ══════════════════════════════════════════════════════════════════════════════

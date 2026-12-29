@@ -31,7 +31,7 @@ from ibapi.client import EClient
 from ibapi.wrapper import EWrapper
 
 from src.core.const import MIN_SUPPORTED_SERVER_VERSION
-from src.core.errors import IBKR_ERROR_POLICIES, IBKRConnectionError
+from src.core.errors import IBKR_ERROR_POLICIES, IBKRConnectionError, WrongAccountError
 from src.core.events import (
     AccountValueEvent,
     BaseGatewayEvent,
@@ -93,6 +93,9 @@ __all__: list[str] = [
 
 _DOMAIN: dict[str, str] = {"domain": "[SYSTEM.CORE]"}
 """Logging domain tag for gateway operations."""
+
+_PAPER_ACCOUNT_PREFIXES: tuple[str, ...] = ("DU", "DF")
+"""IBKR paper account numbers start like this, real ones do not."""
 
 _ORDER_MUTATING_METHODS: frozenset[str] = frozenset(
     {
@@ -309,6 +312,8 @@ class IBKRGateway(EWrapper, EClient):  # type: ignore[misc]
         self._msg_loop_thread: threading.Thread | None = None
         self._handshake_event: asyncio.Event | None = None
         self._next_valid_order_id: int | None = None
+        self._accounts: list[str] = []
+        self._accounts_received = threading.Event()
         self._heartbeat_task: asyncio.Task[None] | None = None
         self._ping_pending: bool = False
 
@@ -416,6 +421,14 @@ class IBKRGateway(EWrapper, EClient):  # type: ignore[misc]
                 self._handshake_event.set()
         except Exception:
             logger.exception("nextValidId callback failed", extra=_DOMAIN)
+
+    def managedAccounts(self, accountsList: str, **kwargs: Any) -> None:  # noqa: N802, N803, ARG002
+        """Accounts that TWS is logged in to. Sent once after each connection."""
+        try:
+            self._accounts = [account.strip() for account in accountsList.split(",") if account.strip()]
+            self._accounts_received.set()
+        except Exception:
+            logger.exception("managedAccounts callback failed", extra=_DOMAIN)
 
     def connectionClosed(self, **kwargs: Any) -> None:  # noqa: N802, ARG002
         """TWS closed the connection."""
@@ -976,6 +989,7 @@ class IBKRGateway(EWrapper, EClient):  # type: ignore[misc]
         self._connection_state = ConnectionState.CONNECTING
         self._intentional_disconnect = False
         self._handshake_event = asyncio.Event()
+        self._accounts_received.clear()
 
         logger.info(
             "Connecting to %s:%d (client_id=%d, mode=%s)",
@@ -1029,6 +1043,8 @@ class IBKRGateway(EWrapper, EClient):  # type: ignore[misc]
                 msg = f"Server version {sv} below minimum {MIN_SUPPORTED_SERVER_VERSION}"
                 raise IBKRConnectionError(message=msg)
 
+            await self._check_account()
+
             self._connection_state = ConnectionState.CONNECTED
             logger.info(
                 "Connected. Server version: %s, next_valid_order_id: %s",
@@ -1040,6 +1056,9 @@ class IBKRGateway(EWrapper, EClient):  # type: ignore[misc]
             # Start heartbeat monitor (Req 10.1-10.8)
             self._heartbeat_task = asyncio.create_task(self._heartbeat_loop())
 
+        except WrongAccountError:
+            await self.disconnect()
+            raise
         except IBKRConnectionError:
             self._connection_state = ConnectionState.DISCONNECTED
             self._cleanup_thread()
@@ -1051,6 +1070,32 @@ class IBKRGateway(EWrapper, EClient):  # type: ignore[misc]
                 message=f"Connection failed: {exc}",
                 original_error=exc,
             ) from exc
+
+    async def _check_account(self) -> None:
+        """Refuse a connection whose account does not fit the trading mode.
+
+        The port alone does not say whether TWS trades real money. Runs before
+        the state becomes CONNECTED, so nothing can be sent before it passes,
+        also after a reconnection. A dry run sends no orders and may use either.
+        """
+        if self._is_dry_run:
+            return
+        deadline = time.monotonic() + self._heartbeat_timeout_sec
+        while not self._accounts_received.is_set() and time.monotonic() < deadline:
+            await asyncio.sleep(0.01)
+
+        accounts = self._accounts if self._accounts_received.is_set() else []
+        if not accounts:
+            raise IBKRConnectionError(message="TWS did not say which account it is logged in to")
+        if self._trading_mode == "paper" and not all(a.startswith(_PAPER_ACCOUNT_PREFIXES) for a in accounts):
+            problem = "Atlas runs in paper mode, but TWS is logged in to a live account"
+        elif self._trading_mode == "live" and any(a.startswith(_PAPER_ACCOUNT_PREFIXES) for a in accounts):
+            problem = "Atlas runs in live mode, but TWS is logged in to a paper account"
+        else:
+            return
+        msg = f"{problem} (port {self._port}). No orders are sent. Check the port and the login."
+        logger.critical(msg, extra=_DOMAIN)
+        raise WrongAccountError(message=msg)
 
     def _cleanup_thread(self) -> None:
         """Join the ibapi message loop thread with a 5s timeout."""
@@ -1699,15 +1744,18 @@ class IBKRGateway(EWrapper, EClient):  # type: ignore[misc]
             elapsed += delay
             attempt += 1
 
-            if await self._attempt_reconnect(attempt):
-                return
-
-        logger.critical(
-            "Reconnection budget exhausted (%.1fs, %d attempts)",
-            budget,
-            attempt,
-            extra=_DOMAIN,
-        )
+            try:
+                if await self._attempt_reconnect(attempt):
+                    return
+            except WrongAccountError:
+                break  # already logged, and trying again would not help
+        else:
+            logger.critical(
+                "Reconnection budget exhausted (%.1fs, %d attempts)",
+                budget,
+                attempt,
+                extra=_DOMAIN,
+            )
         self._push_event(
             {
                 "type": "tws_fatal_disconnect",
@@ -1722,6 +1770,7 @@ class IBKRGateway(EWrapper, EClient):  # type: ignore[misc]
         """Single reconnection attempt. Returns True on success."""
         self._connection_state = ConnectionState.CONNECTING
         self._handshake_event = asyncio.Event()
+        self._accounts_received.clear()
 
         # Clean up the old ibapi message-loop thread from the crashed
         # connection BEFORE calling EClient.connect().  Without this,
@@ -1774,6 +1823,8 @@ class IBKRGateway(EWrapper, EClient):  # type: ignore[misc]
                 self._connection_state = ConnectionState.RECONNECTING
                 return False
 
+            await self._check_account()
+
             self._connection_state = ConnectionState.CONNECTED
             replayed = self._replay_subscriptions()
 
@@ -1795,6 +1846,11 @@ class IBKRGateway(EWrapper, EClient):  # type: ignore[misc]
             )
             return True
 
+        except WrongAccountError:
+            EClient.disconnect(self)
+            self._cleanup_thread()
+            self._connection_state = ConnectionState.DISCONNECTED
+            raise
         except Exception:
             logger.exception("Reconnect attempt %d failed", attempt, extra=_DOMAIN)
             self._cleanup_thread()

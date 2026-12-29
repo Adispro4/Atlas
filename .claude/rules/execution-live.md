@@ -245,7 +245,8 @@ Without a connection to TWS, steps 2 and 3 are skipped: the stops and targets ke
 ## 8. Boot Reconciliation — Order-Specific (PermId Mapping)
 
 ### Sequence (BEFORE position reconciliation)
-1. Connect. Receive `nextValidId()` → seed OrderIdDispenser.
+1. Connect. The gateway compares the account TWS is logged in to with the trading mode: `paper` needs paper accounts (`DU`, `DF`), `live` needs others. IF they do not fit, or TWS names no account, THEN Atlas stops before anything is sent. The same check runs on every reconnection. The port alone proves nothing.
+   Then receive `nextValidId()` → seed OrderIdDispenser.
 2. `reqAllOpenOrders()` → wait for `openOrderEnd()`, then until every event received is in `order_audit`.
 3. Only now burn orders that have no `PermId`: they never reached IBKR.
 4. Match working rows of `order_audit` by `PermId`. Log an unknown order at the broker as a warning and leave it alone.
