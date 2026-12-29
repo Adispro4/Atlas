@@ -153,6 +153,17 @@ Only the lockfile is built today. The pipe and socket triggers are still planned
 - Bracket children ALWAYS `tif="GTC"` regardless of parent policy (survive overnight).
 - NEVER modify bracket prices without cancel + resubmit of entire group.
 
+### Position Changes (`src/execution/orders/position_changes.py`)
+- The ledger decides whether a wanted position means open, add, reduce, close or reverse. Callers do not.
+- Quantities are whole shares, rounded down. Prices are rounded to the tick IBKR accepts.
+- Signal 0 means "no change". A strategy closes with signal 1 or -1 and size 0.
+- While an entry works, the same target sends nothing. A different target cancels the entry first.
+- Exit procedure: check the risk gate, cancel every order working on the position, wait up to 5 s for confirmation, read the position again, then send one limit order 1% through the latest price and no larger than the position. Retry unfilled exits three times in total.
+- NEVER send an exit while a stop or target may still be working: both could fill.
+- Whatever remains gets its stop and target back, as a pair in which a fill of one reduces the other. In `order_audit` they carry the entry's ID as `parent_id`.
+- A reversal closes first. The other side opens only after the close has filled, and passes every gate.
+- After the kill switch fires, an exit under way stops at once and leaves the position to the liquidation.
+
 ### Bracket Exemption — Universe/Factor Strategies (Phase 8)
 - Orders submitted by `BaseUniverseStrategy` execution path are EXEMPT from mandatory bracket attachment.
 - Universe strategies manage risk at the portfolio level (weight limits, sector caps, account drawdown) — not per-trade SL/TP.
@@ -205,7 +216,7 @@ Only the lockfile is built today. The pipe and socket triggers are still planned
 - Cancel expiry monitor immediately on full fill (`remaining == 0`).
 
 ### Partial Fill Handling
-- Update virtual ledger for filled portion only (confirmed via `orderStatus`).
+- Update virtual ledger for filled portion only (confirmed via `execDetails`).
 - Log unfilled remainder at WARNING.
 - Deliver partial fill to strategy via `on_fill()` with `remaining_qty > 0`.
 
@@ -264,9 +275,9 @@ Every order passes through in strict order. First failure = immediate reject (no
 ## 10. Order State Synchronization
 
 - Broker is absolute source of truth for all order lifecycle states.
-- NEVER update virtual ledger based on submission — only on confirmed `orderStatus`/`openOrder` callbacks.
-- NEVER assume filled until `status="Filled"` with `remaining=0`.
-- Handle partial fills proportionally on each callback.
+- NEVER update virtual ledger based on submission. Only `execDetails` changes it, exactly once per execution ID, because IBKR does not guarantee an `orderStatus` for every change.
+- `orderStatus` and errors update only the order's row in `order_audit`.
+- An order is done when it is no longer working AND its executions are in the ledger.
 - Track by `PermId` (persistent), NOT `OrderId` (session-scoped). All internal refs use PermId post-acknowledgement.
 - Reconcile order states on every reconnection via `reqOpenOrders()`.
 - Strategies see only confirmed positions (from fills) via virtual ledger — no "pending" peek.

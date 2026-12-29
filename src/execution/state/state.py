@@ -1784,12 +1784,13 @@ class StatePersistence:
             conn.close()
 
     def get_cancellable_order_ids(self) -> list[int]:
-        """Return order IDs of working orders that are not stops or targets.
+        """Return order IDs of working entries.
 
         Reads ``order_audit`` for orders with ``status IN ('SUBMITTED',
         'PARTIAL_FILL')`` and no parent.  A parent is stored as 0, as in
         the IBKR API, or as NULL.  Orders with a parent are stops and
-        take-profits and are excluded.
+        take-profits and are excluded.  So are exits, which are the orders
+        that go against the position.
 
         Used by ``DailyCircuitBreaker._cancel_non_bracket_orders()``
         to determine which orders to cancel on daily halt activation.
@@ -1803,10 +1804,14 @@ class StatePersistence:
         try:
             with self._order_audit() as conn:
                 rows = conn.execute(
-                    "SELECT order_id FROM order_audit "
+                    "SELECT order_id, strategy_name, symbol, action FROM order_audit "
                     "WHERE status IN ('SUBMITTED', 'PARTIAL_FILL') AND COALESCE(parent_id, 0) = 0"
                 ).fetchall()
-            return [row[0] for row in rows]
+            return [
+                order_id
+                for order_id, strategy_name, symbol, action in rows
+                if self._ledger.get_position(strategy_name, symbol).side != ("LONG" if action == "SELL" else "SHORT")
+            ]
         except Exception:
             logger.error(
                 "Failed to query cancellable order IDs from order_audit",
@@ -2552,6 +2557,15 @@ class StatePersistence:
         """Whether this broker execution is already in ``strategy_trades``."""
         row = self._check_conn().execute("SELECT 1 FROM strategy_trades WHERE exec_id = ?", (exec_id,)).fetchone()
         return row is not None
+
+    def executed_quantity(self, perm_id: int) -> float:
+        """Shares recorded in ``strategy_trades`` for one order."""
+        row = (
+            self._check_conn()
+            .execute("SELECT COALESCE(SUM(quantity), 0) FROM strategy_trades WHERE perm_id = ?", (perm_id,))
+            .fetchone()
+        )
+        return float(row[0])
 
     def has_other_version_of_execution(self, exec_id: str) -> bool:
         """Whether a different version of this execution is already recorded.

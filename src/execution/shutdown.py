@@ -48,6 +48,10 @@ _DOMAIN: dict[str, str] = {"domain": "[SYSTEM.CORE]"}
 _ORDER_DOMAIN: dict[str, str] = {"domain": "[ORDER.MGMT]"}
 
 
+_FINISH_EXITS_TIMEOUT_SECONDS: float = 7.0
+"""An exit needs up to 1 s to notice the shutdown and 5 s for its cancel to be confirmed."""
+
+
 class ShutdownManager:
     """Orchestrates pause and full shutdown teardown sequences.
 
@@ -411,6 +415,7 @@ class ShutdownManager:
                     )
 
         # Step 3: Cancel entry orders (parent_id IS NULL only)
+        await self._finish_exits()
         cancelled_ids: list[int] = []
         try:
             order_ids = self._state_persistence.get_cancellable_order_ids()
@@ -762,6 +767,7 @@ class ShutdownManager:
                 logger.warning("Phase 1: Telegram alert failed", exc_info=True, extra=_DOMAIN)
 
         # (g) Handle orders per config
+        await self._finish_exits()
         if not self._config.shutdown.leave_orders_on_exchange:
             # Cancel all working orders
             try:
@@ -797,6 +803,13 @@ class ShutdownManager:
                     )
             except Exception:
                 logger.warning("Phase 1: failed to log working orders", exc_info=True, extra=_ORDER_DOMAIN)
+
+    async def _finish_exits(self) -> None:
+        """Let exits that are under way put back the stop and target of what remains."""
+        try:
+            await self._execution_manager.finish_position_changes(_FINISH_EXITS_TIMEOUT_SECONDS)
+        except Exception:
+            logger.warning("Could not wait for exits under way", exc_info=True, extra=_ORDER_DOMAIN)
 
     async def _phase2_state_persistence(self) -> None:
         """Phase 2: flush state, snapshot, backup, mark clean."""

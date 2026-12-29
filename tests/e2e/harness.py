@@ -19,6 +19,7 @@ import yaml
 from ibapi.order import Order
 
 from src.core.config import load_and_validate_config
+from src.core.contracts import EquityContract
 from src.execution.orders.execution import ExecutionManager
 from src.execution.shutdown import ShutdownManager
 from src.execution.state.reconciliation import BootReconciler
@@ -32,6 +33,7 @@ if TYPE_CHECKING:
     import pytest
     import time_machine
 
+    from src.execution.orders.execution import OrderResult
     from src.gateway.gateway import IBKRGateway
 
 REPO_CONFIG = "config/config.yaml"
@@ -167,6 +169,29 @@ class Atlas:
     async def place_buy(self, broker: SimBroker) -> int:
         """Send a buy order for 10 AAPL at 100."""
         return await self.place(broker, "BUY", 10, "AAPL", 100.0)
+
+    async def want(
+        self,
+        target: float,
+        symbol: str = "AAPL",
+        *,
+        last: float = 100.0,
+        stop: float = 90.0,
+        goal: float = 120.0,
+        price: float | None = None,
+        **options: Any,
+    ) -> OrderResult:
+        """Ask for a signed position the way the dispatcher does for strategy ``trend``."""
+        assert self.execution_manager is not None
+        return await self.execution_manager.submit_signal(
+            strategy_name="trend",
+            signal=signal(target, stop=stop, goal=goal, price=price),
+            contract=EquityContract(symbol=symbol),
+            last_price=last,
+            bar_close_time=datetime.now(UTC),
+            timeframe="1 day",
+            **options,
+        )
 
     async def equity(self) -> float:
         """Account equity as the risk checks see it."""

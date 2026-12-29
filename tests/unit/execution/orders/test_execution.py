@@ -1286,14 +1286,22 @@ def _fresh_bar_close() -> datetime:
 class TestSubmitSignalIsExitOrder:
     """Tests for the ``is_exit_order`` parameter on ``submit_signal()`` (Task 3.1)."""
 
-    def test_is_exit_order_true_passed_to_risk_gate(self, tmp_path: Path) -> None:
-        """When is_exit_order=True, the risk gate receives is_exit_order=True."""
+    def test_closing_a_position_is_an_exit_for_the_risk_gate(self, tmp_path: Path) -> None:
+        """The ledger decides, so a caller cannot get an opening order past the gates."""
         from src.core.contracts import EquityContract
         from src.execution.orders.risk import BracketPolicy
 
         em = _make_em_with_locks(tmp_path)
         em.initialize_audit_db()
 
+        em.ledger.on_fill(
+            strategy_name="test_strat",
+            symbol="AAPL",
+            fill_qty=Decimal("500"),
+            fill_price=Decimal("100"),
+            perm_id=1,
+            timestamp=datetime.now(UTC),
+        )
         contract = EquityContract(symbol="AAPL", exchange="SMART", currency="USD")
         signal = _build_valid_signal()
 
@@ -1315,10 +1323,28 @@ class TestSubmitSignalIsExitOrder:
                 bar_close_time=_fresh_bar_close(),
                 timeframe="5 mins",
                 bracket_policy=BracketPolicy.MANDATORY,
-                is_exit_order=True,
             )
         )
         assert captured.get("is_exit_order") is True
+
+    def test_only_reduce_never_opens(self, tmp_path: Path) -> None:
+        """With is_exit_order=True a target above the position is refused."""
+        from src.core.contracts import EquityContract
+
+        em = _make_em_with_locks(tmp_path)
+        em.initialize_audit_db()
+        result = asyncio.run(
+            em.submit_signal(
+                strategy_name="test_strat",
+                signal=_build_valid_signal(),
+                contract=EquityContract(symbol="AAPL"),
+                last_price=100.0,
+                bar_close_time=_fresh_bar_close(),
+                timeframe="5 mins",
+                is_exit_order=True,
+            )
+        )
+        assert (result.status, result.rejection_reason) == ("rejected", "would_increase_position")
 
     def test_is_exit_order_default_false(self, tmp_path: Path) -> None:
         """Default is_exit_order=False is backward compatible."""

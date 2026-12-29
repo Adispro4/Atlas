@@ -18,13 +18,14 @@ Dependency constraints:
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import logging
 import math
 import sqlite3
 from collections import deque
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
-from decimal import Decimal
+from decimal import ROUND_HALF_UP, Decimal
 from typing import TYPE_CHECKING, Any
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
@@ -40,6 +41,8 @@ if TYPE_CHECKING:
     from pathlib import Path
 
     from src.core.context import LiveContext
+    from src.core.types import SymbolPriceProvider
+    from src.execution.orders.position_changes import PositionChange, Protection
     from src.execution.orders.risk import GateResult, RiskGate
 
 
@@ -630,6 +633,13 @@ WORKING_ORDER_STATUSES: tuple[str, ...] = ("PENDING_SUBMIT", "SUBMITTED", "PARTI
 
 _UNSET_AMOUNT: float = 1e100
 _ERROR_CANCEL_NOT_FOUND: int = 10147
+_OCA_REDUCE_WITH_BLOCK: int = 2
+"""IBKR's one-cancels-all type in which a partial fill of one order reduces the others."""
+
+
+def to_tick(price: Decimal) -> Decimal:
+    """Round a US stock price to what IBKR accepts: cents, or hundredths of a cent below $1."""
+    return price.quantize(Decimal("0.01") if price >= 1 else Decimal("0.0001"), rounding=ROUND_HALF_UP)
 
 
 @dataclass(frozen=True)
@@ -714,7 +724,10 @@ class ExecutionManager:
         shutdown_event: asyncio.Event | None = None,
         theoretical_monitor: Any | None = None,
         symbol_adjustment_locks: dict[str, asyncio.Event] | None = None,
+        price_provider: SymbolPriceProvider | None = None,
     ) -> None:
+        from src.execution.orders.position_changes import PositionChanger
+
         self._config = context.config
         self._gateway: Any = gateway
         self._kill_switch_event: asyncio.Event = kill_switch_event
@@ -775,6 +788,9 @@ class ExecutionManager:
 
         # Cached audit DB connection (B-031) — lazy-initialized on first call
         self._audit_conn: sqlite3.Connection | None = None
+
+        self._changer = PositionChanger(self, price_provider)
+        self._order_waiters: set[asyncio.Event] = set()
 
         # Strategy registry for on_fill callbacks (populated externally)
         self._strategy_registry: dict[str, Any] = {}
@@ -999,9 +1015,10 @@ class ExecutionManager:
     ) -> OrderResult:
         """Submit a validated signal for risk evaluation and order submission.
 
-        This method performs input validation (Steps 1-8), then delegates
-        to risk gate evaluation and order construction (added in Tasks
-        9.5 and 9.7).
+        Validates the signal and hands the wanted position to
+        ``PositionChanger``, which compares it with the ledger to decide
+        whether to open, add, reduce, close or reverse. *is_exit_order*
+        only restricts that: a change that would open or add is refused.
 
         Returns an ``OrderResult`` for every outcome — validation errors,
         flat signals, zero-delta, risk gate rejections, and successful
@@ -1017,6 +1034,7 @@ class ExecutionManager:
             FutureContract,
             OptionContract,
         )
+        from src.execution.orders.position_changes import PositionChange, whole_shares
         from src.execution.orders.risk import BracketPolicy
         from src.strategy.base import NAME_MAX_LENGTH, NAME_PATTERN, VALID_TIMEFRAMES
         from src.strategy.models import SignalOutput
@@ -1119,58 +1137,26 @@ class ExecutionManager:
             )
             return OrderResult(status="no_action")
 
-        # ── Step 8: Delta computation ────────────────────────────────
-        signed_target = to_execution_decimal(validated_signal.signal * validated_signal.target_position_size)
-        current_pos = self._ledger.get_position(strategy_name, symbol)
-        delta = signed_target - current_pos.quantity
-
-        if delta == _ZERO:
-            logger.debug(
-                "No delta (target matches current) — strategy=%s symbol=%s qty=%s",
-                strategy_name,
-                symbol,
-                current_pos.quantity,
-                extra=_DOMAIN,
-            )
-            return OrderResult(status="no_delta")
-
-        # ── Step 8.5: Symbol adjustment lock (Feature 9.2) ────────────
-        if symbol in self._symbol_adjustment_locks:
-            lock_event = self._symbol_adjustment_locks[symbol]
-            if not lock_event.is_set():
-                logger.info(
-                    "Symbol locked for external close adjustment — waiting: strategy=%s symbol=%s",
-                    strategy_name,
-                    symbol,
-                    extra=_DOMAIN,
-                )
-                try:
-                    await asyncio.wait_for(lock_event.wait(), timeout=5.0)
-                except TimeoutError:
-                    reason = "symbol_locked_during_external_close_adjustment"
-                    logger.warning(
-                        "Symbol lock timeout: strategy=%s symbol=%s",
-                        strategy_name,
-                        symbol,
-                        extra=_DOMAIN,
-                    )
-                    return OrderResult(status="rejected", rejection_reason=reason)
-
-        # ── Step 9: Risk gate evaluation ─────────────────────────────
-        abs_delta = abs(delta)
-        action = "BUY" if delta > _ZERO else "SELL"
-        # Derive limit_price from signal metadata when the strategy
-        # specifies an entry price, otherwise default to last_price (B-033).
-        if validated_signal.metadata.limit_price is not None:
-            limit_price_decimal = to_execution_decimal(validated_signal.metadata.limit_price)
-        else:
-            limit_price_decimal = to_execution_decimal(last_price)
-
-        last_price_decimal = to_execution_decimal(last_price)
-
+        # ── Step 8: Carry out the position change ─────────────────────
+        metadata = validated_signal.metadata
+        change = PositionChange(
+            strategy_name=strategy_name,
+            contract=contract,
+            target=whole_shares(to_execution_decimal(validated_signal.signal * validated_signal.target_position_size)),
+            last_price=to_execution_decimal(last_price),
+            bar_close_time=bar_close_time,
+            timeframe=timeframe,
+            bracket_policy=bracket_policy,
+            limit_price=to_execution_decimal(metadata.limit_price) if metadata.limit_price is not None else None,
+            stop_price=to_execution_decimal(metadata.stop_loss_price) if metadata.stop_loss_price else None,
+            target_price=to_execution_decimal(metadata.take_profit_price) if metadata.take_profit_price else None,
+            allow_outside_rth=allow_outside_rth,
+            rebalance_id=rebalance_id,
+            strategy_type=strategy_type,
+            only_reduce=is_exit_order,
+        )
         try:
-            # In a dry run nothing reaches the broker, so nothing is working there
-            working_orders = [] if self._is_dry_run or self._audit_db_path is None else self.working_orders()
+            return await self._changer.change(change)
         except sqlite3.Error as exc:
             logger.critical(
                 "Audit read failed — order NOT submitted: strategy=%s symbol=%s error=%s",
@@ -1181,98 +1167,252 @@ class ExecutionManager:
             )
             return OrderResult(status="audit_write_failed")
 
+    async def finish_position_changes(self, timeout: float) -> None:
+        """Wait for exits that are under way, so that no position is left without its stop."""
+        await self._changer.finish(timeout)
+
+    # ── What a position change is made of ────────────────────────────────
+
+    @property
+    def is_killed(self) -> bool:
+        """Whether the kill switch has fired. Its liquidation then owns every position."""
+        return self._kill_switch_event.is_set() or self._liquidation_in_progress
+
+    @property
+    def is_shutting_down(self) -> bool:
+        """Whether shutdown has started."""
+        return self._shutdown_event is not None and self._shutdown_event.is_set()
+
+    @property
+    def is_dry_run(self) -> bool:
+        """Whether fills are simulated and no order reaches the broker."""
+        return self._is_dry_run
+
+    async def wait_until_symbol_unlocked(self, strategy_name: str, symbol: str) -> bool:
+        """Wait while the position monitor adjusts this symbol. ``False`` if that takes over 5 s."""
+        lock_event = self._symbol_adjustment_locks.get(symbol)
+        if lock_event is None or lock_event.is_set():
+            return True
+        logger.info(
+            "Symbol locked for external close adjustment — waiting: strategy=%s symbol=%s",
+            strategy_name,
+            symbol,
+            extra=_DOMAIN,
+        )
+        try:
+            await asyncio.wait_for(lock_event.wait(), timeout=5.0)
+        except TimeoutError:
+            logger.warning("Symbol lock timeout: strategy=%s symbol=%s", strategy_name, symbol, extra=_DOMAIN)
+            return False
+        return True
+
+    def check_risk(
+        self,
+        change: PositionChange,
+        *,
+        action: str,
+        quantity: Decimal,
+        limit_price: Decimal | None,
+        is_exit: bool,
+        allow_outside_rth: bool | None = None,
+    ) -> GateResult:
+        """Put one order through the risk gate, and record a rejection."""
         gate_result = self._risk_gate.evaluate(
-            strategy_name=strategy_name,
-            symbol=symbol,
+            strategy_name=change.strategy_name,
+            symbol=change.symbol,
             action=action,
-            quantity=abs_delta,
-            limit_price=limit_price_decimal,
-            last_price=last_price_decimal,
-            bar_close_time=bar_close_time,
-            timeframe=timeframe,
-            bracket_policy=bracket_policy,
-            stop_loss_price=(
-                to_execution_decimal(validated_signal.metadata.stop_loss_price)
-                if validated_signal.metadata.stop_loss_price
-                else None
-            ),
-            take_profit_price=(
-                to_execution_decimal(validated_signal.metadata.take_profit_price)
-                if validated_signal.metadata.take_profit_price
-                else None
-            ),
-            is_exit_order=is_exit_order,
-            allow_outside_rth=allow_outside_rth,
+            quantity=quantity,
+            limit_price=limit_price,
+            last_price=change.last_price,
+            bar_close_time=change.bar_close_time,
+            timeframe=change.timeframe,
+            bracket_policy=change.bracket_policy,
+            stop_loss_price=change.stop_price,
+            take_profit_price=change.target_price,
+            is_exit_order=is_exit,
+            allow_outside_rth=change.allow_outside_rth if allow_outside_rth is None else allow_outside_rth,
             virtual_ledger=self._ledger,
             now_utc=None,
-            strategy_type=strategy_type,
-            working_orders=working_orders,
+            strategy_type=change.strategy_type,
+            working_orders=self.working_orders(),
         )
-
         if gate_result.outcome == "rejected":
             logger.warning(
                 "Risk gate rejected: strategy=%s symbol=%s gate=%d reason=%s",
-                strategy_name,
-                symbol,
+                change.strategy_name,
+                change.symbol,
                 gate_result.gate_number,
                 gate_result.rejection_reason,
                 extra=_DOMAIN,
             )
             self._write_risk_event(
-                strategy_name=strategy_name,
-                symbol=symbol,
+                strategy_name=change.strategy_name,
+                symbol=change.symbol,
                 event_type="risk_gate_rejection",
                 reason=gate_result.rejection_reason or "unknown",
                 gate_number=gate_result.gate_number,
             )
-            return OrderResult(
-                status="rejected",
-                rejection_reason=gate_result.rejection_reason,
-                gate_result=gate_result,
-            )
+        return gate_result
 
-        # Use gate's final_quantity (may have been truncated by Gate 5)
-        final_qty = gate_result.final_quantity
+    @staticmethod
+    def refusal(gate_result: GateResult) -> OrderResult | None:
+        """The result to return if the risk gate rejected the order, else ``None``."""
+        if gate_result.outcome != "rejected":
+            return None
+        return OrderResult(status="rejected", rejection_reason=gate_result.rejection_reason, gate_result=gate_result)
 
-        # ── Step 10: Re-check kill switch + liquidation_in_progress ──
-        if self._kill_switch_event.is_set() or self._liquidation_in_progress:
-            logger.warning(
-                "Aborted: kill switch or liquidation in progress — strategy=%s symbol=%s",
-                strategy_name,
-                symbol,
-                extra=_DOMAIN,
-            )
-            return OrderResult(status="aborted_kill_switch", gate_result=gate_result)
-
-        # ── Step 11: Construct order(s) ──────────────────────────────
-        ibapi_contract = contract.to_ibapi_contract()
-
-        if bracket_policy == BracketPolicy.MANDATORY:
+    async def submit_entry(
+        self, change: PositionChange, action: str, quantity: Decimal, limit_price: Decimal, gate_result: GateResult
+    ) -> OrderResult:
+        """Send an opening order, with its stop and target unless the strategy is exempt."""
+        if self.is_killed:
+            return self._aborted_by_kill_switch(change, gate_result)
+        if change.needs_protection:
             orders, construction_error = self._construct_bracket_order(
                 action=action,
-                quantity=final_qty,
-                limit_price=limit_price_decimal,
-                stop_loss_price=validated_signal.metadata.stop_loss_price,
-                take_profit_price=validated_signal.metadata.take_profit_price,
-                last_price=last_price_decimal,
+                quantity=quantity,
+                limit_price=limit_price,
+                stop_loss_price=float(change.stop_price or 0),
+                take_profit_price=float(change.target_price or 0),
+                last_price=limit_price,
             )
         else:
             orders, construction_error = self._construct_single_order(
-                action=action,
-                quantity=final_qty,
-                limit_price=limit_price_decimal,
+                action=action, quantity=quantity, limit_price=limit_price
             )
-
         if construction_error is not None:
             return construction_error
+        result = await self._submit(change, orders, gate_result)
+        if (
+            self._config.execution.lifecycle_policy == "time_bound"
+            and result.status == "submitted"
+            and result.order_id is not None
+            and not self._is_dry_run
+        ):
+            self._start_expiry_monitor(result.order_id, self._config.execution.time_bound_default_seconds)
+        return result
 
-        # Assign the real ibapi contract to each order tuple
+    async def submit_exit(
+        self, change: PositionChange, action: str, quantity: Decimal, limit_price: Decimal, gate_result: GateResult
+    ) -> OrderResult:
+        """Send an order that reduces or closes a position."""
+        if self.is_killed:
+            return self._aborted_by_kill_switch(change, gate_result)
+        orders, _ = self._construct_single_order(action=action, quantity=quantity, limit_price=limit_price)
+        orders[0][2].tif = "DAY"
+        return await self._submit(change, orders, gate_result)
+
+    async def submit_protection(
+        self,
+        change: PositionChange,
+        action: str,
+        quantity: Decimal,
+        protection: Protection,
+        gate_result: GateResult,
+    ) -> OrderResult:
+        """Send a stop and target for a position that is already open.
+
+        A fill of one reduces the other. They are recorded under the entry
+        they protect, so that they count as stops and targets.
+        """
+        from ibapi.order import Order
+
+        if self.is_killed:
+            return self._aborted_by_kill_switch(change, gate_result)
+        if self._order_id_dispenser is None:
+            msg = "OrderIdDispenser not configured — cannot allocate order IDs"
+            raise RuntimeError(msg)
+        ids = self._order_id_dispenser.allocate(count=2)
+        orders: list[tuple[int, Any, Any]] = []
+        for order_id, order_type in zip(ids, ("LMT", "STP"), strict=True):
+            order = Order()
+            order.action = action
+            order.totalQuantity = float(quantity)
+            order.orderType = order_type
+            if order_type == "LMT":
+                order.lmtPrice = float(to_tick(protection.target))
+            else:
+                order.auxPrice = float(to_tick(protection.stop))
+            order.tif = "GTC"
+            order.ocaGroup = f"atlas-{self._config.ibkr.trading_mode}-{ids[0]}"
+            order.ocaType = _OCA_REDUCE_WITH_BLOCK
+            order.transmit = True
+            orders.append((order_id, None, order))
+        return await self._submit(change, orders, gate_result, entry_order_id=protection.entry_order_id)
+
+    async def cancel_orders(self, order_ids: list[int]) -> bool:
+        """Ask the broker to cancel orders. ``False`` if a request could not be sent."""
+        for order_id in order_ids:
+            try:
+                await self._gateway.cancel_order(order_id)
+            except Exception:
+                logger.critical("Could not send the cancel of order %d", order_id, exc_info=True, extra=_DOMAIN)
+                return False
+        return True
+
+    def is_settled(self, order_id: int) -> bool:
+        """Whether an order can no longer fill and all its fills are in the ledger."""
+        order = self.find_order(order_id=order_id)
+        if order is None:
+            return True
+        if order.status in WORKING_ORDER_STATUSES:
+            return False
+        filled = order.quantity if order.status == "FILLED" else order.filled_qty
+        if filled <= 0 or self._state_persistence is None or not order.perm_id:
+            return True
+        return bool(self._state_persistence.executed_quantity(order.perm_id) >= filled)
+
+    async def wait_for_orders(self, done: Callable[[], bool], timeout: float) -> bool:
+        """Wait until *done*, checking after every order event. Returns whether it became true."""
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + timeout
+        changed = asyncio.Event()
+        self._order_waiters.add(changed)
+        try:
+            while not done():
+                left = deadline - loop.time()
+                if left <= 0:
+                    return False
+                # Also look once a second, for stop events that are not order events.
+                with contextlib.suppress(TimeoutError):
+                    await asyncio.wait_for(changed.wait(), min(left, 1.0))
+                changed.clear()
+            return True
+        finally:
+            self._order_waiters.discard(changed)
+
+    def _wake_order_waiters(self) -> None:
+        for waiter in self._order_waiters:
+            waiter.set()
+
+    def _aborted_by_kill_switch(self, change: PositionChange, gate_result: GateResult) -> OrderResult:
+        logger.warning(
+            "Aborted: kill switch or liquidation in progress — strategy=%s symbol=%s",
+            change.strategy_name,
+            change.symbol,
+            extra=_DOMAIN,
+        )
+        return OrderResult(status="aborted_kill_switch", gate_result=gate_result)
+
+    async def _submit(
+        self,
+        change: PositionChange,
+        orders: list[tuple[int, Any, Any]],
+        gate_result: GateResult,
+        *,
+        entry_order_id: int | None = None,
+    ) -> OrderResult:
+        """Record orders in the audit database, then send them."""
+        strategy_name, symbol, timeframe = change.strategy_name, change.symbol, change.timeframe
+        first = orders[0][2]
+        action, final_qty = first.action, to_execution_decimal(first.totalQuantity)
+        ibapi_contract = change.contract.to_ibapi_contract()
         orders = [(oid, ibapi_contract, order) for oid, _, order in orders]
         parent_id = orders[0][0]
 
         # Record sec_type for each order ID so on_order_status() can
         # propagate it to VirtualLedger.on_fill() (Feature 5.4).
-        resolved_sec_type = getattr(contract, "sec_type", "STK")
+        resolved_sec_type = getattr(change.contract, "sec_type", "STK")
         for oid, _, _ in orders:
             self._order_sec_types[oid] = resolved_sec_type
 
@@ -1298,9 +1438,9 @@ class ExecutionManager:
                         getattr(order_obj, "auxPrice", None),
                         "PENDING_SUBMIT",
                         order_obj.totalQuantity,
-                        getattr(order_obj, "parentId", None),
+                        entry_order_id if entry_order_id is not None else getattr(order_obj, "parentId", None),
                         timeframe,
-                        rebalance_id,
+                        change.rebalance_id,
                         now_iso,
                         now_iso,
                     ),
@@ -1325,8 +1465,8 @@ class ExecutionManager:
                 symbol=symbol,
                 action=action,
                 final_qty=final_qty,
-                limit_price=limit_price_decimal,
-                last_price=last_price_decimal,
+                limit_price=to_execution_decimal(first.lmtPrice),
+                last_price=change.last_price,
                 gate_result=gate_result,
                 timeframe=timeframe,
                 sec_type=resolved_sec_type,
@@ -1340,17 +1480,7 @@ class ExecutionManager:
                 symbol,
                 extra=_DOMAIN,
             )
-            # Update audit rows to ABORTED_KILL_SWITCH
-            try:
-                conn = self._get_audit_conn()
-                for oid, _, _ in orders:
-                    conn.execute(
-                        "UPDATE order_audit SET status = ?, last_updated_at = ? WHERE order_id = ?",
-                        ("ABORTED_KILL_SWITCH", datetime.now(UTC).isoformat(), oid),
-                    )
-                conn.commit()
-            except sqlite3.Error:
-                logger.exception("Failed to update audit for kill switch abort", extra=_DOMAIN)
+            self._mark_orders([oid for oid, _, _ in orders], "ABORTED_KILL_SWITCH")
             return OrderResult(status="aborted_kill_switch", order_id=parent_id, gate_result=gate_result)
 
         # ── Step 14: Submit to gateway ───────────────────────────────
@@ -1367,17 +1497,7 @@ class ExecutionManager:
                 exc,
                 extra=_DOMAIN,
             )
-            # Update audit rows to SUBMIT_FAILED
-            try:
-                conn = self._get_audit_conn()
-                for oid, _, _ in orders:
-                    conn.execute(
-                        "UPDATE order_audit SET status = ?, last_updated_at = ? WHERE order_id = ?",
-                        ("SUBMIT_FAILED", datetime.now(UTC).isoformat(), oid),
-                    )
-                conn.commit()
-            except sqlite3.Error:
-                logger.exception("Failed to update audit for submit failure", extra=_DOMAIN)
+            self._mark_orders([oid for oid, _, _ in orders], "SUBMIT_FAILED")
             return OrderResult(
                 status="submit_failed",
                 order_id=parent_id,
@@ -1385,24 +1505,9 @@ class ExecutionManager:
             )
 
         # ── Step 15: Update audit to SUBMITTED ───────────────────────
-        submitted_iso = datetime.now(UTC).isoformat()
-        try:
-            conn = self._get_audit_conn()
-            for oid, _, _ in orders:
-                conn.execute(
-                    "UPDATE order_audit SET status = ?, submitted_at = ?, last_updated_at = ? WHERE order_id = ?",
-                    ("SUBMITTED", submitted_iso, submitted_iso, oid),
-                )
-            conn.commit()
-        except sqlite3.Error:
-            logger.exception("Failed to update audit to SUBMITTED", extra=_DOMAIN)
+        self._mark_orders([oid for oid, _, _ in orders], "SUBMITTED")
 
-        # ── Step 16: Start expiry monitor if time_bound ───────────────
-        if self._config.execution.lifecycle_policy == "time_bound":
-            timeout = self._config.execution.time_bound_default_seconds
-            self._start_expiry_monitor(parent_id, timeout)
-
-        # ── Step 17: Return result ───────────────────────────────────
+        # ── Step 16: Return result ───────────────────────────────────
         logger.info(
             "Order submitted: strategy=%s symbol=%s parent_id=%d action=%s qty=%s",
             strategy_name,
@@ -1417,6 +1522,24 @@ class ExecutionManager:
             order_id=parent_id,
             gate_result=gate_result,
         )
+
+    def _mark_orders(self, order_ids: list[int], status: str) -> None:
+        """Set the audit status of orders that were just sent or not sent.
+
+        The broker may have reported on an order already. That report stands.
+        """
+        now_iso = datetime.now(UTC).isoformat()
+        submitted_at = now_iso if status == "SUBMITTED" else None
+        try:
+            conn = self._get_audit_conn()
+            conn.executemany(
+                "UPDATE order_audit SET status = CASE WHEN status = 'PENDING_SUBMIT' THEN ? ELSE status END, "
+                "submitted_at = COALESCE(?, submitted_at), last_updated_at = ? WHERE order_id = ?",
+                [(status, submitted_at, now_iso, order_id) for order_id in order_ids],
+            )
+            conn.commit()
+        except sqlite3.Error:
+            logger.exception("Failed to update audit to %s", status, extra=_DOMAIN)
 
     # ── Operator commands (Feature 9.2) ─────────────────────────────────
 
@@ -1499,7 +1622,7 @@ class ExecutionManager:
             last_price=float(avg_entry),
             bar_close_time=datetime.now(UTC),
             timeframe="1 day",
-            bracket_policy=BracketPolicy.EXEMPT,
+            bracket_policy=BracketPolicy.EXEMPT,  # keep the stop and target prices the position has
             is_exit_order=True,
         )
 
@@ -1593,8 +1716,8 @@ class ExecutionManager:
 
         # Convert bracket prices from float to Decimal
         try:
-            sl_decimal = to_execution_decimal(stop_loss_price)
-            tp_decimal = to_execution_decimal(take_profit_price)
+            sl_decimal = to_tick(to_execution_decimal(stop_loss_price))
+            tp_decimal = to_tick(to_execution_decimal(take_profit_price))
         except PrecisionError as exc:
             reason = f"Invalid bracket prices: {exc}"
             logger.error("Bracket construction failed: %s", reason, extra=_DOMAIN)
@@ -1832,6 +1955,8 @@ class ExecutionManager:
                 },
             )
 
+        self._wake_order_waiters()
+
         # ── Step 5: Expiry monitor cleanup on full fill or cancellation ─
         if order_id in self._expiry_tasks and (remaining == 0.0 or status in ("Cancelled", "ApiCancelled")):
             task = self._expiry_tasks.pop(order_id)
@@ -1942,6 +2067,8 @@ class ExecutionManager:
 
     def working_orders(self, strategy_name: str | None = None, symbol: str | None = None) -> list[AuditedOrder]:
         """Our orders that the broker may still fill, optionally of one strategy or symbol."""
+        if self._is_dry_run or self._audit_db_path is None:
+            return []  # nothing reaches the broker in a dry run
         marks = ", ".join("?" * len(WORKING_ORDER_STATUSES))
         rows = self._get_audit_conn().execute(
             f"{_AUDITED_ORDER_QUERY} WHERE status IN ({marks}) ORDER BY id",
@@ -2012,6 +2139,7 @@ class ExecutionManager:
         self._update_theoretical_monitor(order.order_id)
         if remaining == 0 and order.order_id in self._expiry_tasks:
             self._expiry_tasks.pop(order.order_id).cancel()
+        self._wake_order_waiters()
         return True
 
     def _is_new_execution(self, exec_id: str, order: AuditedOrder, description: str) -> bool:
@@ -2141,6 +2269,7 @@ class ExecutionManager:
             conn.commit()
         except sqlite3.Error:
             logger.exception("Failed to update audit for order_id=%d", order_id, extra=_DOMAIN)
+        self._wake_order_waiters()
 
     def _update_theoretical_monitor(self, order_id: int) -> None:
         """Refresh the theoretical performance record of the order's rebalance."""

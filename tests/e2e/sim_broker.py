@@ -112,6 +112,7 @@ class Faults:
     """Switches a test can set to make the broker misbehave."""
 
     ignore_cancels: bool = False
+    fill_when_cancelled: bool = False
     drop_order_status: bool = False
     repeat_events: int = 1
     reject_orders: tuple[int, str] | None = None
@@ -390,6 +391,11 @@ class SimBroker:
                 self._broadcast("error", order_id, 0, code, text)
                 return
             if self.faults.ignore_cancels:
+                return
+            if self.faults.fill_when_cancelled:
+                # The market got there first, so the cancel comes too late.
+                self._fill(order, order.remaining, float(order.order.auxPrice))
+                self._cancel_order(_client, order_id, _cancel)
                 return
             self._cancel(order)
 
