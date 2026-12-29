@@ -54,6 +54,8 @@ Critical work: Opus plans, implements and reviews. Written against commit `83ea5
 | F28 | Daily strategies wake at 15:50 ET and use the day before's bar, so they trade more than six hours after the open their backtests assume. Universe strategies wake at 15:30 ET and add a made-up bar for today from a live snapshot | R |
 | F29 | The daily loop drops bars dated today in UTC. Run after the close, it would drop the close it needs | R |
 | F30 | Wake days skip weekends but not market holidays | R |
+| F31 | Commissions never arrive: the gateway overrides `commissionReport`, but the vendored ibapi calls `commissionAndFeesReport`, with the amount in `commissionAndFees` | R |
+| F32 | Gate 8 rejects a strategy's own entry price when it is more than 0.5% from the last price, even on the cheaper side | R |
 
 ## 3. Requirements
 
@@ -77,7 +79,8 @@ Critical work: Opus plans, implements and reviews. Written against commit `83ea5
 - R31. Orders SHALL be sent before `order_submission_deadline_et` (09:20) for that day's opening auction. IF the deadline has passed, THEN the run SHALL be skipped, logged CRITICAL, and not made up later in the day.
 - R32. WHEN the process starts between the wake time and the deadline, it SHALL run that day's strategies at once. A second start SHALL NOT repeat orders.
 - R33. Market holidays SHALL be skipped, and half days traded.
-- R34. An entry not filled at the open SHALL lapse with its stop and target. The strategy decides again at its next run.
+- R34. An entry SHALL be good for one day. If it has not filled by the close it SHALL lapse with its stop and target, and the strategy decides again at its next run.
+- R35. WHEN a strategy gives an entry price (`metadata.limit_price`), the order SHALL use it unchanged. WHEN it gives none, the order SHALL use the last close plus or minus `entry_collar_pct`.
 
 **Orders**
 
@@ -190,7 +193,10 @@ A lock per strategy and symbol covers the whole change.
 
 **At the open.** For a run before the open the same procedure applies, with these differences:
 
-- Entries are limit orders for the opening auction (`LMT`, `tif=OPG`) at the last close plus or minus `entry_collar_pct`. They fill at the opening price if it is inside the limit.
+- **Entries with the strategy's own price** are limit orders for the day (`LMT`, `tif=DAY`), sent before the open. They fill at the open if the opening price is as good or better, otherwise at their price if the market reaches it that day. This matches the `LIMIT` fill model in the portfolio simulator.
+- **Entries without a price** are limit orders for the opening auction (`LMT`, `tif=OPG`) at the last close plus or minus `entry_collar_pct`. They fill at the opening price if it is inside the limit.
+- The stop and target must lie on either side of the entry price, not the last close.
+- `PortfolioTarget` gains an optional `limit_prices: dict[str, float]`, so universe strategies can give entry prices too. Buy-stop entries exist neither in the signal nor in the backtests, and stay out of scope.
 - Exits are market orders for the auction (`MKT`, `tif=OPG`), so a large gap cannot trap a position. The rule against plain market orders covers emergencies only.
 - The stop and target are cancelled before the auction. They cannot trigger before 09:30, so the position loses no protection. If the exit has not filled by 09:35 it becomes a normal exit, below.
 - An entry that has to wait for a sell (reversals, and universe buys short of capital) is a day limit order with the same collar, sent as soon as the sell fills.
@@ -223,8 +229,8 @@ The gateway gains `request_account_updates()` and `portfolio_update` and `accoun
 
 - `RiskGate` gains `equity_provider: Callable[[], Decimal | None]`, `halt_checker: Callable[[], bool]` and the change kind. Missing equity rejects opening orders.
 - The halt check sits beside Gate 1. Gate numbers do not change.
-- The hours checker parses `liquidHours`, refreshed daily. SPY's hours give the market calendar, and SPY's last daily bar gives the date of the last completed session. No calendar library is needed.
-- Gate 8 uses `entry_collar_pct` against the last close for opening entries, and keeps `price_cap_pct` otherwise.
+- The hours checker reads today's `liquidHours`, refreshed each morning, and keeps only the part between 09:30 and 16:00. TWS also lists overnight sessions there: on 29 December 2026 SPY showed one for the evening of 31 December and one spanning 3 to 4 January. A day with no regular part is a holiday. SPY's hours give the market calendar, and SPY's last daily bar gives the date of the last completed session. No calendar library is needed.
+- Gate 8 for entries sent before the open limits only how much worse than the last close the price may be: at most `entry_collar_pct` above it for a buy, or below it for a sell. A better price is allowed at any distance, because it cannot overpay. Other orders keep `price_cap_pct`.
 
 ### 4.7 Emergency order type
 
@@ -299,7 +305,7 @@ After every scenario the harness checks that the Atlas ledger equals the fake br
 
 **Unit and property tests:** execution replay in any order with repeats gives one ledger; the position change table; each gate with each kind; hours parsing including half days; the migration from a version 1 file.
 
-**Paper TWS** (`requires_tws`, US hours, one file at a time): L1 one-share round trip through `live.py`; L2 restart with a position; L3 emergency order types, then kill switch liquidation; L4 a two-stock universe rebalance; L5 the four placeholder position monitor tests; L6 opening auction entries and exits, and whether a stop and target may be attached to one; L7 when the previous day's bar is final. L6 needs a market open, so one attempt a day.
+**Paper TWS** (`requires_tws`, US hours, one file at a time): L1 one-share round trip through `live.py`; L2 restart with a position; L3 emergency order types, then kill switch liquidation; L4 a two-stock universe rebalance; L5 the four placeholder position monitor tests; L6 opening auction entries and exits, and whether a stop and target may be attached to one; L7 when the day's own bar becomes final after the close. L6 needs a market open, so one attempt a day.
 
 ## 8. Tasks
 
@@ -332,6 +338,8 @@ Orders stay impossible until task 9 supplies instruments, so the dangerous fault
 | D | Market data | Adam's change: delayed data is fine for daily and weekly strategies. Intraday is deferred until there is a subscription |
 | E | Products | Approved: US stocks and ETFs only for now |
 | F | Entry order at the open | Approved: a limit 2% from the last close, as a setting. Exits use a market order at the open |
+
+Checked on paper TWS on 29 December 2026, before the open and without a paid subscription: daily bars for AAPL, MSFT, JPM, KO, SPY and IWM download, including the previous day's close and 500 bars (two years) of history. IBKR warns (2188) that data is 15 minutes behind, which does not affect a completed day.
 
 Adam allows the run either after the close or before the next open. This plan uses before the open: the closing bar is final, overnight splits are already in it, and no order has to survive the nightly TWS restart.
 
