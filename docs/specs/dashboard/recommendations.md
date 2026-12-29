@@ -1,6 +1,17 @@
 # Recommendations beyond the old documents
 
-Status: put to Adam on 29 December 2026. Nothing here is in the plan (`spec.md`) until Adam has reacted.
+Status: answered by Adam on 29 December 2026 and now in `spec.md`, whose text counts where the two differ.
+
+| # | Adam's answer | In `spec.md` |
+|---|---|---|
+| R1, R7, R8 | Accepted. The comparison with holding the fund is always shown | R77, R79, R80 |
+| R2 | 10 complete trades for daily strategies, 3 for weekly ones | section 7, R50, R72 |
+| R3 | Share and number of trades are settings | R81 |
+| R4 | Asked what changes. In the plan as recommended | R73 |
+| R5 | Only one contract at a time for each unique instrument | R78 |
+| R6 | Agreed, but deferred. Live trading will move to a server in the long run | `docs/backlog.md`, R82 |
+| R9, R10 | Deferred until there are better data feeds | |
+| R11 | Expects a sweep to recognise erratic results around the best setting as overfitting | R76, moved to the first version |
 
 ## Evidence
 
@@ -15,9 +26,21 @@ Status: put to Adam on 29 December 2026. Nothing here is in the plan (`spec.md`)
 
 The 35% rule compares with the best result of the search, which is inflated by luck, so it rejects good strategies too. Real returns have fatter tails and strategies with few trades carry less information, so the real figures are worse for both. Walk-forward stays required: it supplies most of the unseen days.
 
+**Several versions (R1).** 10 years, no search, the best of N versions on the first 70% goes on, the last 30% has to be positive. Share that passes with a fixed 95%, and with 100% minus 5% divided by N:
+
+| Versions | True Sharpe | Fixed 95% | 5% divided by N |
+|---|---|---|---|
+| 3 | 0 / 0.5 / 1 | 11 / 56 / 94% | 5 / 38 / 88% |
+| 10 | 0 / 0.5 / 1 | 17 / 71 / 96% | 2 / 37 / 88% |
+| 30 | 0 / 0.5 / 1 | 27 / 77 / 95% | 2 / 33 / 87% |
+
+**Overfitting flag (R11).** 10 x 10 settings, 7 years, two degrees of likeness between neighbours. Flagged if the neighbours reach on average less than 60% of the best, or one loses money: a surface that is good everywhere 0 to 2%, a broad hill 0 to 6%, one lone good setting 100%, no edge at all 30 to 80%. At 70% the first two rise to 17 and 26%, so 60% is the default.
+
 **Paper period (R2).** The Sharpe of a strategy with a true Sharpe of 1, measured over 30 days, has a standard deviation of 3.0 and is negative in 37% of cases. 30 trading days hold about 6 runs of a weekly strategy.
 
 **Drift watch (R4).** `DriftMonitor` measures the spread between groups of 5 trades but compares it with the result of all trades. In a simulation (Sharpe 1, 20 trades a year) a strategy that lost its edge completely reached "pause" in 5% of cases after 20 trades and 0.1% after 50. It also builds one equity point per trade and annualises it as bars, by default 5-minute bars, so its Sharpe is not comparable with the backtest's.
+
+The new watch, with limits set for a year of daily looks at a strategy with a Sharpe of 1: warned 5% and paused 1% if it still works; 18 and 6% if the Sharpe fell to 0; 48 and 24% at -1; 81 and 57% at -2; almost always at -4. A plain daily 1% limit would pause 8% of healthy strategies in a year.
 
 **Exposure (R5).** Gate 6 adds up exposure per symbol. VUAG, CSPX and VUSA are three symbols and may hold 30% each.
 

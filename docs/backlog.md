@@ -44,6 +44,15 @@ Left out of that work:
 - [ ] **US ETFs cannot be bought on this account.** IBKR refuses SPY with error 201, because it has no Key Information Document for retail clients under MiFID. Expect the same for other US ETFs. Their data downloads normally, and SPY's trading hours still serve as the calendar. The refusal comes only with the first order, so a strategy on a US ETF activates and then never trades. Check for this at activation.
 - [ ] **Market data after code 1101.** TWS drops data requests then. Account updates are requested again, and tick subscriptions are not. Needed for intraday strategies.
 
+## Deferred by Adam (29 December 2026)
+
+Agreed in principle, to be looked at again before live trading or the move to a server. Evidence: `docs/specs/dashboard/recommendations.md`.
+
+- [ ] **Alert from outside the PC.** If the PC or Atlas is down, no alert can be sent. Ping an outside service after each morning run and in the evening. It alerts when a ping is missing.
+- [ ] **Backups.** `live_state` copies are made every 30 seconds and the newest 5 are kept, so they reach back about two and a half minutes, on the same disk. `audit.sqlite` and `strategy_registry.sqlite` have none. Copy all three each day to a second place, keep them for weeks, and test a restore.
+- [ ] **Dividends and delisted shares** in backtests, once there are better data feeds.
+- [ ] **Move to a server (VPS)** for live trading. Needs a command that carries a release from one machine to the other, and an encrypted tunnel to the dashboard.
+
 ## Live test faults (29 December 2026)
 
 From running the live tests that place no orders on paper TWS: 47 of 65 passed.
