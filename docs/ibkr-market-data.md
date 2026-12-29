@@ -97,6 +97,11 @@ Always set `primaryExch` for US equities. The ibapi sample `USStockWithPrimaryEx
 
 `reqHistoricalData` works independently of the streaming subscription. Historical bar data is available for any instrument the account can trade, subject to IBKR pacing limits (11-second delay between requests, 6 concurrent max). The `whatToShow="TRADES"` parameter returns trade-based OHLCV regardless of whether you have a live streaming subscription for that instrument.
 
+Options (checked on paper TWS, 29 December 2026):
+
+- **IBKR has no daily bars of option contracts.** It answers with error 162, "No data of type EODChart". Hourly bars work, so build daily bars from those.
+- **Implied volatility history** (`whatToShow="OPTION_IMPLIED_VOLATILITY"`) works for the underlying stock.
+
 ---
 
 ## Error Codes to Watch
@@ -107,4 +112,5 @@ Always set `primaryExch` for US equities. The ibapi sample `USStockWithPrimaryEx
 | 200 | "No security definition has been found" | Add `primaryExch` to the contract or check symbol/secType/currency. |
 | 504 | "Not connected" | Socket died. Gateway reconnection loop handles this. |
 | 162 | "Historical market data pacing violation" | Respect the 11-second delay between `reqHistoricalData` calls. |
+| 162 | "No data of type ..." | IBKR does not offer this data. Asking again does not help. |
 | 2104/2106/2158 | "Market data farm connected" | Informational — no action needed. |

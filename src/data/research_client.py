@@ -61,6 +61,11 @@ _MSG_LOOP_JOIN_TIMEOUT_SEC: float = 5.0
 # Informational IBKR code: no historical data for the requested period
 _CODE_NO_DATA: int = 366
 
+# IBKR uses 162 for pacing violations, which pass, and for data that it does not
+# offer at all, such as daily bars of an option. Only the text tells them apart.
+_CODE_HISTORY_REFUSED: int = 162
+_NOT_OFFERED_TEXT: str = "No data of type"
+
 # Per-error retry budgets (historical data only)
 _RETRY_MAX: dict[int, int] = {162: 1, 321: 3}  # max retries after first failure
 _RETRY_BACKOFF_SEC: dict[int, float] = {162: 60.0, 321: 30.0}
@@ -482,6 +487,8 @@ class ResearchClient(EWrapper, EClient):  # type: ignore[misc]
             code = error_signal.error_code
             msg = error_signal.error_string
             severity = _classify_error(code)
+            if code == _CODE_HISTORY_REFUSED and _NOT_OFFERED_TEXT in msg:
+                severity = "fatal"  # asking again cannot help
 
             self._active_req_ids.discard(req_id)
 

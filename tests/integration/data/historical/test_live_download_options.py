@@ -6,14 +6,17 @@ money, about three months from expiry. The test asks IBKR which contracts exist.
 
 What this tests
 ---------------
-1. IBKR returns OHLCV trade bars (actual premium prices) for listed options.
-2. IBKR returns IV bars via ``whatToShow="OPTION_IMPLIED_VOLATILITY"``.
+1. IBKR returns hourly trade bars (actual premium prices) for listed options.
+   It has no daily bars for options: error 162, "No data of type EODChart".
+2. IBKR returns daily implied volatility bars via
+   ``whatToShow="OPTION_IMPLIED_VOLATILITY"`` for the underlying stock. It does
+   not offer them for an option contract.
 3. Both bar types produce the standard 8-key dict schema from ResearchClient.
 4. IV values are positive (between 0 and 5.0, i.e., 0% to 500%).
 5. Multiple strikes can be downloaded sequentially (pacing respected).
 6. Persistent Parquet files are written for manual inspection:
-   - Individual TRADES file (open/high/low/close/volume = premium prices)
-   - Individual IV file (iv_open/iv_high/iv_low/iv_close)
+   - Individual TRADES file (daily premium prices, built from the hourly bars)
+   - Individual IV file (iv_open/iv_high/iv_low/iv_close of the stock)
    - Merged file (both combined in one DataFrame)
 
 What this does NOT test (deferred)
@@ -22,8 +25,6 @@ What this does NOT test (deferred)
   as real-time snapshot data via reqMktData, not via reqHistoricalData.
 - Full options chain discovery (all strikes/expiries) -- only a fixed set
   of 5 strikes is tested.
-- Intraday bar intervals -- options have sporadic intraday volume at
-  individual strikes; only daily bars are downloaded.
 
 Running
 -------
@@ -77,9 +78,8 @@ _MULTIPLIER: str = "100"
 # Which of the listed strikes to use, counted from the one at the money
 _OFFSETS: list[int] = [-2, -1, 0, 1, 2]
 
-# Default bar size for options (daily is most reliable -- intraday options
-# have very sporadic volume at individual strikes)
-_BAR_SIZE: str = "1 day"
+_TRADES_BAR_SIZE: str = "1 hour"
+_IV_BAR_SIZE: str = "1 day"
 
 # Canonical columns from bar dicts
 _CANONICAL_BAR_KEYS: frozenset[str] = frozenset(
@@ -113,11 +113,16 @@ def _make_research_client(config: IBKRConfig) -> ResearchClient:
     )
 
 
+def _stock_contract() -> Contract:
+    """The underlying stock."""
+    stock = Contract()
+    stock.symbol, stock.secType, stock.exchange, stock.currency = _SYMBOL, "STK", _EXCHANGE, _CURRENCY
+    return stock
+
+
 @pytest.fixture(scope="module")
 def calls() -> dict[int, Contract]:
     """AAPL calls about three months from expiry, by their distance in strikes from the money."""
-    stock = Contract()
-    stock.symbol, stock.secType, stock.exchange, stock.currency = _SYMBOL, "STK", _EXCHANGE, _CURRENCY
     chain = Contract()
     chain.symbol, chain.secType, chain.exchange, chain.currency = _SYMBOL, "OPT", _EXCHANGE, _CURRENCY
     chain.right, chain.multiplier = _RIGHT, _MULTIPLIER
@@ -125,7 +130,12 @@ def calls() -> dict[int, Contract]:
 
     with _make_research_client(_load_ibkr_config()) as client:
         bars = client.fetch_historical_data(
-            contract=stock, end_datetime="", duration_str="5 D", bar_size="1 day", what_to_show="TRADES", use_rth=1
+            contract=_stock_contract(),
+            end_datetime="",
+            duration_str="5 D",
+            bar_size="1 day",
+            what_to_show="TRADES",
+            use_rth=1,
         )
         listed = [details.contract for details in client.fetch_contract_details(chain)]
 
@@ -185,7 +195,7 @@ def test_option_trades_returns_bars(calls: dict[int, Contract]) -> None:
     """fetch_historical_data() for an AAPL call with whatToShow=TRADES.
 
     Verifies:
-    - At least one daily bar is returned for the call at the money.
+    - At least one hourly bar is returned for the call at the money.
     - All canonical keys are present in every bar dict.
     - Prices are positive (options have positive premium).
     - Timestamps are UTC-aware and chronologically ordered.
@@ -197,8 +207,8 @@ def test_option_trades_returns_bars(calls: dict[int, Contract]) -> None:
         bars = client.fetch_historical_data(
             contract=contract,
             end_datetime="",
-            duration_str="1 M",
-            bar_size=_BAR_SIZE,
+            duration_str="5 D",
+            bar_size=_TRADES_BAR_SIZE,
             what_to_show="TRADES",
             use_rth=1,
         )
@@ -223,30 +233,27 @@ def test_option_trades_returns_bars(calls: dict[int, Contract]) -> None:
 
 
 @pytest.mark.live_connection
-def test_option_iv_returns_bars(calls: dict[int, Contract]) -> None:
+def test_stock_iv_returns_bars() -> None:
     """fetch_historical_data() with whatToShow=OPTION_IMPLIED_VOLATILITY.
 
     Verifies:
-    - At least one daily IV bar is returned for the call at the money.
+    - At least one daily IV bar is returned for the stock.
     - The OHLCV "prices" in IV bars are actually IV values (between 0 and 5.0).
     - IV values are positive (options always have positive implied vol).
     """
     config = _load_ibkr_config()
-    contract = calls[0]
 
     with _make_research_client(config) as client:
         bars = client.fetch_historical_data(
-            contract=contract,
+            contract=_stock_contract(),
             end_datetime="",
             duration_str="1 M",
-            bar_size=_BAR_SIZE,
+            bar_size=_IV_BAR_SIZE,
             what_to_show="OPTION_IMPLIED_VOLATILITY",
             use_rth=1,
         )
 
-    assert len(bars) >= 1, (
-        "The AAPL call at the money returned no IV bars. Ensure paper TWS has US equity options market data subscription."
-    )
+    assert len(bars) >= 1, "AAPL returned no implied volatility bars."
 
     for bar in bars:
         assert set(bar.keys()) == _CANONICAL_BAR_KEYS
@@ -259,14 +266,14 @@ def test_option_iv_returns_bars(calls: dict[int, Contract]) -> None:
 
 
 # ---------------------------------------------------------------------------
-# Test 3: Multi-strike chain — TRADES + IV together per strike (daily only)
+# Test 3: Multi-strike chain — TRADES per strike, and IV of the stock
 # ---------------------------------------------------------------------------
 
 
 @pytest.mark.live_connection
 @pytest.mark.parametrize("offset", _OFFSETS)
 def test_multi_strike_trades_and_iv(offset: int, calls: dict[int, Contract]) -> None:
-    """Download both TRADES and IV daily bars for each strike in the mini chain.
+    """Download hourly TRADES bars for each strike, and daily IV bars of the stock.
 
     Each strike opens its own ResearchClient connection and makes two
     sequential requests: one for OHLCV premium bars and one for IV bars.
@@ -287,18 +294,18 @@ def test_multi_strike_trades_and_iv(offset: int, calls: dict[int, Contract]) -> 
         trade_bars = client.fetch_historical_data(
             contract=contract,
             end_datetime="",
-            duration_str="1 M",
-            bar_size=_BAR_SIZE,
+            duration_str="5 D",
+            bar_size=_TRADES_BAR_SIZE,
             what_to_show="TRADES",
             use_rth=1,
         )
 
         # Request 2: implied volatility bars
         iv_bars = client.fetch_historical_data(
-            contract=contract,
+            contract=_stock_contract(),
             end_datetime="",
             duration_str="1 M",
-            bar_size=_BAR_SIZE,
+            bar_size=_IV_BAR_SIZE,
             what_to_show="OPTION_IMPLIED_VOLATILITY",
             use_rth=1,
         )
@@ -337,7 +344,7 @@ def test_persistent_options_download(
     calls: dict[int, Contract],
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    """Download TRADES + IV daily bars for each strike, merge into one DataFrame.
+    """Build daily bars for each strike, and merge them with the IV of the stock.
 
     Produces a single Parquet file per strike with columns:
       timestamp (index, UTC) | open | high | low | close | volume | iv_open | iv_high | iv_low | iv_close
@@ -365,18 +372,18 @@ def test_persistent_options_download(
         trades_bars = client.fetch_historical_data(
             contract=contract,
             end_datetime="",
-            duration_str="1 M",
-            bar_size=_BAR_SIZE,
+            duration_str="5 D",
+            bar_size=_TRADES_BAR_SIZE,
             what_to_show="TRADES",
             use_rth=1,
         )
 
         # Pass 2: Implied Volatility bars
         iv_bars = client.fetch_historical_data(
-            contract=contract,
+            contract=_stock_contract(),
             end_datetime="",
             duration_str="1 M",
-            bar_size=_BAR_SIZE,
+            bar_size=_IV_BAR_SIZE,
             what_to_show="OPTION_IMPLIED_VOLATILITY",
             use_rth=1,
         )
@@ -395,6 +402,11 @@ def test_persistent_options_download(
         for col in ("open", "high", "low", "close", "volume"):
             df_trades[col] = df_trades[col].astype("float64")
         df_trades = df_trades[~df_trades.index.duplicated(keep="last")].sort_index()
+        # One bar a day, stamped with midnight UTC like the daily bars of IBKR.
+        day = df_trades.index.tz_convert("America/New_York").normalize().tz_localize(None).tz_localize("UTC")
+        df_trades = df_trades.groupby(day).agg(
+            {"open": "first", "high": "max", "low": "min", "close": "last", "volume": "sum"}
+        )
 
     # Build IV DataFrame (rename columns to iv_*)
     df_iv: pd.DataFrame | None = None
@@ -477,7 +489,7 @@ def test_persistent_options_download(
     sep = "=" * 64
     with capsys.disabled():
         print(f"\n{sep}")
-        print(f"  AAPL {strike_label}  |  bar_size={_BAR_SIZE!r}")
+        print(f"  AAPL {strike_label}")
         print(sep)
         print(f"  Rows           : {len(df_merged)}")
         print(f"  Date range     : {df_merged.index[0]} -> {df_merged.index[-1]}")

@@ -592,6 +592,26 @@ class TestFetchHistoricalDataRetry162:
         assert exc_info.value.error_code == 162
         assert call_count[0] == 2  # max 2 attempts for error 162
 
+    def test_error_162_for_data_that_is_not_offered_is_not_retried(self, connected_client: ResearchClient) -> None:
+        """IBKR has no daily bars of options and answers with 162. Waiting a minute changes nothing."""
+        text = (
+            "Historical Market Data Service error message:No data of type EODChart is available "
+            "for the exchange 'BEST' and the security type 'Option' and '1 m' and '1 day'"
+        )
+        with (
+            patch.object(connected_client, "reqHistoricalData") as request,
+            patch("src.data.research_client.time.sleep") as sleep,
+        ):
+            request.side_effect = lambda **kwargs: _push_error(connected_client, kwargs["reqId"], 162, text)
+            with pytest.raises(IBKRError) as error:
+                connected_client.fetch_historical_data(
+                    contract=_make_contract(), end_datetime="", duration_str="1 M", bar_size="1 day"
+                )
+
+        assert (error.value.error_code, error.value.severity) == (162, "fatal")
+        assert request.call_count == 1
+        assert all(call.args[0] < 1 for call in sleep.call_args_list)  # the helper above sleeps 0.01 s
+
     def test_error_162_partial_data_discarded_before_retry(self, connected_client: ResearchClient) -> None:
         """Bars collected before a transient error must be discarded on retry (Req 6.6)."""
         call_count: list[int] = [0]

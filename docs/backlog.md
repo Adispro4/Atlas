@@ -14,6 +14,7 @@ Check this file before changing a module.
 
 ## Data
 
+- [ ] **Daily bars of options cannot be downloaded**, because IBKR has none (error 162). If options are to be researched on daily bars, download hourly ones and combine them.
 - [ ] `parse_trading_hours()` only reads the old TWS hours format (`20261229:0930-1600`). TWS now sends `20261229:0930-20261229:1600`, so gap detection after downloads is always skipped with a warning, and the feed manager's hours check always fails. Fixing it will start inserting placeholder bars into stored history, so check the result on a copy first.
 
 ## Live path faults (29 December 2026)
@@ -27,7 +28,6 @@ Left out of that work:
 - [ ] **Futures, options and forex** need a contract multiplier and currency in the ledger before they can trade live.
 - [ ] **Built-in strategies cannot trade live.** `sma_crossover` and `rsi_mean_reversion` return a fixed 0 from `generate_signals()`.
 - [ ] **`pause` shutdown mode** exits the process, so `resume` cannot be reached.
-- [ ] **A crash is never reported at the next start.** `StatePersistence` writes the new process ID before `BootReconciler._detect_previous_crash()` reads the old one, so it always finds a process that is still running. Recovery itself does not depend on it. Keep the previous row for the check.
 - [ ] **A position closed in TWS adds no profit or loss** to the ledger, because the price is not known. Equity is off by that amount until corrected.
 - [ ] **Universe strategies with `atr_bracket`** get their stops once, with the entry. `restore_protection()` skips all universe strategies, so a stop lost later is not put back.
 - [ ] **Splits.** Stored daily bars are only extended, so after a split the older bars are on another scale than the new ones. Download the whole history again when the overlap differs.
@@ -43,7 +43,6 @@ Left out of that work:
 
 From running the live tests that place no orders on paper TWS: 47 of 65 passed.
 
-- [ ] 9 stock download tests, 7 option tests and the normalisation test are corrected. Confirm them on paper TWS.
 - [ ] `test_position_monitor_live.py` holds four placeholders that only skip. `tests/e2e/test_paper_tws.py` now covers them. Delete the file?
 - [ ] Plain `pytest` runs live tests by default (`pytest_configure` in `tests/conftest.py`). Consider making them opt-in again.
 
