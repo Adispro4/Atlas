@@ -93,6 +93,11 @@ All read in the code.
 - R26. **Switch to USD:** every amount that is shown or reported SHALL be available in GBP and in USD, for past days with the rate of that day. The USD view SHALL be calculated as if USD were the base currency, so its returns, Sharpe, drawdown and split into price and currency are its own. A US stock shows no currency P&L there. Multiplying a total in GBP by today's rate would be wrong.
 - R27. The switch SHALL only change what is shown. Limits, sizes, the daily loss limit and the kill switch always use GBP.
 
+**One fund per index** (Adam: only one contract at a time for each instrument)
+
+- R28. Listings that hold the same thing SHALL share a `group`, such as `SP500` for CSPX, VUAG and VUSA. An account trades one symbol of a group, and several strategies may share it. IF a promotion or a start would bring in a second symbol of the group, THEN the strategy SHALL be refused, naming the one that uses the other fund. A position still held in the other fund counts too.
+- R29. As a second guard, the risk gate SHALL refuse an entry into a second symbol of a group. Gate 6 SHALL add up the whole group. Exits always pass. Research may compare all funds of a group.
+
 **Loss limit**
 
 - R16. The day of the daily loss limit SHALL start at the first open of the day among the markets in use (choice C). With US strategies only, nothing changes.
@@ -127,9 +132,9 @@ execution:
     US:     {time_zone: America/New_York, run: "09:00", deadline: "09:20"}
     LONDON: {time_zone: Europe/London,    run: "07:15", deadline: "07:45"}
   listings:
-    CSPX: {primary_exchange: LSEETF, currency: USD, market: LONDON}
-    VUAG: {primary_exchange: LSEETF, currency: GBP, market: LONDON, exposure: USD}
-    VUSA: {primary_exchange: LSEETF, currency: GBP, market: LONDON, exposure: USD}
+    CSPX: {primary_exchange: LSEETF, currency: USD, market: LONDON, group: SP500}
+    VUAG: {primary_exchange: LSEETF, currency: GBP, market: LONDON, exposure: USD, group: SP500}
+    VUSA: {primary_exchange: LSEETF, currency: GBP, market: LONDON, exposure: USD, group: SP500}
 risk:
   base_currency: GBP
   max_currency_exposure_pct: null    # off
@@ -163,7 +168,7 @@ risk:
 ## 8. Tests
 
 - **Unit:** price steps at each boundary of the three rules; hours in `MET` with half days and both clock changes, including the weeks when the US and UK change on different dates; market schedules; conversion, including a missing and an old rate; migration from version 2; property tests that price and currency P&L always add up to the total, through adds, partial exits, reversals and restarts.
-- **Simulated broker, through `live.py`:** it gets a London listing, market rules, a second calendar and exchange rates. E1 CSPX strategy enters at 08:00 with stop and target and exits the next day; E2 a US and a London strategy on one day; E3 London closed, US open, and the reverse; E4 kill switch with positions in both markets, one of them closed; E5 restart with a London position; E6 London universe rebalance; E7 USD and GBP positions in equity, capital, concentration and sizes; E8 no exchange rate; E9 the rate moves while a USD position is held: P&L split, loss limit and kill switch; E10 the currency limit, off and set; E11 the USD view of the same days; E12 a config with old names, and an account with another base currency.
+- **Simulated broker, through `live.py`:** it gets a London listing, market rules, a second calendar and exchange rates. E1 CSPX strategy enters at 08:00 with stop and target and exits the next day; E2 a US and a London strategy on one day; E3 London closed, US open, and the reverse; E4 kill switch with positions in both markets, one of them closed; E5 restart with a London position; E6 London universe rebalance; E7 USD and GBP positions in equity, capital, concentration and sizes; E8 no exchange rate; E9 the rate moves while a USD position is held: P&L split, loss limit and kill switch; E10 the currency limit, off and set; E11 the USD view of the same days; E12 a config with old names, and an account with another base currency; E13 a second fund of a group at start, as an order, and while the first is still held.
 - **Paper TWS:** P1 one CSPX share round trip in the session, which also shows whether the account may buy it and the commission; P2 entry and exit at the London open, with a day order and with `AUC`; P3 the same with VUAG; P4 kill switch on a London position. P2 needs TWS on before 07:45.
 
 ## 9. Tasks
@@ -181,6 +186,7 @@ risk:
 
 - [ ] 7. `[opus]` Price steps from market rules. R8. L5
 - [ ] 8. `[opus]` Markets: hours, calendars, run times, one runner per market. Day of the loss limit. R4 to R7, R16. L2, L3, L8, L9
+- [ ] 8b. `[opus]` Groups at promotion, at start and in the gate. R28, R29. E13
 - [ ] 9. `[opus]` Simulated broker with a London market, E1 to E6
 - [ ] 10. `[opus]` Paper test of orders at the London open, then R9 and R10 with the order type that fills. L6. P1, P2
 
