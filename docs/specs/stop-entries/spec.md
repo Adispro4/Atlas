@@ -42,6 +42,7 @@ A breakout strategy buys only if the price rises to a level, or sells short only
 | S18 | Simulator: short positions cost nothing to hold, and the final equity leaves out the cost of closing the last positions | R |
 | S19 | Sweep engine: a signal on a close buys at that same close. This is the engine behind parameter sweeps, walk-forward, sensitivity and stress tests | P |
 | S20 | Sweep engine with vectorbt: only the minimum commission is charged, 1 USD instead of 10 USD for 2,000 shares. The pipeline's close-fill run reads the rate per share of 0.005 as 0.5% of the value instead | R |
+| S21 | Sensitivity analysis: its own runs give the bar length in hours where minutes are expected, so their Sharpe is about 7.7 times too high (`sensitivity.py:1000`) | R |
 
 S6 was a documented simplification (EC-6 of the simulator spec), the others are faults. Most of them flatter the results. S9, the gap part of S17, and the 0.5% of S20 make them worse than they should be.
 
@@ -89,7 +90,7 @@ S6 was a documented simplification (EC-6 of the simulator spec), the others are 
 - R25. Nothing SHALL trade on a day without a bar. A position whose data ends SHALL close at the last price less `backtest.end_of_data_haircut_pct`, default 0, and be marked. S14
 - R26. Each strategy SHALL have its own equity curve, and its metrics SHALL come from that. S15
 - R27. Short positions SHALL pay `backtest.short_borrow_pct` a year, default 1%. S18
-- R28. The sweep engine SHALL fill at the open after the signal, and charge the commission of the cost settings on both of its paths. The pipeline's close-fill run likewise charges it per share. S19, S20
+- R28. The sweep engine SHALL fill at the open after the signal, and charge the commission of the cost settings on both of its paths. The pipeline's close-fill run likewise charges it per share. Annualised figures SHALL use the true bar length. S19, S20, S21
 - R29. IF one bar allows more than one order of events, THEN the worst one counts by default. No default setting SHALL be more optimistic than live trading.
 
 ## 4. Connections
@@ -172,7 +173,7 @@ class SimulationConfig(BaseModel):
 
 ## 7. Tests
 
-- **Unit:** `stop_entry_fill` in every zone and both directions, with property tests (never worse than the limit, never better than the bar); signal validation; the limit price and its rounding; Gate 8 and the value used by Gates 5 to 7; indicators against a plain Python version; each fault S5 to S9 and S12 to S20 as a test that fails first.
+- **Unit:** `stop_entry_fill` in every zone and both directions, with property tests (never worse than the limit, never better than the bar); signal validation; the limit price and its rounding; Gate 8 and the value used by Gates 5 to 7; indicators against a plain Python version; each fault S5 to S9 and S12 to S21 as a test that fails first.
 - **Simulated broker, through `live.py`:** `STP LMT` support, then E1 triggers during the day, with stop-loss and target active; E2 opens beyond the stop and within the limit; E3 opens beyond the limit, no fill, expires, capital is free again; E4 already held, no order; E5 restart, kill switch and daily halt with a waiting entry; E6 weekly entry sent again on Tuesday, and not after a fill and a stop-out; E7 universe entry; E8 dry run; E9 reversal closes first; E10 setting off: plain stop fills after a gap beyond the reserve, and is reported.
 - **Same result both ways:** the same bars and orders through the simulator and through `live.py` in dry run give the same fills.
 - **Paper TWS:** L1 stop-limit with stop-loss and target that triggers in the session; L2 one below the market; L3 one far above that is cancelled; L4 one sent before the open, once a day; L5 a plain stop with stop-loss and target.
@@ -187,7 +188,7 @@ class SimulationConfig(BaseModel):
 - [ ] 6. `[sonnet]` `highest` and `lowest`. R20. `src/indicators/core.py`
 - [ ] 7a. `[sonnet]` Simulator, fills: S6, S8, S9, S12, S14, S17. R17, R18, R21, R22, R25. `portfolio_simulator.py`
 - [ ] 7b. `[sonnet]` Simulator, sizes, equity and metrics: S5, S7, S13, S15, S16, S18. R23, R24, R26, R27. `portfolio_simulator.py`
-- [ ] 7c. `[sonnet]` Sweep engine: S19, S20. R28. `vectorbt_screener.py`, `_numpy_fallback.py`, `pipeline.py`
+- [ ] 7c. `[sonnet]` Sweep engine and sensitivity: S19 to S21. R28. `vectorbt_screener.py`, `_numpy_fallback.py`, `pipeline.py`, `sensitivity.py`
 - [ ] 8. `[sonnet]` `STOP` fill model, same-bar exits, CLI config example, refusal in the other engines. R15, R16, R19, R29. `portfolio_simulator.py`, `trade_analysis.py`, `zipline_engine.py`, `universe_adapter.py`
 - [ ] 9. `[opus]` Paper TWS tests L1 to L5
 - [ ] 10. `[opus]` Same-result test through both entry points, full offline suite, rules, `docs/design-notes.md`, roadmap, review
