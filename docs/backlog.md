@@ -17,6 +17,8 @@ Check this file before changing a module.
 - [ ] **Daily bars of options cannot be downloaded**, because IBKR has none (error 162). If options are to be researched on daily bars, download hourly ones and combine them.
 - [ ] `parse_trading_hours()` only reads the old TWS hours format (`20261229:0930-1600`). TWS now sends `20261229:0930-20261229:1600`, so gap detection after downloads is always skipped with a warning, and the feed manager's hours check always fails. Fixing it will start inserting placeholder bars into stored history, so check the result on a copy first.
 - [ ] `research.py ingest`: with an `Adj Close` column only the close is adjusted, so bars before a split fail the high/low check and are dropped. A file with several symbols is mixed into one series. Planned in `docs/specs/dashboard/spec.md`, R88 to R90.
+- [ ] `research.py ingest` reads dates such as `01/02/2024` as month first (`ingest.py:702`, `dayfirst=False`) without a word. Dashboard plan R89.
+- [ ] **Downloads and trading get in each other's way.** `ResearchClient.connect()` uses the client ID of `live.py`, so IBKR refuses one of the two. After a crash, `auto_reconcile_positions()` in `src/data/historical/market_hours.py` sets `session_dirty = 0` after a mere connection, without comparing positions, so the next start does not report the crash. Give research its own client ID only together with removing that write, else a download would clear the mark of a running `live.py`. Dashboard plan R14.
 
 ## Old research commands (found 29 December 2026)
 
@@ -27,16 +29,23 @@ The dashboard plan replaces them by steps on the live rules (R84 to R86). Until 
 - [ ] Sweep and pipeline store a strategy under its class name (`SMACrossover`). Walk-forward, stress test, Monte Carlo, correlation and evaluation accept lower-case names only.
 - [ ] `research.py trade-analysis` calls `VectorbtAdapter.execute_vectorized()` with arguments that do not exist (TypeError).
 - [ ] Walk-forward, sweep and stress windows start without warm-up bars, so indicators are empty at first.
+- [ ] `src/backtest/sensitivity.py` passes the length of a bar in hours to `MetricsCalculator.compute_all()`, which expects minutes, so Sharpe and volatility of its own runs are about 7.7 times too high (square root of 60). Comparisons between settings are not affected.
 
 ## Tables that are never filled (found 29 December 2026)
 
-- [ ] `rebalance_cycles` (`TheoreticalPerformanceMonitor` is not created in `live.py`), `drift_evaluations` (`DriftMonitor` is never evaluated), `signal_rankings` (`live.py` passes no ranker), `signal_audit` (no writer). Dashboard plan R92.
+- [ ] `rebalance_cycles` (`TheoreticalPerformanceMonitor` is not created in `live.py`; it compares fills with the price limit, so do not connect it as it is), `drift_evaluations` (`DriftMonitor` is never evaluated), `signal_rankings` (`live.py` passes no ranker), `signal_audit` (no writer). Dashboard plan R92.
 
 ## Live path faults (29 December 2026)
 
 Repaired for daily and weekly US stock and ETF strategies: `docs/specs/live-path-wiring/spec.md`.
 
 Left out of that work:
+
+- [ ] **Isolated and disabled strategies.** After an error the strategy is deregistered, so its closing rule stops. The third isolation disables it, and no code can bring it back. Dashboard plan R97.
+- [ ] **Position differences are handled in three ways**: at a start (only the first strategy with the symbol is corrected, trading goes on), after a reconnection (orders only) and every 30 seconds (shared by position, strategies paused). Dashboard plan R91.
+- [ ] **`PortfolioRiskPolicy` is never created**, so its limits for universe strategies do nothing. Connect it only if the backtest applies the same rules, or remove it.
+- [ ] **Isolations of universe strategies** are counted in memory only, so a restart sets the count to zero.
+- [ ] **Margin** (IBKR `ExcessLiquidity`, requirement RM-05) was never built. Dashboard plan task 23 shows it. A limit on it is needed before futures and short positions.
 
 - [ ] **`live.py` and `research.py` share `logs/system.jsonl`.** On Windows the rename at midnight fails while the other has it open. Planned: same, R36.
 - [ ] **Two processes that update one price file can lose bars**, because `ParquetStore` reads, merges and replaces without a lock between processes. Planned: same, R37.
