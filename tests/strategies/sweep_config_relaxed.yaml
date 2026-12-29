@@ -1,0 +1,24 @@
+# Relaxed sweep config for real-data integration testing.
+# Lower pruning thresholds so candidates survive on shorter datasets.
+metrics:
+  sharpe: 0.30
+  sortino: 0.20
+  max_drawdown: 0.20
+  calmar: 0.10
+  win_rate: 0.10
+  profit_factor: 0.10
+polarity:
+  sharpe: "positive"
+  sortino: "positive"
+  max_drawdown: "positive"
+  calmar: "positive"
+  win_rate: "positive"
+  profit_factor: "positive"
+normalization: "min_max"
+selection:
+  top_n: 5
+  max_grid_size: 100000
+  max_memory_mb: 4096
+pruning:
+  min_trades: 1
+  min_sharpe: -999.0

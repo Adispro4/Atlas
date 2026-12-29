@@ -1,0 +1,549 @@
+"""Live trading system entry point.
+
+Connects to TWS/IB Gateway via IBKRGateway, runs the async event loop
+with dispatcher, heartbeat monitor, and strategy dispatch (Phase 5).
+
+Usage::
+
+    python live.py --config config/config_paper.yaml
+
+Sequence:
+  1. Parse --config CLI argument.
+  2. Resolve config path via resolve_config_path().
+  3. Load and validate config via load_and_validate_config().
+  4. Call configure_logging() immediately after validation.
+  5. Check for KILLSWITCH_{MODE} lockfile -- exit(1) if present.
+  6. Register SIGINT/SIGTERM handlers for graceful shutdown.
+  7. Create LiveContext, IBKRGateway, run via asyncio.run().
+"""
+
+from __future__ import annotations
+
+import argparse
+import asyncio
+import logging
+import re
+import sys
+from pathlib import Path
+
+from src.core.config import SystemConfig, load_and_validate_config, resolve_config_path
+from src.core.logging import configure_logging
+
+
+logger = logging.getLogger(__name__)
+
+_DOMAIN: dict[str, str] = {"domain": "[SYSTEM.CORE]"}
+
+
+def _build_parser() -> argparse.ArgumentParser:
+    """Build the live.py argument parser.
+
+    Supports three modes:
+      - No subcommand: run the gateway (existing behavior).
+      - ``flatten``: send a flatten command to the running API server.
+      - ``reduce``: send a reduce command to the running API server.
+    """
+    parser = argparse.ArgumentParser(
+        prog="live",
+        description="Live trading system -- TWS Gateway & strategy execution.",
+    )
+    parser.add_argument(
+        "--config",
+        type=str,
+        default=None,
+        help="Path to config.yaml (default: config/config.yaml)",
+    )
+    subparsers = parser.add_subparsers(dest="command")
+
+    # flatten subcommand
+    flatten_parser = subparsers.add_parser("flatten", help="Flatten a strategy's position in a symbol")
+    flatten_parser.add_argument("--strategy", type=str, required=True, help="Strategy name")
+    flatten_parser.add_argument("--symbol", type=str, required=True, help="Instrument symbol (e.g. AAPL)")
+    flatten_parser.add_argument("--config", type=str, default=None, dest="config_override", help="Config path override")
+
+    # reduce subcommand
+    reduce_parser = subparsers.add_parser("reduce", help="Reduce a strategy's position by quantity")
+    reduce_parser.add_argument("--strategy", type=str, required=True, help="Strategy name")
+    reduce_parser.add_argument("--symbol", type=str, required=True, help="Instrument symbol (e.g. AAPL)")
+    reduce_parser.add_argument("--quantity", type=float, required=True, help="Number of units to reduce")
+    reduce_parser.add_argument("--config", type=str, default=None, dest="config_override", help="Config path override")
+
+    return parser
+
+
+def _check_kill_switch(config: SystemConfig) -> None:
+    """Check for KILLSWITCH_{MODE} lockfile. Exit 1 if present (Req 13.3)."""
+    mode = config.ibkr.trading_mode.upper()
+    lockfile = Path(".kiro") / f"KILLSWITCH_{mode}"
+    if lockfile.exists():
+        logger.critical(
+            "Kill switch lockfile found: %s -- refusing to start. Delete the lockfile manually to re-enable.",
+            lockfile,
+            extra=_DOMAIN,
+        )
+        sys.exit(1)
+
+
+async def _run_cli_command(config: SystemConfig, command: str, args: argparse.Namespace) -> int:  # noqa: PLR0911 — CLI dispatch with early returns
+    """Send a position command to the running live.py API server.
+
+    Returns exit code: 0 on success, 1 on failure.
+    """
+    import math
+
+    import httpx
+
+    port = config.monitoring.api_port
+    base_url = f"http://127.0.0.1:{port}"
+
+    # Validate symbol format before sending
+    if not re.fullmatch(r"[A-Z0-9._\-]{1,20}", args.symbol):
+        print(f"Error: invalid symbol format: {args.symbol}", file=sys.stderr)
+        return 1
+
+    # Check kill switch lockfile
+    mode = config.ibkr.trading_mode.upper()
+    lockfile = Path(".kiro") / f"KILLSWITCH_{mode}"
+    if lockfile.exists():
+        print(f"Error: kill switch lockfile present: {lockfile}", file=sys.stderr)
+        return 1
+
+    # Validate reduce-specific inputs
+    if command == "reduce" and (not math.isfinite(args.quantity) or args.quantity <= 0):
+        print(f"Error: quantity must be positive and finite, got {args.quantity}", file=sys.stderr)
+        return 1
+
+    _HTTP_ERROR_THRESHOLD = 400  # noqa: N806
+
+    async with httpx.AsyncClient(timeout=30.0) as client:
+        try:
+            if command == "flatten":
+                url = f"{base_url}/api/strategy/{args.strategy}/flatten/{args.symbol}"
+                resp = await client.post(url)
+            elif command == "reduce":
+                url = f"{base_url}/api/strategy/{args.strategy}/reduce/{args.symbol}"
+                resp = await client.post(url, json={"quantity": args.quantity})
+            else:
+                return 1
+        except httpx.ConnectError:
+            print(
+                "Error: cannot connect to live.py API server — is the live system running?",
+                file=sys.stderr,
+            )
+            return 1
+
+    data = resp.json()
+    if resp.status_code >= _HTTP_ERROR_THRESHOLD:
+        print(f"Error: {data.get('detail', resp.text)}", file=sys.stderr)
+        return 1
+
+    if data["status"] == "submitted":
+        print(f"Order submitted: order_id={data['order_id']}")
+        return 0
+
+    print(f"Command {data['status']}: {data.get('reason', 'unknown')}", file=sys.stderr)
+    return 1
+
+
+async def _run_gateway(config: SystemConfig, config_path: Path) -> None:  # noqa: PLR0915 — boot sequence grows with each feature phase
+    """Create LiveContext + IBKRGateway and run the async lifecycle.
+
+    This is the coroutine passed to asyncio.run(). Feature 5.x will
+    extend it with strategy dispatch, capital allocation, etc.
+
+    Boot sequence (Feature 4.2):
+      1. Create janus queue + RequestIdDispenser (Feature 4.1).
+      2. Create OrderIdDispenser with SQLite persistence (Feature 4.2).
+      3. Create AsyncTokenBucketRateLimiter from config (Feature 4.2).
+      4. Bundle into LiveContext.
+      5. Create IBKRGateway with rate_limiter.
+      6. After connection handshake, seed OrderIdDispenser from TWS nextValidId.
+      7. On shutdown, close rate limiter before janus queue.
+    """
+    import contextlib
+    import time
+
+    import janus
+
+    from src.core.context import LiveContext
+    from src.core.precision import to_execution_decimal
+    from src.core.request_ids import RequestIdDispenser
+    from src.data.historical.parquet_store import ParquetStore
+    from src.data.live.feed_manager import FeedManager
+    from src.execution.orchestration.capital import CapitalAllocator
+    from src.execution.orchestration.dispatcher import StrategyDispatcher
+    from src.execution.orchestration.drift import DriftMonitor
+    from src.execution.orders.execution import ExecutionManager, VirtualLedger
+    from src.execution.orders.risk import (
+        DailyCircuitBreaker,
+        KillSwitchMonitor,
+        LockfileTrigger,
+        RiskGate,
+        TickBasedEquityProvider,
+    )
+    from src.execution.shutdown import ShutdownManager
+    from src.execution.state.reconciliation import BootReconciler, ReconciliationResult
+    from src.execution.state.state import StatePersistence
+    from src.execution.universe.universe_scheduler import EODRefreshTask, UniverseRebalanceScheduler
+    from src.gateway.gateway import IBKRGateway
+    from src.gateway.order_ids import OrderIdDispenser
+    from src.gateway.rate_limiter import AsyncTokenBucketRateLimiter
+
+    janus_queue: janus.Queue[dict] = janus.Queue()
+    dispenser = RequestIdDispenser(start_id=1000)
+
+    # Order ID dispenser: persists to live_state.sqlite (Feature 4.2)
+    db_path = Path(config.storage.live_state_db).resolve()
+    order_id_dispenser = OrderIdDispenser(db_path=db_path, start_id=1)
+
+    # Rate limiter: reads capacity from config (Feature 4.2)
+    rate_limiter = AsyncTokenBucketRateLimiter(
+        capacity=config.ibkr.outbound_msg_rate_limit,
+        refill_rate=float(config.ibkr.outbound_msg_rate_limit),
+    )
+
+    context = LiveContext(
+        config=config,
+        janus_queue=janus_queue,
+        request_id_dispenser=dispenser,
+        order_id_dispenser=order_id_dispenser,
+        rate_limiter=rate_limiter,
+        state_db_path=Path(config.storage.live_state_db).resolve(),
+        audit_db_path=Path(config.storage.audit_db).resolve(),
+    )
+
+    gateway = IBKRGateway(context, rate_limiter=rate_limiter)
+
+    async with gateway:
+        # Seed dispenser from TWS after connection handshake (Feature 4.2)
+        if gateway.next_valid_order_id is not None:
+            order_id_dispenser.seed(gateway.next_valid_order_id)
+
+        # ── Feature 4.3/8.2: ParquetStore + FeedManager ─────────
+        parquet_store = ParquetStore(storage_root=Path(config.storage.historical_data_path).resolve())
+        feed_manager = FeedManager(gateway=gateway, context=context)
+
+        # ── Feature 4.5: State persistence lifecycle ─────────────────
+        ledger = VirtualLedger()
+        async with StatePersistence(context, ledger) as state_persistence:
+            # Rehydrate positions from live_state.sqlite (Feature 4.5)
+            loaded = state_persistence.rehydrate_positions(ledger)
+            logger.info("Rehydrated %d positions from state DB", loaded, extra=_DOMAIN)
+
+            # ── Feature 4.6: Boot reconciliation gate ────────────────
+            kill_switch_event = asyncio.Event()
+            shutdown_event = asyncio.Event()
+
+            # ── Feature 5.2: Capital Allocator ──────────────────────
+            capital_allocator = CapitalAllocator(
+                config=config,
+                ledger=ledger,
+                kill_switch_event=kill_switch_event,
+            )
+
+            # ── Feature 4.4: Risk Gate (wired into ExecutionManager) ─
+            risk_gate = RiskGate(
+                config=config,
+                kill_switch_event=kill_switch_event,
+                rate_limiter=rate_limiter,
+                capital_checker=capital_allocator,
+            )
+
+            # ── Feature 9.2: Shared symbol adjustment locks ────────────
+            # Created once here, injected into both ExecutionManager and
+            # PositionMonitor via constructor injection (contracts.md §1).
+            symbol_adjustment_locks: dict[str, asyncio.Event] = {}
+
+            execution_manager = ExecutionManager(
+                context=context,
+                gateway=gateway,
+                kill_switch_event=kill_switch_event,
+                risk_gate=risk_gate,
+                ledger=ledger,
+                state_persistence=state_persistence,
+                shutdown_event=shutdown_event,
+                symbol_adjustment_locks=symbol_adjustment_locks,
+            )
+            execution_manager.initialize_audit_db()
+
+            reconciler = BootReconciler(
+                context=context,
+                gateway=gateway,
+                ledger=ledger,
+                state_persistence=state_persistence,
+                execution_manager=execution_manager,
+                kill_switch_event=kill_switch_event,
+            )
+            recon_result = await reconciler.run()
+            if recon_result == ReconciliationResult.FAILED:
+                logger.critical(
+                    "Boot reconciliation FAILED — process cannot continue",
+                    extra=_DOMAIN,
+                )
+                sys.exit(1)
+            logger.info(
+                "Boot reconciliation completed: %s",
+                recon_result.value,
+                extra=_DOMAIN,
+            )
+
+            # ── Feature 5.4: Kill Switch & Circuit Breakers ──────────
+            # Load persisted HWM from previous session (if available)
+            persisted_hwm = state_persistence.load_hwm()
+            initial_hwm = persisted_hwm if persisted_hwm is not None and persisted_hwm > 0 else None
+
+            # Create equity provider (reads initial equity from config)
+            equity_provider = TickBasedEquityProvider(
+                ledger=ledger,
+                initial_equity=to_execution_decimal(config.risk.initial_equity_usd),
+            )
+
+            # Create lockfile trigger for this trading mode
+            lockfile_trigger = LockfileTrigger(
+                lockfile_path=Path(".kiro") / f"KILLSWITCH_{config.ibkr.trading_mode.upper()}",
+            )
+
+            # Create daily circuit breaker (independent state machine)
+            daily_breaker = DailyCircuitBreaker(
+                config=config,
+                gateway=gateway,
+                state_persistence=state_persistence,
+                notifier=context.notifier,
+            )
+
+            # Create and start KillSwitchMonitor
+            kill_switch_monitor = KillSwitchMonitor(
+                config=config,
+                kill_switch_event=kill_switch_event,
+                equity_provider=equity_provider,
+                triggers=[lockfile_trigger],
+                execution_manager=execution_manager,
+                gateway=gateway,
+                state_persistence=state_persistence,
+                daily_circuit_breaker=daily_breaker,
+                notifier=context.notifier,
+                initial_hwm=initial_hwm,
+            )
+            monitor_task = asyncio.create_task(kill_switch_monitor.run())  # noqa: F841, RUF006 — background task, terminates via sys.exit
+            logger.info("Kill switch monitor started", extra=_DOMAIN)
+
+            # ── Feature 9.2: Position management — command handler + monitor + API ──
+            import uvicorn
+
+            from src.dashboard.position_routes import create_position_app
+            from src.execution.positions.position_commands import PositionCommandHandler
+            from src.execution.positions.position_monitor import PositionMonitor
+
+            trading_mode = config.ibkr.trading_mode
+
+            command_handler = PositionCommandHandler(
+                execution_manager=execution_manager,
+                ledger=ledger,
+                state_persistence=state_persistence,
+                audit_db_path=context.audit_db_path,
+            )
+
+            position_monitor: PositionMonitor | None = None
+            if trading_mode == "dry_run":
+                logger.info("Position monitor disabled: dry_run mode", extra=_DOMAIN)
+            elif not config.monitoring.position_monitor_enabled:
+                logger.info("Position monitoring disabled by configuration", extra=_DOMAIN)
+            else:
+                position_monitor = PositionMonitor(
+                    context=context,
+                    gateway=gateway,
+                    ledger=ledger,
+                    state_persistence=state_persistence,
+                    execution_manager=execution_manager,
+                    kill_switch_event=kill_switch_event,
+                    shutdown_event=shutdown_event,
+                    symbol_adjustment_locks=symbol_adjustment_locks,
+                    notifier=context.notifier,
+                )
+
+            position_app = create_position_app(command_handler)
+            api_config = uvicorn.Config(
+                position_app,
+                host="127.0.0.1",
+                port=config.monitoring.api_port,
+                log_level="warning",
+            )
+            api_server = uvicorn.Server(api_config)
+
+            # ── Feature 8.2: Universe Rebalance Scheduler + EOD Refresh ──
+            rebalance_lock = asyncio.Lock()
+            universe_scheduler = UniverseRebalanceScheduler(
+                context=context,
+                execution_manager=execution_manager,
+                state_persistence=state_persistence,
+                capital_allocator=capital_allocator,
+                parquet_store=parquet_store,
+                gateway=gateway,
+                kill_switch_event=kill_switch_event,
+                notifier=context.notifier,
+            )
+            eod_refresh_task = EODRefreshTask(
+                context=context,
+                gateway=gateway,
+                parquet_store=parquet_store,
+                kill_switch_event=kill_switch_event,
+                rebalance_lock=rebalance_lock,
+            )
+
+            # ── Feature 5.1: Strategy Dispatcher ─────────────────────
+            dispatcher = StrategyDispatcher(
+                context=context,
+                feed_manager=feed_manager,
+                execution_manager=execution_manager,
+                state_persistence=state_persistence,
+                gateway=gateway,
+                kill_switch_event=kill_switch_event,
+                capital_allocator=capital_allocator,
+                notifier=context.notifier,
+            )
+
+            # ── Feature 5.3: Drift Monitor ──────────────────────────
+            drift_monitor = DriftMonitor(  # noqa: F841 — local ref for end-of-session evaluation
+                context=context,
+                state_persistence=state_persistence,
+                execution_manager=execution_manager,
+                capital_allocator=capital_allocator,
+                dispatcher=dispatcher,
+                notifier=context.notifier,
+            )
+            # drift_monitor is NOT a background task — it is a local reference
+            # available for end-of-session evaluation by the StrategyDispatcher.
+
+            # ── Feature 5.5: ShutdownManager creation ────────────────
+            process_start_time = time.monotonic()
+            shutdown_manager = ShutdownManager(
+                config=config,
+                shutdown_event=shutdown_event,
+                kill_switch_event=kill_switch_event,
+                gateway=gateway,
+                state_persistence=state_persistence,
+                ledger=ledger,
+                execution_manager=execution_manager,
+                kill_switch_monitor=kill_switch_monitor,
+                capital_allocator=capital_allocator,
+                equity_provider=equity_provider,
+                dispatcher_task=None,  # Updated below when TaskGroup starts
+                dispatcher=dispatcher,
+                notifier=context.notifier,
+                process_start_time=process_start_time,
+                config_path=config_path,
+            )
+
+            # Register signal handlers (replaces the old sys.exit(0) handler)
+            shutdown_manager.register_signal_handlers(asyncio.get_running_loop())
+
+            # Start heartbeat timer (Feature 4.5)
+            await state_persistence.start_heartbeat()
+
+            logger.info("Live system running. Press Ctrl+C to shut down.", extra=_DOMAIN)
+
+            # ── TaskGroup: host all background tasks (tech_constraints.md §2) ──
+            try:
+                async with asyncio.TaskGroup() as tg:
+                    gw_task = tg.create_task(gateway.run_dispatcher())
+                    fm_task = tg.create_task(feed_manager.run())  # noqa: F841 — managed by TaskGroup
+                    sd_task = tg.create_task(dispatcher.run(shutdown_event))
+                    shutdown_manager.set_dispatcher_task(sd_task)
+                    us_task = tg.create_task(universe_scheduler.run(shutdown_event))  # noqa: F841
+                    eod_task = tg.create_task(eod_refresh_task.run(shutdown_event))  # noqa: F841
+
+                    # Feature 9.2: API server + position monitor
+                    api_task = tg.create_task(api_server.serve())  # noqa: F841
+                    if position_monitor is not None:
+                        pm_task = tg.create_task(position_monitor.run())  # noqa: F841
+
+                    async def _lifecycle_coordinator() -> None:
+                        """Cancel infrastructure tasks when shutdown or kill switch fires."""
+                        shutdown_w = asyncio.create_task(shutdown_event.wait())
+                        kill_w = asyncio.create_task(kill_switch_event.wait())
+                        _done, pending = await asyncio.wait(
+                            {shutdown_w, kill_w},
+                            return_when=asyncio.FIRST_COMPLETED,
+                        )
+                        for t in pending:
+                            t.cancel()
+                        # Allow StrategyDispatcher time to exit cleanly
+                        if not sd_task.done():
+                            with contextlib.suppress(TimeoutError, asyncio.CancelledError):
+                                await asyncio.wait_for(asyncio.shield(sd_task), timeout=5.0)
+                        # Graceful FeedManager stop, then cancel gateway dispatcher
+                        await feed_manager.stop()
+                        gw_task.cancel()
+
+                    tg.create_task(_lifecycle_coordinator())
+            except* asyncio.CancelledError:
+                logger.info("TaskGroup tasks cancelled -- shutting down", extra=_DOMAIN)
+            except* Exception as eg:
+                for exc in eg.exceptions:
+                    logger.critical(
+                        "Unhandled TaskGroup exception: %s",
+                        exc,
+                        exc_info=exc,
+                        extra=_DOMAIN,
+                    )
+
+            # ── Feature 5.5: Orderly teardown via ShutdownManager ────
+            exit_code = await shutdown_manager.run_teardown()
+
+    rate_limiter.close()
+    janus_queue.close()
+    await janus_queue.wait_closed()
+    logger.info("Live system stopped", extra=_DOMAIN)
+
+    if exit_code != 0:
+        sys.exit(exit_code)
+
+
+def main() -> None:
+    """Entry point: parse args, validate config, dispatch gateway lifecycle."""
+    parser = _build_parser()
+    args = parser.parse_args()
+
+    # 1-2. Resolve and load config (Req 13.1)
+    try:
+        # Subcommands use config_override; main parser uses config
+        config_arg = getattr(args, "config_override", None) or args.config
+        config_path = resolve_config_path(config_arg)
+        config = load_and_validate_config(config_path)
+    except SystemExit:
+        raise
+    except Exception as exc:
+        print(f"Fatal: config loading failed: {exc}", file=sys.stderr)
+        sys.exit(1)
+
+    # 3. Configure logging immediately after config validation (Req 13.2)
+    log_dir = Path(config.storage.log_dir).resolve()
+    configure_logging(
+        log_dir=log_dir,
+        level=config.logging.level,
+        max_mb=config.logging.rotate_max_mb,
+        retention_days=config.logging.retention_days,
+    )
+
+    # 4. Dispatch: CLI command or gateway lifecycle
+    if args.command in ("flatten", "reduce"):
+        # CLI commands check the kill switch internally before sending the HTTP request
+        sys.exit(asyncio.run(_run_cli_command(config, args.command, args)))
+
+    # Check kill switch lockfile for gateway mode (Req 13.3)
+    _check_kill_switch(config)
+
+    # Run the async gateway lifecycle (Req 13.4)
+    # Signal handlers are now registered inside _run_gateway() via ShutdownManager
+    logger.info(
+        "Starting live system (mode=%s, host=%s, port=%d)",
+        config.ibkr.trading_mode,
+        config.ibkr.host,
+        config.ibkr.port,
+        extra=_DOMAIN,
+    )
+    asyncio.run(_run_gateway(config, config_path))
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,225 @@
+"""Unit tests for live.py entry point.
+
+All tests mock external dependencies -- no real TWS connection.
+Validates: Req 13.1, 13.2, 13.3, 13.5, 13.7.
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+from unittest.mock import MagicMock, patch
+
+import pytest
+from live import _build_parser, _check_kill_switch, main
+
+
+# -- Helpers ----------------------------------------------------------------
+
+
+def _make_config() -> MagicMock:
+    """Create a mock SystemConfig with valid fields."""
+    config = MagicMock()
+    config.ibkr.trading_mode = "paper"
+    config.ibkr.host = "127.0.0.1"
+    config.ibkr.port = 7497
+    config.storage.log_dir = "./logs"
+    config.logging.level = "INFO"
+    config.logging.rotate_max_mb = 50
+    config.logging.retention_days = 90
+    return config
+
+
+# == Parser Tests ===========================================================
+
+
+class TestBuildParser:
+    def test_config_arg_parsed(self) -> None:
+        parser = _build_parser()
+        args = parser.parse_args(["--config", "config/config_live.yaml"])
+        assert args.config == "config/config_live.yaml"
+
+    def test_config_arg_defaults_to_none(self) -> None:
+        parser = _build_parser()
+        args = parser.parse_args([])
+        assert args.config is None
+
+
+# == Kill Switch Tests ======================================================
+
+
+class TestKillSwitchCheck:
+    @pytest.mark.parametrize(
+        ("trading_mode", "lockfile_name"),
+        [
+            ("paper", "KILLSWITCH_PAPER"),
+            ("live", "KILLSWITCH_LIVE"),
+        ],
+    )
+    def test_exits_when_lockfile_present(self, tmp_path: Path, trading_mode: str, lockfile_name: str) -> None:
+        """Req 13.3: KILLSWITCH_{MODE} present -> exit 1 for both paper and live."""
+        config = _make_config()
+        config.ibkr.trading_mode = trading_mode
+
+        lockfile = tmp_path / ".kiro" / lockfile_name
+        lockfile.parent.mkdir(parents=True, exist_ok=True)
+        lockfile.touch()
+
+        # Patch Path constructor so Path(".kiro") / lockfile_name resolves to our tmp file
+        with (
+            patch("live.Path", side_effect=lambda *args: lockfile.parent if args == (".kiro",) else Path(*args)),
+            pytest.raises(SystemExit) as exc_info,
+        ):
+            _check_kill_switch(config)
+        assert exc_info.value.code == 1
+
+    @pytest.mark.parametrize("trading_mode", ["paper", "live"])
+    def test_proceeds_when_lockfile_absent(self, trading_mode: str) -> None:
+        """Req 13.3: no lockfile -> no exit for both paper and live modes."""
+        config = _make_config()
+        config.ibkr.trading_mode = trading_mode
+        with patch.object(Path, "exists", return_value=False):
+            _check_kill_switch(config)  # Should not raise
+
+
+# == Main Entry Point Tests =================================================
+
+
+class TestMain:
+    def test_config_validation_failure_exits_1(self) -> None:
+        """Req 13.7: config failure -> exit 1 before any socket."""
+        with (
+            patch("sys.argv", ["live"]),
+            patch("live.resolve_config_path", return_value=Path("bad.yaml")),
+            patch("live.load_and_validate_config", side_effect=SystemExit(1)),
+            pytest.raises(SystemExit) as exc_info,
+        ):
+            main()
+        assert exc_info.value.code == 1
+
+    def test_configure_logging_called_after_config(self) -> None:
+        """Req 13.2: configure_logging() called immediately after config loads."""
+        config = _make_config()
+        call_order: list[str] = []
+
+        def _track_load(path: Path) -> MagicMock:
+            call_order.append("load_config")
+            return config
+
+        def _track_logging(**kwargs: object) -> None:
+            call_order.append("configure_logging")
+
+        with (
+            patch("sys.argv", ["live"]),
+            patch("live.resolve_config_path", return_value=Path("config.yaml")),
+            patch("live.load_and_validate_config", side_effect=_track_load),
+            patch("live.configure_logging", side_effect=_track_logging),
+            patch("live._check_kill_switch"),
+            patch("live.asyncio.run"),
+        ):
+            main()
+
+        assert call_order == ["load_config", "configure_logging"]
+
+    def test_asyncio_run_called(self) -> None:
+        """Req 13.4: asyncio.run() invoked with the gateway coroutine."""
+        config = _make_config()
+
+        with (
+            patch("sys.argv", ["live"]),
+            patch("live.resolve_config_path", return_value=Path("config.yaml")),
+            patch("live.load_and_validate_config", return_value=config),
+            patch("live.configure_logging"),
+            patch("live._check_kill_switch"),
+            patch("live.asyncio.run") as mock_run,
+        ):
+            main()
+
+        mock_run.assert_called_once()
+
+
+# == Phase 4-5 Wiring Smoke Tests ==========================================
+
+
+class TestPhase45WiringSmoke:
+    """Verify Phase 4-5 components are importable and the TaskGroup lifecycle pattern works."""
+
+    def test_all_phase_4_5_components_importable(self) -> None:
+        """All six newly-wired Phase 4-5 component classes can be imported."""
+        from src.data.historical.parquet_store import ParquetStore
+        from src.data.live.feed_manager import FeedManager
+        from src.execution.orchestration.capital import CapitalAllocator
+        from src.execution.orchestration.dispatcher import StrategyDispatcher
+        from src.execution.orchestration.drift import DriftMonitor
+        from src.execution.orders.risk import RiskGate
+
+        assert callable(CapitalAllocator)
+        assert callable(StrategyDispatcher)
+        assert callable(DriftMonitor)
+        assert callable(RiskGate)
+        assert callable(ParquetStore)
+        assert callable(FeedManager)
+
+    def test_taskgroup_lifecycle_clean_shutdown(self) -> None:
+        """TaskGroup + _lifecycle_coordinator shuts down cleanly when shutdown_event fires."""
+        import asyncio
+        import contextlib
+
+        async def _run() -> list[str]:
+            events: list[str] = []
+            shutdown_event = asyncio.Event()
+            kill_switch_event = asyncio.Event()
+            fm_stop_event = asyncio.Event()
+
+            async def _gw_dispatcher() -> None:
+                try:
+                    await asyncio.Event().wait()
+                except asyncio.CancelledError:
+                    events.append("gw_cancelled")
+                    raise
+
+            async def _fm_run() -> None:
+                # Real FeedManager.run() exits when stop() sets _running=False
+                await fm_stop_event.wait()
+                events.append("fm_exited")
+
+            async def _sd_run(evt: asyncio.Event) -> None:
+                await evt.wait()
+                events.append("sd_exited")
+
+            async def _stop_fm() -> None:
+                fm_stop_event.set()
+                events.append("fm_stopped")
+
+            try:
+                async with asyncio.TaskGroup() as tg:
+                    gw_task = tg.create_task(_gw_dispatcher())
+                    tg.create_task(_fm_run())
+                    sd_task = tg.create_task(_sd_run(shutdown_event))
+
+                    async def _coordinator() -> None:
+                        shutdown_w = asyncio.create_task(shutdown_event.wait())
+                        kill_w = asyncio.create_task(kill_switch_event.wait())
+                        _done, pending = await asyncio.wait(
+                            {shutdown_w, kill_w},
+                            return_when=asyncio.FIRST_COMPLETED,
+                        )
+                        for t in pending:
+                            t.cancel()
+                        if not sd_task.done():
+                            with contextlib.suppress(TimeoutError, asyncio.CancelledError):
+                                await asyncio.wait_for(asyncio.shield(sd_task), timeout=5.0)
+                        await _stop_fm()
+                        gw_task.cancel()
+
+                    tg.create_task(_coordinator())
+                    await asyncio.sleep(0.05)
+                    shutdown_event.set()
+            except* asyncio.CancelledError:
+                events.append("cancelled_group")
+
+            return events
+
+        result = asyncio.run(_run())
+        assert "sd_exited" in result
+        assert "fm_stopped" in result
+        assert "gw_cancelled" in result

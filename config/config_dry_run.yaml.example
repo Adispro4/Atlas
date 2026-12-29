@@ -1,0 +1,152 @@
+# ─────────────────────────────────────────────────────────────────────────────
+# Dry Run Mode Configuration — Template
+# ─────────────────────────────────────────────────────────────────────────────
+# Template for dry run mode.  Copy to config_dry_run.yaml before use.
+#
+# Dry run mode runs the full signal-to-order pipeline against live market data
+# without transmitting orders to IBKR.  Risk gates, audit logging, and virtual
+# ledger updates all execute identically to live/paper mode — only the gateway
+# transmission step is replaced with a simulated fill.
+#
+# Secrets (API keys, bot tokens) MUST be stored in .env, NOT here.
+# ─────────────────────────────────────────────────────────────────────────────
+
+# IBKR TWS/Gateway connection parameters
+ibkr:
+  host: "127.0.0.1"
+  port: 7497                        # TWS paper: 7497, TWS live: 7496, Gateway: 4001/4002
+  client_id_live: 1
+  client_id_paper: 2
+  client_id_dry_run: 3              # Distinct from live/paper — pairwise uniqueness required
+  heartbeat_timeout_sec: 10
+  outbound_msg_rate_limit: 50       # IBKR hard limit: 50 msgs/sec
+  # dry_run runs the full pipeline but never transmits orders to IBKR.
+  # Risk gates, audit logging, and virtual ledger updates execute identically
+  # to live/paper — only the gateway step is replaced with a simulated fill.
+  trading_mode: "dry_run"           # "live" | "paper" | "dry_run"
+
+# File paths for all persistent storage
+# MUST differ from live/paper — startup validation rejects default paths
+# to prevent data contamination between modes.
+storage:
+  historical_data_path: "${DATA_DIR}/historical"
+  strategy_registry_db: "./research/strategy_registry.sqlite"
+  live_state_db: "./data/dry_run_state.sqlite"    # Distinct from ./data/live_state.sqlite
+  audit_db: "./data/dry_run_audit.sqlite"          # Distinct from ./data/audit.sqlite
+  log_dir: "./logs/dry_run"                        # Separate log directory
+
+# Risk management thresholds (same as live — evaluated but never activated)
+risk:
+  kill_switch_max_drawdown_pct: 5.0
+  drawdown_reference: "high_water_mark"
+  daily_drawdown_reference: "session_start"
+  max_position_size_usd: 50000
+  daily_loss_limit_usd: 10000
+  per_strategy_max_notional_usd: 25000
+  per_strategy_max_contracts: 100
+  concentration_limit_pct: 30.0
+  margin_excess_liquidity_floor_usd: 5000
+  gap_scenario_action: "flatten_and_halt"
+  # In dry_run mode, simulated positions accumulate in the virtual ledger
+  # across sessions.  On restart, boot reconciliation compares these against
+  # IBKR physical positions (which are always zero in dry_run).  Use
+  # "auto_adopt" to let the system adopt the zero-position reality without
+  # halting, or clear the state DB between sessions.
+  reconciliation_policy: "halt_and_alert"  # Recommend "auto_adopt" for dry_run
+
+# Multi-strategy capital allocation
+capital:
+  allocation_model: "weighted"
+  strategy_weights:
+    strategy_a: 0.40
+    strategy_b: 0.35
+    strategy_c: 0.25
+  reservation_mode: "hard"
+
+# Backtesting engine parameters
+backtest:
+  # Also used as dry run simulated fill slippage (basis points).
+  # BUY fills at price * (1 + slippage/10000), SELL at price * (1 - slippage/10000).
+  default_slippage_bps: 2
+  transaction_cost_model: "tiered"
+  oos_split_ratio: 0.3
+  data_split_method: "temporal"
+  transaction_costs:
+    equities:
+      model: "per_share"
+      rate: 0.005
+      minimum: 1.00
+      maximum_pct: 0.5
+    futures:
+      model: "per_contract"
+      rate: 0.85
+      minimum: 1.00
+      maximum_pct: 0.5
+    options:
+      model: "per_contract"
+      rate: 0.65
+      minimum: 1.00
+      maximum_pct: 0.5
+    fx:
+      model: "basis_points"
+      rate: 0.2
+      minimum: 1.00
+      maximum_pct: 0.5
+
+# LLM provider for AI strategy generation (AG-01)
+llm:
+  provider: "generic"
+  model: ""
+  api_key_env_var: "LLM_API_KEY"
+  max_refinement_iterations: 3
+
+# Strategy execution parameters
+strategy:
+  computation_time_budget_ms: 100
+  budget_violation_warn_threshold: 1
+  budget_violation_disable_threshold: 3
+
+# Live drift monitoring (DR-01 through DR-08)
+drift:
+  rolling_window_days: 30
+  evaluation_frequency: "end_of_session"
+  sigma_warn: 1.5
+  sigma_pause: 2.0
+  sigma_flatten: 3.0
+
+# Structured logging configuration (LG-01 through LG-08)
+logging:
+  level: "INFO"
+  retention_days: 90
+  rotate_max_mb: 50
+
+# Alerting & notifications (NT-01 through NT-05)
+notifications:
+  telegram_bot_token_env_var: "TELEGRAM_BOT_TOKEN"
+  telegram_chat_id: ""
+  critical_events:
+    - kill_switch_activation
+    - strategy_disabled
+    - tws_fatal_disconnect
+    - reconciliation_failure
+    - margin_breach
+
+# Graceful shutdown (SD-01 through SD-05)
+shutdown:
+  mode: "full"
+  leave_orders_on_exchange: true
+
+# Order execution lifecycle (EM-01 through EM-07)
+execution:
+  lifecycle_policy: "market_close"
+  time_bound_default_seconds: 30
+
+# Data ingestion layer
+data:
+  base_bar_interval: "5 mins"
+  aggregation_targets:
+    - "5 mins"
+    - "15 mins"
+    - "1 hour"
+    - "4 hours"
+    - "1 day"

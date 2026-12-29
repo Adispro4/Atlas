@@ -1,0 +1,110 @@
+# IBKR Market Data Configuration Notes
+
+Account-specific settings and implications for the live data pipeline and integration tests.
+Last updated: 2026-09-15.
+
+---
+
+## Account Profile
+
+| Field | Value |
+|-------|-------|
+| Account base | IBKR UK |
+| Paid US consolidated NBBO | No |
+| Free streaming package | US Real-Time Non-Consolidated Streaming Quotes (Cboe One + IEX) |
+| Market Data API Acknowledgement | Signed in Client Portal (required for API streaming) |
+| Account equity | Satisfies $500 USD market data minimum |
+
+---
+
+## reqMarketDataType Setting
+
+| Type | Value | What it does | When to use |
+|------|-------|-------------|-------------|
+| Live | `1` | Streams real-time top-of-book quotes from Cboe One / IEX | **Requires paid API market data subscription** — error 10089 without it |
+| Frozen | `2` | Last available price when market is closed | Post-market mark-to-market only |
+| Delayed | `3` | 15-minute delayed periodic snapshots | **Default for this project** — works with the free non-consolidated feed via API |
+| Frozen delayed | `4` | Delayed + frozen | Not useful for this project |
+
+**Current setting across all integration tests: `reqMarketDataType(3)` (delayed).**
+
+Discovery (2026-09-24): `reqMarketDataType(1)` (live) returns error 10089:
+*"Requested market data requires additional subscription for API."*
+The free Cboe One/IEX non-consolidated stream is available in the TWS GUI but
+requires a separate paid API market data subscription to stream via the API.
+Delayed data (type 3) works without the paid subscription and is sufficient
+for integration test verification (proves the subscription pipeline works).
+
+---
+
+## Contract Configuration: `primaryExch` Field
+
+### What it does
+
+When `exchange="SMART"`, IBKR's smart router selects the best execution venue. Setting `primaryExchange` tells SMART which listing exchange the instrument belongs to. Without it, SMART may route to a venue that doesn't carry the non-consolidated free stream, or may resolve the wrong instrument for symbols that exist on multiple exchanges.
+
+**IMPORTANT**: The ibapi `Contract` attribute is `primaryExchange` (camelCase), NOT `primaryExch`. Setting `c.primaryExch = "NASDAQ"` silently creates a new Python attribute that ibapi ignores — the contract's `primaryExchange` field remains empty. This bug was discovered 2026-09-24 and affected all integration tests.
+
+### Current settings
+
+| Symbol | secType | exchange | primaryExch | Rationale |
+|--------|---------|----------|-------------|-----------|
+| AAPL | STK | SMART | NASDAQ | AAPL is listed on NASDAQ. SMART routes to Cboe One / IEX for price discovery. |
+| MSFT | STK | SMART | NASDAQ | MSFT is listed on NASDAQ. Same routing. |
+| GOOG | STK | SMART | NASDAQ | Alphabet Class C listed on NASDAQ. |
+| SPY | STK | SMART | ARCA | SPY ETF listed on NYSE Arca. |
+| EUR.USD | CASH | IDEALPRO | *(not set)* | FX contracts don't use primaryExch — IDEALPRO is the direct venue. |
+
+### Implications of omitting `primaryExch`
+
+- **Ambiguous symbol resolution**: Some symbols exist on multiple exchanges (e.g., "VALE" could be NYSE or BVMF). Without `primaryExch`, IBKR may return contract details for the wrong listing or reject the request with error 200 ("No security definition has been found").
+- **Suboptimal routing**: SMART without `primaryExch` still works for unambiguous US symbols like AAPL, but ibapi samples consistently recommend setting it for clarity.
+- **No impact on data quality**: The free Cboe One / IEX stream delivers the same top-of-book quotes regardless of `primaryExch`. The field affects order routing, not data feed selection.
+
+### Recommendation
+
+Always set `primaryExch` for US equities. The ibapi sample `USStockWithPrimaryExch()` in `pythonclient/Testbed/ContractSamples.py` demonstrates this as the canonical pattern for SMART-routed stocks.
+
+---
+
+## Free Data Feed Characteristics
+
+### What you get (Cboe One + IEX)
+
+- **Real-time** top-of-book bid/ask/last from Cboe One and IEX venues.
+- **Tick types received**: `tickPrice` (1=bid, 2=ask, 4=last), `tickSize` (0=bid_size, 3=ask_size, 5=last_size).
+- **Streaming**: Continuous during market hours (not periodic snapshots).
+- **Coverage**: US-listed stocks and ETFs.
+- **Spread**: May be wider than consolidated NBBO since only two venues contribute.
+
+### What you don't get
+
+- **Consolidated NBBO**: The best bid across ALL exchanges. Requires a paid subscription.
+- **Level 2 / depth of book**: Requires exchange-specific subscriptions.
+- **Options data**: Requires OPRA subscription.
+- **Futures data**: Requires exchange-specific subscriptions (CME, CBOT, etc.).
+
+### FX data (EUR.USD etc.)
+
+- **Free on all IBKR accounts** — no subscription needed.
+- **Streams 24/5**: Sunday 17:00 ET to Friday 17:00 ET.
+- Uses `exchange="IDEALPRO"` (not SMART).
+- No `primaryExch` needed.
+
+---
+
+## Historical Data
+
+`reqHistoricalData` works independently of the streaming subscription. Historical bar data is available for any instrument the account can trade, subject to IBKR pacing limits (11-second delay between requests, 6 concurrent max). The `whatToShow="TRADES"` parameter returns trade-based OHLCV regardless of whether you have a live streaming subscription for that instrument.
+
+---
+
+## Error Codes to Watch
+
+| Code | Meaning | Action |
+|------|---------|--------|
+| 354 | "Not subscribed to streaming market data" | Check `reqMarketDataType` setting — you may be requesting live data for an instrument you don't have a subscription for. |
+| 200 | "No security definition has been found" | Add `primaryExch` to the contract or check symbol/secType/currency. |
+| 504 | "Not connected" | Socket died. Gateway reconnection loop handles this. |
+| 162 | "Historical market data pacing violation" | Respect the 11-second delay between `reqHistoricalData` calls. |
+| 2104/2106/2158 | "Market data farm connected" | Informational — no action needed. |

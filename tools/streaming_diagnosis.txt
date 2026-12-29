@@ -1,0 +1,36 @@
+=== IBKR Streaming Diagnosis — 2026-09-24 18:20:59 ===
+
+Connecting to 127.0.0.1:7497 (clientId=2)...
+[CONNECT] connectAck received
+[CONNECT] nextValidId = 153
+[ERROR] reqId=-1 code=2104 msg='Market data farm connection is OK:usfarm.nj'
+[ERROR] reqId=-1 code=2104 msg='Market data farm connection is OK:hfarm'
+[ERROR] reqId=-1 code=2104 msg='Market data farm connection is OK:jfarm'
+[ERROR] reqId=-1 code=2104 msg='Market data farm connection is OK:usfuture'
+[ERROR] reqId=-1 code=2104 msg='Market data farm connection is OK:eufarm'
+[ERROR] reqId=-1 code=2104 msg='Market data farm connection is OK:cashfarm'
+[ERROR] reqId=-1 code=2104 msg='Market data farm connection is OK:usfarm'
+[ERROR] reqId=-1 code=2106 msg='HMDS data farm connection is OK:euhmds'
+[ERROR] reqId=-1 code=2106 msg='HMDS data farm connection is OK:fundfarm'
+[ERROR] reqId=-1 code=2106 msg='HMDS data farm connection is OK:ushmds'
+[ERROR] reqId=-1 code=2158 msg='Sec-def data farm connection is OK:secdefeu'
+
+Connected. Server version: 225
+Next valid order ID: 153
+
+--- Setting reqMarketDataType(3) = DELAYED ---
+
+--- Subscribing to AAPL (reqId=9001) ---
+    exchange=SMART, primaryExchange=NASDAQ, currency=USD
+
+--- Listening for 30 seconds... ---
+
+
+--- Summary after 30s ---
+    Tick events received: 0
+    Error events received: 11
+[CONNECT] connectionClosed
+
+Disconnected.
+
+Log written to: streaming_diagnosis.txt

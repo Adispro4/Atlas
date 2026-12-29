@@ -1,0 +1,75 @@
+# Python bytecode
+__pycache__/
+*.py[cod]
+*$py.class
+
+# Virtual environments
+.venv/
+venv/
+env/
+!scripts/
+
+# Distribution / packaging
+*.egg-info/
+dist/
+build/
+
+# Environment variables (secrets)
+.env
+
+# Test / coverage artifacts
+.hypothesis/
+.pytest_cache/
+.coverage
+htmlcov/
+
+# Linter / formatter caches
+.ruff_cache/
+.mypy_cache/
+.import_linter_cache/
+
+# Test artifact leak (MagicMock stringified path from mock config)
+/MagicMock/
+
+# Kill switch lockfiles (created at runtime, never committed)
+.kiro/KILLSWITCH_*
+
+# Agent workflow artifacts (transient reports, not production code)
+.agents/
+
+# IDE
+.vscode/
+.idea/
+
+# Runtime data (gitignored per structure.md)
+/data/
+/logs/
+/research/
+/live_test_output/
+/test_output/
+
+# OS artifacts
+Thumbs.db
+.DS_Store
+
+# Source code
+/vectorbt-master/
+
+# Failed/discarded strategy archive (evaluation pipeline)
+src/strategy/.failed_strategies/
+
+# Live test result files (transient output from --run-tws sessions)
+live_test_results*.txt
+
+# Diagnostic script output
+# streaming_diagnosis.txt
+
+# Personal development notes
+Project Thoughts.txt
+
+# Test/review artifacts
+fake_output/
+semantic-review/
+
+# Documentation
+RealTest User Guide.pdf

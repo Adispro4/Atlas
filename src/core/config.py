@@ -1,0 +1,1241 @@
+"""Configuration loading with Pydantic validation.
+
+Implements the fail-fast startup pattern: parse config.yaml,
+resolve ${ENV_VAR} placeholders, validate via strict Pydantic models,
+and terminate on any failure before network connections are established.
+"""
+
+import logging
+import math
+import os
+import re
+import sys
+from pathlib import Path
+from typing import Any, ClassVar, Literal
+
+import yaml
+from dotenv import load_dotenv
+from pydantic import BaseModel, Field, field_validator, model_validator
+
+from src.core.const import RANKING_MAX_LOOKBACK, RANKING_VALID_LOOKBACK_KEYS, RANKING_VALID_WEIGHT_KEYS
+from src.core.errors import ConfigurationError
+
+
+__all__: list[str] = [
+    "BacktestConfig",
+    "BenchmarkSymbolConfig",
+    "CapitalConfig",
+    "CorrelationConfig",
+    "CorrelationThresholdsConfig",
+    "DataConfig",
+    "DriftConfig",
+    "ExecutionConfig",
+    "IBKRConfig",
+    "LLMConfig",
+    "LoggingConfig",
+    "NotificationsConfig",
+    "PerStrategyDriftOverride",
+    "PipelineConfig",
+    "PortfolioRiskConfig",
+    "PortfolioRiskOverrideConfig",
+    "RiskConfig",
+    "ShutdownConfig",
+    "StorageConfig",
+    "StrategyConfig",
+    "StressTestConfig",
+    "StressTestScenarioConfig",
+    "StressTestThresholdsConfig",
+    "SystemConfig",
+    "TransactionCostConfig",
+    "UniverseBracketOverrideConfig",
+    "WinnerSelectionConfig",
+    "load_and_validate_config",
+    "resolve_config_path",
+]
+
+logger = logging.getLogger(__name__)
+
+_ENV_VAR_PATTERN: re.Pattern[str] = re.compile(r"\$\{([^}]+)\}")
+_DEFAULT_CONFIG_PATH: Path = Path("config/config.yaml")
+
+
+# ─── Sub-Models (all frozen) ────────────────────────────────────────────────
+
+
+class IBKRConfig(BaseModel):
+    """IBKR connection parameters."""
+
+    model_config = {"frozen": True}
+
+    host: str = "127.0.0.1"
+    port: int = Field(default=7497, ge=1, le=65535)
+    client_id_live: int = Field(default=1, ge=0)
+    client_id_paper: int = Field(default=2, ge=0)
+    client_id_dry_run: int = Field(default=3, ge=0)
+    heartbeat_timeout_sec: int = Field(default=10, ge=4)
+    outbound_msg_rate_limit: int = Field(default=50, ge=1)
+    trading_mode: Literal["live", "paper", "dry_run"] = "paper"
+    daily_restart_window_start: str = Field(default="23:40", pattern=r"^\d{2}:\d{2}$")
+    daily_restart_window_end: str = Field(default="00:05", pattern=r"^\d{2}:\d{2}$")
+    daily_restart_tolerance_minutes: int = Field(default=10, ge=1, le=30)
+
+    @model_validator(mode="after")
+    def _validate_client_ids_distinct(self) -> "IBKRConfig":
+        """Ensure client_id_live, client_id_paper, and client_id_dry_run are pairwise distinct.
+
+        Tri-process isolation (architecture.md §1) requires separate client IDs
+        so live, paper, and dry_run processes do not conflict on the same TWS/Gateway.
+        """
+        ids: dict[str, int] = {
+            "client_id_live": self.client_id_live,
+            "client_id_paper": self.client_id_paper,
+            "client_id_dry_run": self.client_id_dry_run,
+        }
+        seen: dict[int, str] = {}
+        for name, value in ids.items():
+            if value in seen:
+                msg = (
+                    f"{seen[value]} ({value}) and {name} ({value}) must differ — "
+                    f"tri-process isolation requires distinct client IDs per process"
+                )
+                raise ValueError(msg)
+            seen[value] = name
+        return self
+
+    @property
+    def active_client_id(self) -> int:
+        """Return the client ID for the active trading mode.
+
+        Derived from ``trading_mode``: ``client_id_live`` for ``"live"``,
+        ``client_id_paper`` for ``"paper"``, ``client_id_dry_run`` for
+        ``"dry_run"``.
+        """
+        if self.trading_mode == "dry_run":
+            return self.client_id_dry_run
+        if self.trading_mode == "live":
+            return self.client_id_live
+        return self.client_id_paper
+
+
+class StorageConfig(BaseModel):
+    """File path configuration for all persistent storage."""
+
+    model_config = {"frozen": True}
+
+    historical_data_path: str = "./data/historical"
+    strategy_registry_db: str = "./research/strategy_registry.sqlite"
+    live_state_db: str = "./data/live_state.sqlite"
+    audit_db: str = "./data/audit.sqlite"
+    log_dir: str = "./logs"
+    heartbeat_interval_sec: int = Field(default=30, ge=5, le=300)
+    max_backup_count: int = Field(default=5, ge=1)
+
+
+class PortfolioRiskOverrideConfig(BaseModel):
+    """Per-strategy portfolio risk overrides.
+
+    All fields are optional (``None`` means "inherit from global
+    ``PortfolioRiskConfig``").  When a field is set, it takes
+    precedence over the corresponding global value for the named
+    strategy.
+    """
+
+    model_config = {"frozen": True}
+
+    violation_policy: Literal["reject", "truncate", "warn"] | None = None
+    max_position_weight_pct: float | None = Field(default=None, gt=0.0, le=100.0)
+    max_sector_weight_pct: float | None = Field(default=None, gt=0.0, le=100.0)
+    max_turnover_pct: float | None = Field(default=None, gt=0.0, le=200.0)
+    max_new_positions: int | None = Field(default=None, ge=0, le=500)
+
+
+class PortfolioRiskConfig(BaseModel):
+    """Portfolio-level risk policy configuration.
+
+    Controls weight caps, sector caps, turnover limits, and
+    max-new-positions for universe strategies.  All checks
+    default to disabled (sentinel values at their maximal bounds).
+
+    ``strategy_overrides`` keys must match the strategy name
+    pattern ``^[a-z][a-z0-9_]{0,63}$``.
+    """
+
+    model_config = {"frozen": True}
+
+    violation_policy: Literal["reject", "truncate", "warn"] = "warn"
+    max_position_weight_pct: float = Field(default=100.0, gt=0.0, le=100.0)
+    max_sector_weight_pct: float = Field(default=100.0, gt=0.0, le=100.0)
+    max_turnover_pct: float = Field(default=200.0, gt=0.0, le=200.0)
+    max_new_positions: int = Field(default=500, ge=0, le=500)
+    strategy_overrides: dict[str, PortfolioRiskOverrideConfig] = Field(default_factory=dict)
+
+    _STRATEGY_NAME_RE: ClassVar[re.Pattern[str]] = re.compile(r"^[a-z][a-z0-9_]{0,63}$")
+
+    @model_validator(mode="after")
+    def _validate_override_keys(self) -> "PortfolioRiskConfig":
+        """Reject strategy_overrides keys that don't match the name pattern."""
+        for key in self.strategy_overrides:
+            if not PortfolioRiskConfig._STRATEGY_NAME_RE.fullmatch(key):
+                raise ValueError(
+                    f"strategy_overrides key '{key}' does not match required pattern ^[a-z][a-z0-9_]{{0,63}}$"
+                )
+        return self
+
+
+class RiskConfig(BaseModel):
+    """Risk management thresholds."""
+
+    model_config = {"frozen": True}
+
+    kill_switch_max_drawdown_pct: float = Field(default=5.0, gt=0, le=100)
+    drawdown_reference: Literal["high_water_mark", "session_start"] = "high_water_mark"
+    daily_drawdown_reference: Literal["session_start", "high_water_mark"] = "session_start"
+    max_position_size_usd: float = Field(default=50000, gt=0)
+    daily_loss_limit_usd: float = Field(default=10000, gt=0)
+    per_strategy_max_notional_usd: float = Field(default=25000, gt=0)
+    per_strategy_max_contracts: int = Field(default=100, ge=1)
+    concentration_limit_pct: float = Field(default=30.0, gt=0, le=100)
+    margin_excess_liquidity_floor_usd: float = Field(default=5000, ge=0)
+    gap_scenario_action: Literal["flatten_and_halt", "alert_only"] = "flatten_and_halt"
+    reconciliation_policy: Literal["halt_and_alert", "auto_adopt"] = "auto_adopt"
+    initial_equity_usd: float = Field(default=100_000.0, gt=0)
+    price_cap_pct: float = Field(default=0.5, ge=0.1, le=5.0)
+    portfolio: PortfolioRiskConfig = Field(default_factory=PortfolioRiskConfig)
+
+
+class CapitalConfig(BaseModel):
+    """Capital allocation configuration."""
+
+    model_config = {"frozen": True}
+
+    allocation_model: str = "weighted"
+    strategy_weights: dict[str, float] = Field(default_factory=dict)
+    reservation_mode: str = "hard"
+
+    @model_validator(mode="after")
+    def _validate_weights_sum(self) -> "CapitalConfig":
+        total = sum(self.strategy_weights.values())
+        if total > 1.0:
+            raise ValueError(f"strategy_weights sum ({total:.4f}) exceeds 1.0")
+        return self
+
+
+class TransactionCostConfig(BaseModel):
+    """Per-asset-class transaction cost model."""
+
+    model_config = {"frozen": True}
+
+    model: str = "per_share"
+    rate: float = Field(default=0.005, ge=0)
+    minimum: float = Field(default=1.0, ge=0)
+    maximum_pct: float = Field(default=0.5, ge=0, le=100)
+
+
+class BacktestConfig(BaseModel):
+    """Backtesting engine configuration."""
+
+    model_config = {"frozen": True}
+
+    default_slippage_bps: int = Field(default=2, ge=0)
+    transaction_cost_model: str = "tiered"
+    oos_split_ratio: float = Field(default=0.3, gt=0, lt=1)
+    data_split_method: str = "temporal"
+    transaction_costs: dict[str, TransactionCostConfig] = Field(default_factory=dict)
+    evaluation_metrics: list[str] = Field(default_factory=lambda: ["zero_sharpe", "sharpe", "max_drawdown"])
+    evaluator_thresholds: dict[str, float] = Field(
+        default_factory=lambda: {
+            "sharpe_degradation_limit": 0.35,
+            "max_drawdown_ratio_limit": 1.5,
+            "max_annualized_turnover": 12.0,
+        }
+    )
+    universe_computation_timeout_sec: int | None = Field(default=120, ge=1)
+    rebalance_fixed_cost_usd: float = Field(default=0.0, ge=0.0)
+
+    @field_validator("evaluation_metrics")
+    @classmethod
+    def _validate_evaluation_metrics_not_empty(cls, v: list[str]) -> list[str]:
+        if not v:
+            raise ValueError(
+                "evaluation_metrics must contain at least one evaluator name; "
+                "valid options include: 'zero_sharpe', 'sharpe', 'max_drawdown', 'turnover'"
+            )
+        return v
+
+
+class LLMConfig(BaseModel):
+    """LLM provider configuration."""
+
+    model_config = {"frozen": True}
+
+    provider: str = "generic"
+    model: str = ""
+    api_key_env_var: str = "LLM_API_KEY"
+    max_refinement_iterations: int = Field(default=3, ge=1)
+
+
+class StrategyConfig(BaseModel):
+    """Strategy execution parameters."""
+
+    model_config = {"frozen": True}
+
+    computation_time_budget_ms: int = Field(default=100, ge=10)
+    computation_time_budgets_ms: dict[str, int] = Field(
+        default_factory=lambda: {
+            "1 min": 50,
+            "5 mins": 100,
+            "15 mins": 200,
+            "1 hour": 500,
+            "4 hours": 1000,
+            "1 day": 2000,
+        }
+    )
+    budget_violation_warn_threshold: int = Field(default=1, ge=1)
+    budget_violation_disable_threshold: int = Field(default=3, ge=1)
+
+    @model_validator(mode="after")
+    def _validate_budget_safety(self) -> "StrategyConfig":
+        """Ensure each per-timeframe budget is < 10% of the timeframe interval."""
+        timeframe_seconds: dict[str, int] = {
+            "1 min": 60,
+            "5 mins": 300,
+            "15 mins": 900,
+            "1 hour": 3600,
+            "4 hours": 14400,
+            "1 day": 86400,
+        }
+        min_budget_ms = 10
+        for tf, budget in self.computation_time_budgets_ms.items():
+            if budget < min_budget_ms:
+                raise ValueError(f"Budget for '{tf}' must be >= {min_budget_ms}ms, got {budget}")
+            tf_seconds = timeframe_seconds.get(tf)
+            if tf_seconds is None:
+                raise ValueError(
+                    f"Unknown timeframe '{tf}' in computation_time_budgets_ms. "
+                    f"Valid: {sorted(timeframe_seconds.keys())}"
+                )
+            max_budget = tf_seconds * 100  # 10% of interval in ms
+            if budget > max_budget:
+                raise ValueError(
+                    f"Budget for '{tf}' ({budget}ms) exceeds 10% of interval ({tf_seconds}s = {max_budget}ms max)"
+                )
+        return self
+
+
+class PerStrategyDriftOverride(BaseModel):
+    """Per-strategy drift configuration overrides.
+
+    Each field is optional (``None`` means "inherit from global
+    ``DriftConfig``").  When a field is set, it takes precedence
+    over the corresponding global value for the named strategy.
+    """
+
+    model_config = {"frozen": True, "strict": True}
+
+    sigma_warn: float | None = None
+    sigma_pause: float | None = None
+    sigma_flatten: float | None = None
+    escalation_metrics: list[str] | None = None
+    tracked_metrics: list[str] | None = None
+    absolute_thresholds: dict[str, dict[str, float]] | None = None
+
+
+class DriftConfig(BaseModel):
+    """Live drift monitoring configuration.
+
+    Extended in Feature 5.3 with per-metric escalation, absolute
+    thresholds, per-strategy overrides, and intraday evaluation
+    scheduling.  The ``@model_validator`` enforces 7 cross-field
+    invariants at startup (fail-fast).
+    """
+
+    model_config = {"frozen": True}
+
+    rolling_window_days: int = Field(default=30, ge=1)
+    evaluation_frequency: str = "end_of_session"
+    sigma_warn: float = Field(default=1.5, gt=0)
+    sigma_pause: float = Field(default=2.0, gt=0)
+    sigma_flatten: float = Field(default=3.0, gt=0)
+
+    # ── New fields (Feature 5.3, Req 10) ────────────────────────────
+    intraday_evaluation_interval_minutes: int = Field(default=0, ge=0, le=480)
+    escalation_metrics: list[str] = Field(default=["sharpe", "max_drawdown"])
+    tracked_metrics: list[str] = Field(
+        default=[
+            "sharpe",
+            "sortino",
+            "calmar",
+            "max_drawdown",
+            "win_rate",
+            "profit_factor",
+            "avg_return_per_trade",
+            "num_trades",
+            "slippage",
+        ]
+    )
+    absolute_thresholds: dict[str, dict[str, float]] = Field(default_factory=dict)
+    per_strategy_overrides: dict[str, PerStrategyDriftOverride] = Field(default_factory=dict)
+    slippage_scalar: Literal["mean", "median"] = "mean"
+
+    @model_validator(mode="after")
+    def _validate_drift_config(self) -> "DriftConfig":
+        """Enforce 7 cross-field invariants (fail-fast at startup).
+
+        1. Each ``tracked_metrics`` entry must be a recognised metric name.
+        2. ``escalation_metrics`` must be non-empty.
+        3. Each ``escalation_metrics`` entry must be in ``tracked_metrics``.
+        4. ``sigma_warn < sigma_pause < sigma_flatten``.
+        5. Each ``absolute_thresholds`` key must be in ``tracked_metrics``.
+        6. Per-strategy sigma ordering (resolved against global defaults).
+        7. Per-strategy ``escalation_metrics`` subset of resolved
+           ``tracked_metrics``.
+        """
+        valid_metric_names: set[str] = {
+            "sharpe",
+            "sortino",
+            "calmar",
+            "max_drawdown",
+            "win_rate",
+            "profit_factor",
+            "avg_return_per_trade",
+            "num_trades",
+            "slippage",
+        }
+
+        # (1) tracked_metrics: each must be a valid metric name
+        for m in self.tracked_metrics:
+            if m not in valid_metric_names:
+                raise ValueError(f"Invalid tracked metric: '{m}'")
+
+        # (2) escalation_metrics: must be non-empty
+        if not self.escalation_metrics:
+            raise ValueError("escalation_metrics must not be empty")
+
+        # (3) escalation_metrics: each must be in tracked_metrics
+        tracked_set = set(self.tracked_metrics)
+        for m in self.escalation_metrics:
+            if m not in tracked_set:
+                raise ValueError(f"escalation_metric '{m}' not in tracked_metrics")
+
+        # (4) sigma ordering: warn < pause < flatten
+        if not (self.sigma_warn < self.sigma_pause < self.sigma_flatten):
+            raise ValueError("sigma thresholds must be strictly ordered: warn < pause < flatten")
+
+        # (5) absolute_thresholds: keys must be in tracked_metrics
+        for m in self.absolute_thresholds:
+            if m not in tracked_set:
+                raise ValueError(f"absolute_threshold metric '{m}' not in tracked_metrics")
+
+        # (6-7) per_strategy_overrides: validate sigma ordering and
+        #        escalation_metrics subset
+        self._validate_per_strategy_overrides(tracked_set)
+
+        return self
+
+    def _validate_per_strategy_overrides(self, tracked_set: set[str]) -> None:
+        """Validate per-strategy overrides against global config (rules 6-7)."""
+        for name, ovr in self.per_strategy_overrides.items():
+            w = ovr.sigma_warn if ovr.sigma_warn is not None else self.sigma_warn
+            p = ovr.sigma_pause if ovr.sigma_pause is not None else self.sigma_pause
+            f = ovr.sigma_flatten if ovr.sigma_flatten is not None else self.sigma_flatten
+            if not (w < p < f):
+                raise ValueError(f"per_strategy_override '{name}': sigma thresholds not strictly ordered")
+            if ovr.escalation_metrics is not None:
+                resolved_tracked = set(ovr.tracked_metrics) if ovr.tracked_metrics is not None else tracked_set
+                for em in ovr.escalation_metrics:
+                    if em not in resolved_tracked:
+                        raise ValueError(
+                            f"per_strategy_override '{name}': escalation metric '{em}' not in tracked_metrics"
+                        )
+
+
+class LoggingConfig(BaseModel):
+    """Logging configuration."""
+
+    model_config = {"frozen": True}
+
+    level: str = "INFO"
+    retention_days: int = Field(default=90, ge=1, le=365)
+    rotate_max_mb: int = Field(default=50, ge=1, le=1000)
+
+    @field_validator("level")
+    @classmethod
+    def _validate_level(cls, v: str) -> str:
+        if v.upper() not in ("DEBUG", "INFO", "WARNING", "ERROR"):
+            raise ValueError(f"Invalid log level: '{v}'")
+        return v.upper()
+
+
+class NotificationsConfig(BaseModel):
+    """Notification/alerting configuration."""
+
+    model_config = {"frozen": True}
+
+    telegram_bot_token_env_var: str = "TELEGRAM_BOT_TOKEN"  # noqa: S105
+    telegram_chat_id: str = ""
+    critical_events: list[str] = Field(
+        default_factory=lambda: [
+            "kill_switch_activation",
+            "strategy_disabled",
+            "tws_fatal_disconnect",
+            "reconciliation_failure",
+            "margin_breach",
+        ]
+    )
+
+
+class ShutdownConfig(BaseModel):
+    """Graceful shutdown configuration.
+
+    Per-phase timeout fields define ceilings for each teardown phase.
+    The ``model_validator`` rejects configs where the sum of phase
+    timeouts exceeds ``total_budget_seconds`` (Req 13.3, 13.4).
+    """
+
+    model_config = {"frozen": True}
+
+    mode: Literal["pause", "full"] = "full"
+    leave_orders_on_exchange: bool = True
+
+    phase1_timeout_seconds: int = Field(default=10, gt=0)
+    phase2_timeout_seconds: int = Field(default=10, gt=0)
+    phase3_timeout_seconds: int = Field(default=5, gt=0)
+    phase4_timeout_seconds: int = Field(default=5, gt=0)
+    total_budget_seconds: int = Field(default=30, gt=0)
+
+    @model_validator(mode="after")
+    def _validate_phase_sum(self) -> "ShutdownConfig":
+        """Reject configs where the sum of phase timeouts exceeds the total budget."""
+        phase_sum = (
+            self.phase1_timeout_seconds
+            + self.phase2_timeout_seconds
+            + self.phase3_timeout_seconds
+            + self.phase4_timeout_seconds
+        )
+        if phase_sum > self.total_budget_seconds:
+            msg = f"Sum of phase timeouts ({phase_sum}s) exceeds total_budget_seconds ({self.total_budget_seconds}s)"
+            raise ValueError(msg)
+        return self
+
+
+class UniverseBracketOverrideConfig(BaseModel):
+    """Per-strategy bracket configuration override for universe strategies."""
+
+    model_config = {"frozen": True}
+
+    bracket_policy: Literal["exempt", "atr_bracket"]
+    atr_period: int = Field(default=14, ge=2)
+    stop_loss_atr_multiplier: float = Field(default=2.0, gt=0.0)
+    take_profit_atr_multiplier: float = Field(default=3.0, gt=0.0)
+
+
+class ExecutionConfig(BaseModel):
+    """Order execution lifecycle configuration."""
+
+    model_config = {"frozen": True}
+
+    lifecycle_policy: Literal["market_close", "indefinite", "time_bound"] = "market_close"
+    time_bound_default_seconds: int = Field(default=30, ge=1)
+
+    # ── Dispatch mode fields (Feature 5.1) ───────────────────────────
+    dispatch_mode: Literal["tick", "historical_wake"] = "tick"
+    """Global default: ``"tick"`` (Mode A) or ``"historical_wake"`` (Mode B)."""
+
+    strategy_dispatch_modes: dict[str, str] = Field(default_factory=dict)
+    """Per-strategy dispatch mode overrides.  Keys are strategy names,
+    values must be ``"tick"`` or ``"historical_wake"``.
+    """
+
+    strategies: list[str] = Field(default_factory=list)
+    """Ordered list of strategy names to activate.  Empty → dispatcher idles."""
+
+    mode_b_mtm_snapshots: bool = True
+    """If *True*, Mode B fetches snapshot prices for mark-to-market.
+    Falls back to the latest bar close if snapshot fails.
+    """
+
+    # ── Universe strategy fields (Feature 8.2) ───────────────────────
+    universe_strategies: list[str] = Field(default_factory=list)
+    daily_wake_time_et: str = Field(default="15:30")
+    weekly_rebalance_day: int = Field(default=0, ge=0, le=4)
+    order_submission_deadline_et: str = Field(default="15:55")
+    eod_refresh_time_et: str = Field(default="16:30")
+    eod_refresh_enabled: bool = True
+    snapshot_timeout_sec: int = Field(default=10, ge=1)
+    snapshot_failure_alert_threshold_pct: float = Field(default=0.0, ge=0.0, le=100.0)
+    stale_inline_refresh_max: int = Field(default=10, ge=0, le=50)
+    min_fresh_data_pct: float = Field(default=90.0, gt=0.0, le=100.0)
+    universe_bracket_overrides: dict[str, UniverseBracketOverrideConfig] = Field(default_factory=dict)
+    eod_refresh_retry_time_et: str = Field(default="08:00")
+    eod_refresh_retry_enabled: bool = True
+
+    # ── Compiled regexes for universe field validation ────────────────
+    _HH_MM_RE: ClassVar[re.Pattern[str]] = re.compile(r"^([01]\d|2[0-3]):[0-5]\d$")
+    _STRATEGY_NAME_RE: ClassVar[re.Pattern[str]] = re.compile(r"^[a-z][a-z0-9_]{0,63}$")
+
+    @model_validator(mode="after")
+    def _validate_dispatch_modes(self) -> "ExecutionConfig":
+        """Reject invalid dispatch mode values in per-strategy overrides."""
+        _valid_modes = {"tick", "historical_wake"}
+        for name, mode in self.strategy_dispatch_modes.items():
+            if mode not in _valid_modes:
+                msg = f"Invalid dispatch mode '{mode}' for strategy '{name}'. Must be one of {sorted(_valid_modes)}"
+                raise ValueError(msg)
+        return self
+
+    @model_validator(mode="after")
+    def _warn_orphan_dispatch_overrides(self) -> "ExecutionConfig":
+        """Detect override keys for strategies not in the ``strategies`` list.
+
+        Stores orphan keys as a frozen set on a private attribute for the
+        dispatcher to log at startup.  Does NOT raise — orphans are a
+        soft warning, not a hard error.
+        """
+        strategies_set = frozenset(self.strategies)
+        orphans = frozenset(name for name in self.strategy_dispatch_modes if name not in strategies_set)
+        # frozen model requires __setattr__ bypass
+        object.__setattr__(self, "_orphan_dispatch_keys", orphans)
+        return self
+
+    @model_validator(mode="after")
+    def _validate_universe_times(self) -> "ExecutionConfig":
+        """Validate universe strategy time fields and strategy name format.
+
+        Rules enforced:
+        (d) All four *_et time fields must match HH:MM 24-hour format.
+        (e) Each universe_strategies name must be a valid snake_case identifier
+            with no path separators.
+        (a) daily_wake_time_et must be strictly before order_submission_deadline_et.
+        (b) eod_refresh_time_et must be strictly after order_submission_deadline_et.
+        (c) When eod_refresh_retry_enabled, eod_refresh_retry_time_et must be
+            strictly before daily_wake_time_et.
+        """
+        # (d) HH:MM format validation
+        time_fields = {
+            "daily_wake_time_et": self.daily_wake_time_et,
+            "order_submission_deadline_et": self.order_submission_deadline_et,
+            "eod_refresh_time_et": self.eod_refresh_time_et,
+            "eod_refresh_retry_time_et": self.eod_refresh_retry_time_et,
+        }
+        for field_name, value in time_fields.items():
+            if not ExecutionConfig._HH_MM_RE.fullmatch(value):
+                raise ConfigurationError(f"execution.{field_name} = '{value}' is not valid HH:MM (00:00-23:59)")
+
+        # (e) Strategy name validation
+        for name in self.universe_strategies:
+            if not ExecutionConfig._STRATEGY_NAME_RE.fullmatch(name):
+                raise ConfigurationError(
+                    f"execution.universe_strategies entry '{name}' is invalid: "
+                    "must be lowercase alphanumeric + underscores, 1-64 chars, "
+                    "no path separators"
+                )
+
+        # (a) Wake must be strictly before deadline
+        if self.daily_wake_time_et >= self.order_submission_deadline_et:
+            raise ConfigurationError(
+                f"execution.daily_wake_time_et ('{self.daily_wake_time_et}') "
+                f"must be strictly before order_submission_deadline_et "
+                f"('{self.order_submission_deadline_et}')"
+            )
+
+        # (b) EOD refresh must be strictly after deadline
+        if self.eod_refresh_time_et <= self.order_submission_deadline_et:
+            raise ConfigurationError(
+                f"execution.eod_refresh_time_et ('{self.eod_refresh_time_et}') "
+                f"must be strictly after order_submission_deadline_et "
+                f"('{self.order_submission_deadline_et}')"
+            )
+
+        # (c) When retry enabled, retry must be strictly before wake
+        if self.eod_refresh_retry_enabled and self.eod_refresh_retry_time_et >= self.daily_wake_time_et:
+            raise ConfigurationError(
+                f"execution.eod_refresh_retry_time_et ('{self.eod_refresh_retry_time_et}') "
+                f"must be strictly before daily_wake_time_et "
+                f"('{self.daily_wake_time_et}') when eod_refresh_retry_enabled is True"
+            )
+
+        return self
+
+
+class DataConfig(BaseModel):
+    """Data ingestion configuration."""
+
+    model_config = {"frozen": True}
+
+    base_bar_interval: str = "5 mins"
+    aggregation_targets: list[str] = Field(default_factory=list)
+
+
+class StressTestScenarioConfig(BaseModel):
+    """A single named stress test scenario from config.yaml.
+
+    Defines a reusable market environment (date range) that can be
+    referenced by name in the ``research.py stress-test --scenario`` CLI.
+
+    ``fail_action`` declares the CONSEQUENCE of a threshold breach for this
+    scenario when run inside the research pipeline: ``"ABANDON"`` removes
+    the candidate before the Zipline step, ``"ADVISORY"`` records a warning
+    and lets the candidate continue. Whether a breach occurred is decided
+    separately by ``PipelineConfig.stress_test_thresholds``. The default of
+    ``"ADVISORY"`` keeps every pre-existing ``config.yaml`` valid and
+    non-blocking.
+    """
+
+    model_config = {"frozen": True}
+
+    name: str
+    start: str
+    end: str
+    fail_action: Literal["ABANDON", "ADVISORY"] = "ADVISORY"
+
+    @field_validator("name")
+    @classmethod
+    def _validate_name(cls, v: str) -> str:
+        if not re.match(r"^[a-zA-Z0-9_ -]{1,128}$", v):
+            raise ValueError(f"Scenario name must match ^[a-zA-Z0-9_ -]{{1,128}}$, got '{v}'")
+        return v
+
+    @model_validator(mode="after")
+    def _validate_date_ordering(self) -> "StressTestScenarioConfig":
+        if self.start >= self.end:
+            raise ValueError(
+                f"Scenario '{self.name}': start date '{self.start}' must be strictly before end date '{self.end}'"
+            )
+        return self
+
+
+class StressTestConfig(BaseModel):
+    """Cross-dataset stress testing configuration section.
+
+    Defines reusable named scenarios for stress testing evaluated
+    strategies against alternate market environments. An empty
+    scenario list is valid (ad-hoc mode still works via CLI args).
+    """
+
+    model_config = {"frozen": True}
+
+    scenarios: list[StressTestScenarioConfig] = Field(default_factory=list)
+
+    @field_validator("scenarios")
+    @classmethod
+    def _validate_unique_scenario_names(cls, v: list[StressTestScenarioConfig]) -> list[StressTestScenarioConfig]:
+        names: list[str] = [s.name for s in v]
+        seen: set[str] = set()
+        duplicates: list[str] = []
+        for name in names:
+            if name in seen:
+                duplicates.append(name)
+            seen.add(name)
+        if duplicates:
+            raise ValueError(f"Duplicate scenario names are not allowed: {sorted(set(duplicates))}")
+        return v
+
+
+class StressTestThresholdsConfig(BaseModel):
+    """Catastrophic-collapse thresholds for research pipeline stress testing.
+
+    These values decide WHETHER a stress scenario counts as a breach. The
+    consequence of a breach comes from the scenario's own ``fail_action``,
+    not from these values.
+    """
+
+    model_config = {"frozen": True}
+
+    max_drawdown_floor: float = Field(default=-0.80, le=0.0)
+    min_trades_per_scenario: int = Field(default=1, ge=0)
+    equity_survival_floor: float = Field(default=0.30, gt=0.0, lt=1.0)
+
+
+class WinnerSelectionConfig(BaseModel):
+    """How the winning candidate is chosen among evaluation-passing candidates.
+
+    STRUCTURAL validation only — this model deliberately knows nothing about
+    ``src/backtest/``, because ``src/core/`` must never import from it (not
+    even via a function-scoped deferred import, which import-linter's static
+    AST traversal would still register as a real edge).
+
+    ``metric`` is checked for shape here and for membership in the backtest
+    metric registry by ``ResearchPipeline.__init__``; ``weights`` keys are
+    checked for shape here and against the ``MetricWeights`` field set by
+    ``ResearchPipeline.__init__``.
+    """
+
+    model_config = {"frozen": True}
+
+    mode: Literal["single", "weighted", "composite_score"] = "weighted"
+    metric: str = Field(default="sharpe", pattern=r"^[a-z][a-z0-9_]*$")
+    weights: dict[str, float] = Field(default_factory=lambda: {"sharpe": 0.50, "calmar": 0.30, "max_drawdown": 0.20})
+
+    @field_validator("weights")
+    @classmethod
+    def _validate_weights(cls, v: dict[str, float]) -> dict[str, float]:
+        """Shape checks only: non-empty, key pattern, finite, non-negative, positive sum."""
+        if not v:
+            raise ValueError("winner_selection.weights must not be empty")
+        for key, weight in v.items():
+            if not re.match(r"^[a-z][a-z0-9_]*$", key):
+                raise ValueError(f"winner_selection.weights key '{key}' must match ^[a-z][a-z0-9_]*$")
+            if not math.isfinite(weight):
+                raise ValueError(f"winner_selection.weights['{key}'] must be finite, got {weight}")
+            if weight < 0.0:
+                raise ValueError(f"winner_selection.weights['{key}'] must be >= 0.0, got {weight}")
+        total = sum(v.values())
+        if total <= 0.0:
+            raise ValueError(f"winner_selection.weights must sum to a positive value, got {total}")
+        return v
+
+
+class PipelineConfig(BaseModel):
+    """Research pipeline orchestration configuration (Feature 3.8)."""
+
+    model_config = {"frozen": True}
+
+    max_zipline_candidates: int = Field(default=5, ge=1, le=25)
+    stress_test_thresholds: StressTestThresholdsConfig = Field(default_factory=StressTestThresholdsConfig)
+    winner_selection: WinnerSelectionConfig = Field(default_factory=WinnerSelectionConfig)
+    sqlite_retry_attempts: int = Field(default=3, ge=1, le=10)
+    sqlite_retry_backoff_ms: int = Field(default=100, ge=0, le=5_000)
+
+
+# ─── Correlation Config (Feature 3.9) ────────────────────────────────────────
+
+
+class BenchmarkSymbolConfig(BaseModel):
+    """A single benchmark symbol definition for correlation analysis.
+
+    Each entry maps a human-readable benchmark name to a ParquetStore
+    symbol and security type, used by ``CorrelationAnalyzer`` to load
+    daily close prices for regime profiling.
+    """
+
+    model_config = {"frozen": True}
+
+    name: str = Field(min_length=1, max_length=128)
+    symbol: str = Field(min_length=1, max_length=20, pattern=r"^[A-Z0-9._]{1,20}$")
+    sec_type: str = "STK"
+
+
+class CorrelationThresholdsConfig(BaseModel):
+    """Redundancy and diversification threshold configuration.
+
+    ``diversification_ceiling`` must be strictly less than
+    ``redundancy_floor`` — a gap between the two thresholds is mandatory
+    so that a single correlation value is never simultaneously classified
+    as both redundant and diversifying.
+    """
+
+    model_config = {"frozen": True}
+
+    redundancy_floor: float = Field(default=0.70, ge=0.0, le=1.0)
+    diversification_ceiling: float = Field(default=0.20, ge=0.0, le=1.0)
+
+    @model_validator(mode="after")
+    def _validate_threshold_ordering(self) -> "CorrelationThresholdsConfig":
+        if self.diversification_ceiling >= self.redundancy_floor:
+            raise ValueError(
+                f"diversification_ceiling ({self.diversification_ceiling}) must be "
+                f"strictly less than redundancy_floor ({self.redundancy_floor})"
+            )
+        return self
+
+
+class CorrelationConfig(BaseModel):
+    """Correlation & portfolio fit analysis configuration (Feature 3.9).
+
+    Controls benchmark symbols, classification thresholds, comparison
+    limits, and the dual-mode (OOS/full/both) computation strategy.
+    An empty ``benchmark_symbols`` list signals use of default ETF proxies
+    (SPY, QQQ, IWM, AGG, GLD) — the defaults live in business logic
+    inside ``CorrelationAnalyzer``, not here.
+    """
+
+    model_config = {"frozen": True}
+
+    benchmark_symbols: list[BenchmarkSymbolConfig] = Field(default_factory=list)
+    thresholds: CorrelationThresholdsConfig = Field(default_factory=CorrelationThresholdsConfig)
+    max_comparisons: int = Field(default=30, ge=1, le=100)
+    mode: str = Field(default="both", pattern=r"^(oos|full|both)$")
+    classification_basis: str = Field(default="oos", pattern=r"^(oos|full)$")
+
+    @field_validator("benchmark_symbols")
+    @classmethod
+    def _validate_no_duplicate_symbols(cls, v: list[BenchmarkSymbolConfig]) -> list[BenchmarkSymbolConfig]:
+        symbols: list[str] = [b.symbol for b in v]
+        seen: set[str] = set()
+        duplicates: list[str] = []
+        for s in symbols:
+            if s in seen:
+                duplicates.append(s)
+            seen.add(s)
+        if duplicates:
+            raise ValueError(f"Duplicate benchmark symbols: {sorted(set(duplicates))}")
+        return v
+
+    @model_validator(mode="after")
+    def _validate_basis_compatible_with_mode(self) -> "CorrelationConfig":
+        """Ensure classification_basis is computable under the chosen mode."""
+        if self.mode == "oos" and self.classification_basis == "full":
+            raise ValueError(
+                "classification_basis='full' is incompatible with mode='oos' "
+                "(full-period correlations are not computed in OOS-only mode)"
+            )
+        if self.mode == "full" and self.classification_basis == "oos":
+            raise ValueError(
+                "classification_basis='oos' is incompatible with mode='full' "
+                "(OOS correlations are not computed in full-period-only mode)"
+            )
+        return self
+
+
+# ─── Monitoring Config (Feature 9.2) ────────────────────────────────────────
+
+
+class MonitoringConfig(BaseModel):
+    """Position monitoring and operator API settings (Feature 9.2).
+
+    Controls the periodic ``reqPositions()`` polling loop that detects
+    external position changes, and the lightweight FastAPI server
+    that hosts flatten/reduce endpoints.
+    """
+
+    model_config = {"frozen": True}
+
+    position_poll_interval_sec: int = Field(default=30, ge=5, le=300)
+    """Seconds between ``reqPositions()`` poll cycles (Req 1.1)."""
+
+    position_monitor_enabled: bool = True
+    """Master switch for the position monitor task (Req 1.4).
+    Ignored when ``trading_mode == "dry_run"`` — monitor is always
+    disabled in that mode regardless of this flag (Req 1.2).
+    """
+
+    api_port: int = Field(default=8421, ge=1024, le=65535)
+    """TCP port for the operator position-management API server."""
+
+
+class RankingConfig(BaseModel):
+    """Entry priority ranking configuration (Feature 9.6).
+
+    Controls the signal ranking engine that scores and sorts pending
+    entry signals when multiple strategies compete for limited capital.
+    Disabled by default - all signals submitted in arrival order.
+    """
+
+    model_config = {"frozen": True}
+
+    enabled: bool = False
+    """Master toggle. When false, all ranking bypassed (arrival-order submission)."""
+
+    cross_strategy_enabled: bool = False
+    """Tier 2 toggle. When true, strategies ordered by strategy_priority list."""
+
+    universe_ranking_enabled: bool = False
+    """Universe delta-order ranking toggle."""
+
+    weights: dict[str, float] = Field(
+        default_factory=lambda: {
+            "momentum": 0.4,
+            "strength": 0.3,
+            "vol_adj_return": 0.3,
+        },
+    )
+    """Component blend weights. Keys: "momentum", "strength", "vol_adj_return"."""
+
+    lookback_periods: dict[str, int | float] = Field(
+        default_factory=lambda: {
+            "momentum_period": 14,
+            "strength_rsi_period": 14,
+            "strength_adx_period": 14,
+            "vol_adj_atr_period": 14,
+            "vol_adj_return_period": 14,
+        },
+    )
+    """Per-component lookback periods. Validated as positive integers [1, 500]."""
+
+    strategy_priority: list[str] = Field(default_factory=list)
+    """Ordered strategy names for Tier 2 (descending priority). Empty = alphabetical."""
+
+    # ── Class-level constants ────────────────────────────────────
+    _STRATEGY_NAME_RE: ClassVar[re.Pattern[str]] = re.compile(r"^[a-z][a-z0-9_]*$")
+
+    @model_validator(mode="after")
+    def _validate_when_enabled(self) -> "RankingConfig":
+        """Validate weights, lookbacks, and priority list when ranking is enabled.
+
+        Only runs substantive validation when ``enabled=True`` (Req 10.3).
+        When disabled, weights and lookbacks are irrelevant and unchecked.
+        """
+        if not self.enabled:
+            return self
+        self._check_weights()
+        self._check_lookback_periods()
+        self._check_strategy_priority()
+        return self
+
+    def _check_weights(self) -> None:
+        """Validate weight keys and values: recognized, finite, non-negative."""
+        for key in self.weights:
+            if key not in RANKING_VALID_WEIGHT_KEYS:
+                raise ConfigurationError(
+                    f"ranking.weights contains unrecognized key '{key}'. "
+                    f"Valid keys: {sorted(RANKING_VALID_WEIGHT_KEYS)}"
+                )
+        for key, val in self.weights.items():
+            if not isinstance(val, int | float):
+                raise ConfigurationError(f"ranking.weights.{key} must be numeric, got {type(val).__name__}")
+            if not math.isfinite(val):
+                raise ConfigurationError(f"ranking.weights.{key} = {val} is not finite")
+            if val < 0:
+                raise ConfigurationError(f"ranking.weights.{key} = {val} is negative")
+
+    def _check_lookback_periods(self) -> None:
+        """Validate lookback keys and values: recognized, integer, [1, 500]."""
+        for key in self.lookback_periods:
+            if key not in RANKING_VALID_LOOKBACK_KEYS:
+                raise ConfigurationError(
+                    f"ranking.lookback_periods contains unrecognized key '{key}'. "
+                    f"Valid keys: {sorted(RANKING_VALID_LOOKBACK_KEYS)}"
+                )
+        for key, val in self.lookback_periods.items():
+            if not isinstance(val, int) or isinstance(val, bool):
+                raise ConfigurationError(f"ranking.lookback_periods.{key} = {val!r} is not an integer")
+            if val < 1 or val > RANKING_MAX_LOOKBACK:
+                raise ConfigurationError(
+                    f"ranking.lookback_periods.{key} = {val} outside valid range [1, {RANKING_MAX_LOOKBACK}]"
+                )
+
+    def _check_strategy_priority(self) -> None:
+        """Validate strategy_priority: name pattern and uniqueness."""
+        seen: set[str] = set()
+        for name in self.strategy_priority:
+            if not RankingConfig._STRATEGY_NAME_RE.fullmatch(name):
+                raise ConfigurationError(
+                    f"ranking.strategy_priority entry '{name}' invalid: must match [a-z][a-z0-9_]*"
+                )
+            if name in seen:
+                raise ConfigurationError(f"ranking.strategy_priority contains duplicate '{name}'")
+            seen.add(name)
+
+
+# ─── Root Model ──────────────────────────────────────────────────────────────
+
+
+class SystemConfig(BaseModel):
+    """Root configuration model. Immutable after validation.
+
+    All sections validated atomically at startup. Any failure
+    terminates the process before network connections are established.
+    """
+
+    model_config = {"frozen": True}
+
+    ibkr: IBKRConfig = Field(default_factory=IBKRConfig)
+    storage: StorageConfig = Field(default_factory=StorageConfig)
+    risk: RiskConfig = Field(default_factory=RiskConfig)
+    capital: CapitalConfig = Field(default_factory=CapitalConfig)
+    backtest: BacktestConfig = Field(default_factory=BacktestConfig)
+    llm: LLMConfig = Field(default_factory=LLMConfig)
+    strategy: StrategyConfig = Field(default_factory=StrategyConfig)
+    drift: DriftConfig = Field(default_factory=DriftConfig)
+    logging: LoggingConfig = Field(default_factory=LoggingConfig)
+    notifications: NotificationsConfig = Field(default_factory=NotificationsConfig)
+    shutdown: ShutdownConfig = Field(default_factory=ShutdownConfig)
+    execution: ExecutionConfig = Field(default_factory=ExecutionConfig)
+    data: DataConfig = Field(default_factory=DataConfig)
+    stress_test: StressTestConfig = Field(default_factory=StressTestConfig)
+    pipeline: PipelineConfig = Field(default_factory=PipelineConfig)
+    correlation: CorrelationConfig = Field(default_factory=CorrelationConfig)
+    monitoring: MonitoringConfig = Field(default_factory=MonitoringConfig)
+    ranking: RankingConfig = Field(default_factory=RankingConfig)
+
+    @model_validator(mode="after")
+    def _warn_universe_strategy_weights(self) -> "SystemConfig":
+        """Log WARNING for each universe strategy missing from capital.strategy_weights."""
+        for name in self.execution.universe_strategies:
+            if name not in self.capital.strategy_weights:
+                logger.warning(
+                    "[SYSTEM.CORE] Universe strategy '%s' has no entry in "
+                    "capital.strategy_weights — it will receive zero capital allocation",
+                    name,
+                    extra={"domain": "[SYSTEM.CORE]"},
+                )
+        for key in self.risk.portfolio.strategy_overrides:
+            if key not in self.execution.universe_strategies:
+                logger.warning(
+                    "[SYSTEM.CORE] Portfolio risk override key '%s' has no matching "
+                    "entry in execution.universe_strategies — override will be unused",
+                    key,
+                    extra={"domain": "[SYSTEM.CORE]"},
+                )
+        return self
+
+    @model_validator(mode="after")
+    def _validate_dry_run_path_isolation(self) -> "SystemConfig":
+        """Fail-fast guard: dry run storage paths must not collide with live/paper defaults.
+
+        Accidental path contamination (writing simulated fills into a live state DB)
+        is a data integrity violation. Only checked when ``trading_mode == "dry_run"``.
+
+        Requirements: 2.4, 10.1, EC-6 (dry-run-mode spec).
+        """
+        if self.ibkr.trading_mode != "dry_run":
+            return self
+
+        default_live_state = Path("./data/live_state.sqlite").resolve()
+        default_audit = Path("./data/audit.sqlite").resolve()
+        dry_run_state = Path(self.storage.live_state_db).resolve()
+        dry_run_audit = Path(self.storage.audit_db).resolve()
+
+        if dry_run_state == default_live_state:
+            raise ConfigurationError(
+                f"Dry run storage.live_state_db resolves to the default live/paper path "
+                f"({default_live_state}). Use a distinct path (e.g. './data/dry_run_state.sqlite') "
+                f"to prevent data contamination."
+            )
+        if dry_run_audit == default_audit:
+            raise ConfigurationError(
+                f"Dry run storage.audit_db resolves to the default live/paper path "
+                f"({default_audit}). Use a distinct path (e.g. './data/dry_run_audit.sqlite') "
+                f"to prevent data contamination."
+            )
+        return self
+
+
+# ─── Config Loading ──────────────────────────────────────────────────────────
+
+
+def _resolve_env_vars(obj: Any) -> Any:
+    """Recursively resolve ${ENV_VAR} placeholders in string values.
+
+    Raises ConfigurationError if a referenced env var is undefined.
+    """
+    if isinstance(obj, str):
+
+        def _replacer(match: re.Match[str]) -> str:
+            var_name = match.group(1)
+            value = os.environ.get(var_name)
+            if value is None:
+                raise ConfigurationError(
+                    f"Undefined environment variable '${{{var_name}}}' referenced in configuration"
+                )
+            return value
+
+        return _ENV_VAR_PATTERN.sub(_replacer, obj)
+    if isinstance(obj, dict):
+        return {k: _resolve_env_vars(v) for k, v in obj.items()}
+    if isinstance(obj, list):
+        return [_resolve_env_vars(item) for item in obj]
+    return obj
+
+
+def resolve_config_path(cli_path: str | None = None) -> Path:
+    """Resolve the configuration file path using 3-tier hierarchy.
+
+    Resolution order:
+      1. cli_path parameter (from --config CLI flag) — highest priority
+      2. CONFIG_PATH environment variable
+      3. ./config/config.yaml relative to CWD (default)
+
+    Parameters
+    ----------
+    cli_path : str | None
+        Path provided via --config CLI argument. None if not specified.
+
+    Returns
+    -------
+    Path
+        Resolved absolute path to the configuration file.
+    """
+    if cli_path is not None:
+        return Path(cli_path).resolve()
+
+    env_path = os.environ.get("CONFIG_PATH")
+    if env_path is not None:
+        return Path(env_path).resolve()
+
+    return (Path.cwd() / _DEFAULT_CONFIG_PATH).resolve()
+
+
+def load_and_validate_config(config_path: Path) -> SystemConfig:
+    """Load config.yaml and validate via Pydantic. Terminate on failure.
+
+    This function MUST be called BEFORE any network socket is opened.
+    Any validation error triggers immediate process termination.
+
+    The config_path should be obtained from resolve_config_path() which
+    implements the 3-tier resolution: --config > CONFIG_PATH > default.
+
+    Parameters
+    ----------
+    config_path : Path
+        Absolute or relative path to the YAML configuration file.
+
+    Returns
+    -------
+    SystemConfig
+        Validated, frozen configuration model.
+    """
+    # Load .env from CWD (silent if missing)
+    load_dotenv(dotenv_path=Path.cwd() / ".env", override=False)
+
+    # Read and parse YAML
+    try:
+        raw_text = config_path.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        logger.critical(
+            "[SYSTEM.CORE] Configuration file not found: %s",
+            config_path,
+            extra={"domain": "[SYSTEM.CORE]"},
+        )
+        sys.exit(1)
+    except OSError as exc:
+        logger.critical(
+            "[SYSTEM.CORE] Cannot read configuration file '%s': %s",
+            config_path,
+            exc,
+            extra={"domain": "[SYSTEM.CORE]"},
+        )
+        sys.exit(1)
+
+    try:
+        raw = yaml.safe_load(raw_text)
+    except yaml.YAMLError as exc:
+        logger.critical(
+            "[SYSTEM.CORE] YAML parse error in '%s': %s",
+            config_path,
+            exc,
+            extra={"domain": "[SYSTEM.CORE]"},
+        )
+        sys.exit(1)
+
+    if raw is None:
+        raw = {}
+
+    # Resolve ${ENV_VAR} placeholders
+    try:
+        resolved = _resolve_env_vars(raw)
+    except ConfigurationError as exc:
+        logger.critical(
+            "[SYSTEM.CORE] Configuration validation FAILED: %s",
+            exc,
+            extra={"domain": "[SYSTEM.CORE]"},
+        )
+        sys.exit(1)
+
+    # Validate via Pydantic
+    try:
+        config = SystemConfig.model_validate(resolved)
+    except Exception as exc:
+        logger.critical(
+            "[SYSTEM.CORE] Configuration validation FAILED: %s",
+            exc,
+            extra={"domain": "[SYSTEM.CORE]"},
+        )
+        sys.exit(1)
+
+    logger.info(
+        "[SYSTEM.CORE] Configuration validated successfully from %s",
+        config_path,
+        extra={"domain": "[SYSTEM.CORE]"},
+    )
+    return config

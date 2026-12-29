@@ -1,0 +1,351 @@
+"""Shared pytest fixtures and hooks for the test suite.
+
+Hooks added in Task 8.2
+-----------------------
+* ``pytest_addoption`` — registers the ``--run-live`` CLI flag.
+* ``pytest_collection_modifyitems`` — auto-skips any test decorated with
+  ``@pytest.mark.live_connection`` unless the operator explicitly opts in
+  via ``--run-live`` or the ``IBKR_LIVE_TESTS=1`` environment variable.
+
+Requirement Trace: Req 14.3, 14.4, 14.5
+"""
+
+import os
+from pathlib import Path
+
+import pytest
+import yaml
+from hypothesis import HealthCheck, settings
+
+
+# ---------------------------------------------------------------------------
+# Hypothesis default profile — disable deadline for I/O-heavy property tests.
+# Many property tests create temp SQLite DBs and Parquet files per example;
+# the default 200ms deadline causes flaky failures under full-suite contention.
+# Individual tests may still set @settings(deadline=...) to override.
+# ---------------------------------------------------------------------------
+settings.register_profile("ci", deadline=None, suppress_health_check=[HealthCheck.too_slow])
+settings.load_profile("ci")
+
+
+# ---------------------------------------------------------------------------
+# Live-connection gate constants
+# ---------------------------------------------------------------------------
+
+_LIVE_MARKER: str = "live_connection"
+_ENV_VAR: str = "IBKR_LIVE_TESTS"
+_CLI_FLAG: str = "--run-live"
+
+_SKIP_REASON: str = "live_connection test skipped — pass --run-live or set IBKR_LIVE_TESTS=1 to enable"
+
+_TWS_MARKER: str = "requires_tws"
+_TWS_ENV_VAR: str = "TWS_HOST"
+_TWS_CLI_FLAG: str = "--run-tws"
+
+_TWS_SKIP_REASON: str = "requires_tws test skipped — pass --run-tws or set TWS_HOST env var to enable"
+
+
+# ---------------------------------------------------------------------------
+# pytest hooks
+# ---------------------------------------------------------------------------
+
+
+def pytest_addoption(parser: "pytest.Parser") -> None:
+    """Register the --run-live and --run-tws CLI options.
+
+    When supplied, the corresponding marker's tests are included in the run.
+    Without them (or their env var equivalents), they are automatically skipped.
+    """
+    parser.addoption(
+        _CLI_FLAG,
+        action="store_true",
+        default=False,
+        help=(
+            "Run tests marked with @pytest.mark.live_connection. "
+            "Requires an active TWS/IB Gateway paper connection. "
+            "Alternatively, set the IBKR_LIVE_TESTS=1 environment variable."
+        ),
+    )
+    parser.addoption(
+        _TWS_CLI_FLAG,
+        action="store_true",
+        default=False,
+        help=(
+            "Run tests marked with @pytest.mark.requires_tws. "
+            "Requires a live TWS/IB Gateway connection on the configured port. "
+            "Alternatively, set the TWS_HOST environment variable."
+        ),
+    )
+
+
+def pytest_collection_modifyitems(config: "pytest.Config", items: list["pytest.Item"]) -> None:
+    """Auto-skip live_connection and requires_tws tests unless the operator opts in.
+
+    live_connection opt-in paths (either is sufficient):
+      1. Pass ``--run-live`` on the pytest command line.
+      2. Set ``IBKR_LIVE_TESTS=1`` in the process environment.
+
+    requires_tws opt-in paths (either is sufficient):
+      1. Pass ``--run-tws`` on the pytest command line.
+      2. Set ``TWS_HOST`` in the process environment (any non-empty value).
+
+    Any test carrying the respective marker that does NOT meet either condition
+    receives a ``pytest.mark.skip`` decoration at collection time.
+    """
+    run_live: bool = config.getoption(_CLI_FLAG, default=False)
+    env_live: bool = os.environ.get(_ENV_VAR, "").strip() == "1"
+
+    run_tws: bool = config.getoption(_TWS_CLI_FLAG, default=False)
+    env_tws: bool = bool(os.environ.get(_TWS_ENV_VAR, "").strip())
+
+    skip_live = pytest.mark.skip(reason=_SKIP_REASON)
+    skip_tws = pytest.mark.skip(reason=_TWS_SKIP_REASON)
+
+    for item in items:
+        if not (run_live or env_live) and item.get_closest_marker(_LIVE_MARKER) is not None:
+            item.add_marker(skip_live, append=False)
+        if not (run_tws or env_tws) and item.get_closest_marker(_TWS_MARKER) is not None:
+            item.add_marker(skip_tws, append=False)
+
+
+@pytest.fixture
+def tmp_config_dir(tmp_path: Path) -> Path:
+    """Create a temporary directory with a valid config.yaml file.
+
+    Returns the Path to the directory. Cleaned up after test.
+    """
+    config_data = {
+        "ibkr": {
+            "host": "127.0.0.1",
+            "port": 7497,
+            "client_id_live": 1,
+            "client_id_paper": 2,
+            "heartbeat_timeout_sec": 10,
+            "outbound_msg_rate_limit": 50,
+            "trading_mode": "paper",
+        },
+        "storage": {
+            "historical_data_path": "./data/historical",
+            "strategy_registry_db": "./research/strategy_registry.sqlite",
+            "live_state_db": "./data/live_state.sqlite",
+            "audit_db": "./data/audit.sqlite",
+            "log_dir": "./logs",
+        },
+        "risk": {
+            "kill_switch_max_drawdown_pct": 5.0,
+            "drawdown_reference": "high_water_mark",
+            "daily_drawdown_reference": "session_start",
+            "max_position_size_usd": 50000,
+            "daily_loss_limit_usd": 10000,
+            "per_strategy_max_notional_usd": 25000,
+            "per_strategy_max_contracts": 100,
+            "concentration_limit_pct": 30.0,
+            "margin_excess_liquidity_floor_usd": 5000,
+            "gap_scenario_action": "flatten_and_halt",
+            "reconciliation_policy": "halt_and_alert",
+        },
+        "capital": {
+            "allocation_model": "weighted",
+            "strategy_weights": {},
+            "reservation_mode": "hard",
+        },
+        "backtest": {
+            "default_slippage_bps": 2,
+            "transaction_cost_model": "tiered",
+            "oos_split_ratio": 0.3,
+            "data_split_method": "temporal",
+            "transaction_costs": {},
+        },
+        "llm": {
+            "provider": "generic",
+            "model": "",
+            "api_key_env_var": "LLM_API_KEY",
+            "max_refinement_iterations": 3,
+        },
+        "strategy": {
+            "computation_time_budget_ms": 100,
+            "budget_violation_warn_threshold": 1,
+            "budget_violation_disable_threshold": 3,
+        },
+        "drift": {
+            "rolling_window_days": 30,
+            "evaluation_frequency": "end_of_session",
+            "sigma_warn": 1.5,
+            "sigma_pause": 2.0,
+            "sigma_flatten": 3.0,
+        },
+        "logging": {
+            "level": "INFO",
+            "retention_days": 90,
+            "rotate_max_mb": 50,
+        },
+        "notifications": {
+            "telegram_bot_token_env_var": "TELEGRAM_BOT_TOKEN",
+            "telegram_chat_id": "",
+            "critical_events": [],
+        },
+        "shutdown": {
+            "mode": "full",
+            "leave_orders_on_exchange": True,
+        },
+        "execution": {
+            "lifecycle_policy": "market_close",
+            "time_bound_default_seconds": 30,
+        },
+        "data": {
+            "base_bar_interval": "5 mins",
+            "aggregation_targets": [],
+        },
+    }
+    config_path = tmp_path / "config.yaml"
+    config_path.write_text(yaml.dump(config_data, default_flow_style=False), encoding="utf-8")
+    return tmp_path
+
+
+@pytest.fixture
+def valid_config_yaml(tmp_path: Path) -> Path:
+    """Return a Path to a valid minimal config.yaml in a temp directory.
+
+    The YAML contains all required sections with safe defaults matching
+    the SystemConfig schema.
+    """
+    config_data = {
+        "ibkr": {
+            "host": "127.0.0.1",
+            "port": 7497,
+            "client_id_live": 1,
+            "client_id_paper": 2,
+            "heartbeat_timeout_sec": 10,
+            "outbound_msg_rate_limit": 50,
+            "trading_mode": "paper",
+        },
+        "storage": {
+            "historical_data_path": "./data/historical",
+            "strategy_registry_db": "./research/strategy_registry.sqlite",
+            "live_state_db": "./data/live_state.sqlite",
+            "audit_db": "./data/audit.sqlite",
+            "log_dir": "./logs",
+        },
+        "risk": {
+            "kill_switch_max_drawdown_pct": 5.0,
+            "drawdown_reference": "high_water_mark",
+            "daily_drawdown_reference": "session_start",
+            "max_position_size_usd": 50000,
+            "daily_loss_limit_usd": 10000,
+            "per_strategy_max_notional_usd": 25000,
+            "per_strategy_max_contracts": 100,
+            "concentration_limit_pct": 30.0,
+            "margin_excess_liquidity_floor_usd": 5000,
+            "gap_scenario_action": "flatten_and_halt",
+            "reconciliation_policy": "halt_and_alert",
+        },
+        "capital": {
+            "allocation_model": "weighted",
+            "strategy_weights": {},
+            "reservation_mode": "hard",
+        },
+        "backtest": {
+            "default_slippage_bps": 2,
+            "transaction_cost_model": "tiered",
+            "oos_split_ratio": 0.3,
+            "data_split_method": "temporal",
+            "transaction_costs": {},
+        },
+        "llm": {
+            "provider": "generic",
+            "model": "",
+            "api_key_env_var": "LLM_API_KEY",
+            "max_refinement_iterations": 3,
+        },
+        "strategy": {
+            "computation_time_budget_ms": 100,
+            "budget_violation_warn_threshold": 1,
+            "budget_violation_disable_threshold": 3,
+        },
+        "drift": {
+            "rolling_window_days": 30,
+            "evaluation_frequency": "end_of_session",
+            "sigma_warn": 1.5,
+            "sigma_pause": 2.0,
+            "sigma_flatten": 3.0,
+        },
+        "logging": {
+            "level": "INFO",
+            "retention_days": 90,
+            "rotate_max_mb": 50,
+        },
+        "notifications": {
+            "telegram_bot_token_env_var": "TELEGRAM_BOT_TOKEN",
+            "telegram_chat_id": "",
+            "critical_events": [],
+        },
+        "shutdown": {
+            "mode": "full",
+            "leave_orders_on_exchange": True,
+        },
+        "execution": {
+            "lifecycle_policy": "market_close",
+            "time_bound_default_seconds": 30,
+        },
+        "data": {
+            "base_bar_interval": "5 mins",
+            "aggregation_targets": [],
+        },
+    }
+    config_path = tmp_path / "config.yaml"
+    config_path.write_text(yaml.dump(config_data, default_flow_style=False), encoding="utf-8")
+    return config_path
+
+
+@pytest.fixture
+def tmp_log_dir(tmp_path: Path) -> Path:
+    """Create a temporary directory suitable for log file output.
+
+    Returns the Path. Cleaned up after test.
+    """
+    log_dir = tmp_path / "logs"
+    log_dir.mkdir()
+    return log_dir
+
+
+def pytest_configure(config):
+    """Patch Zipline's atexit tempdir cleanup for Windows compatibility.
+
+    Zipline sets ``tempfile.tempdir`` to a custom tmpdir and registers an
+    ``atexit`` handler that ``shutil.rmtree``'s it.  On Windows, SQLite files
+    inside that tmpdir may still be locked briefly after close, causing
+    ``PermissionError`` at process exit and a misleading exit code 1.
+
+    This hook patches ``shutil.rmtree`` globally so any call targeting
+    Zipline's tempdir uses ``ignore_errors=True``.  All other rmtree calls
+    are unaffected.
+    """
+    import sys
+
+    if sys.platform != "win32":
+        return
+
+    try:
+        import shutil
+        import tempfile
+        import warnings as _warnings
+
+        with _warnings.catch_warnings():
+            _warnings.filterwarnings("ignore", category=DeprecationWarning)
+            import zipline  # noqa: F401
+
+        zipline_tempdir = tempfile.tempdir
+        if zipline_tempdir is None:
+            return
+
+        _original_rmtree = shutil.rmtree
+
+        def _patched_rmtree(path, *args, **kwargs):
+            if str(path).startswith(str(zipline_tempdir)):
+                return _original_rmtree(path, ignore_errors=True)
+            return _original_rmtree(path, *args, **kwargs)
+
+        shutil.rmtree = _patched_rmtree
+
+    except ImportError:
+        pass

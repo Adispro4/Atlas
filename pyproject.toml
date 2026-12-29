@@ -1,0 +1,268 @@
+[project]
+name = "ibkr-strategy-factory"
+version = "0.1.0"
+description = "AI-Driven Strategy Factory & Quant Pipeline for Interactive Brokers"
+requires-python = ">=3.12"
+dependencies = [
+    "pydantic==2.11.3",
+    "pyarrow==18.1.0",
+    "pyyaml==6.0.2",
+    "python-dotenv==1.1.0",
+    "numpy==2.2.6",
+    "pandas==2.3.3",
+    "protobuf==5.29.5",
+    "janus==2.0.0",
+    "fastapi==0.115.12",
+    "uvicorn==0.34.3",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest==8.3.5",
+    "hypothesis==6.131.15",
+    "pytest-cov==6.1.1",
+    "ruff==0.11.12",
+    "import-linter==2.1",
+    "mypy==1.14.1",
+    "pandas-ta==0.4.71b0",
+    "httpx==0.28.1",
+]
+research = [
+    "vectorbt>=0.26.0",
+]
+excel = [
+    "openpyxl>=3.1.0,<4.0",
+]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = [".", "pythonclient"]
+filterwarnings = [
+    "ignore::DeprecationWarning:jupyter_client",
+    "ignore::DeprecationWarning:zmq",
+    "ignore::DeprecationWarning:telegram",
+    "ignore::UserWarning:telegram",
+    "ignore:co_lnotab is deprecated:DeprecationWarning:zipline",
+    "ignore:distutils Version classes are deprecated:DeprecationWarning:pandas_datareader",
+    # ibapi's EClient internally calls self.disconnect() synchronously, but
+    # IBKRGateway.disconnect is async — the unawaited coroutine is unavoidable
+    # with the dual-inheritance pattern and harmless (no side effects).
+    "ignore:coroutine 'IBKRGateway.disconnect' was never awaited:RuntimeWarning",
+    # live.py tests mock asyncio.run(), so the _run_gateway coroutine is
+    # created but never awaited — expected in mocked entry-point tests.
+    "ignore:coroutine '_run_gateway' was never awaited:RuntimeWarning",
+    # FeedManager tests mock asyncio.create_task() which produces unawaited
+    # coroutines for _staleness_check_loop and _staleness_recovery_timeout.
+    # The _noop_create_task helper closes most of them, but some leak through
+    # mock internals. Harmless in test context.
+    "ignore:coroutine 'FeedManager._staleness_check_loop' was never awaited:RuntimeWarning",
+    "ignore:coroutine 'FeedManager._staleness_recovery_timeout' was never awaited:RuntimeWarning",
+    # StrategyDispatcher tests mock TaskGroup.create_task(), but the coroutine
+    # for _dispatch_mode_a_loop may leak through mock attribute access during
+    # garbage collection. Harmless — the dispatch loop is never intended to run
+    # in unit tests.
+    "ignore:coroutine 'StrategyDispatcher._dispatch_mode_a_loop' was never awaited:RuntimeWarning",
+    # numpy's np.gradient() on arrays with degenerate/zero spacing produces
+    # divide-by-zero and invalid-value warnings.  Expected in sensitivity
+    # cliff-edge detection edge-case tests (test_sensitivity.py).
+    "ignore:divide by zero encountered:RuntimeWarning:numpy",
+    "ignore:invalid value encountered:RuntimeWarning:numpy",
+]
+markers = [
+    "integration: marks tests as integration tests requiring external services (deselect with '-m not integration')",
+    "live_connection: marks tests that require an active TWS/IB Gateway socket; skipped unless --run-live or IBKR_LIVE_TESTS=1 is set",
+    "requires_tws: marks tests that require a live TWS/IB Gateway connection on the configured port",
+    "slow: marks tests that are expected to run longer than typical unit tests (deselect with '-m not slow')",
+]
+
+[tool.ruff]
+target-version = "py312"
+line-length = 120
+src = ["src"]
+extend-exclude = ["pythonclient"]  # vendored ibapi source — do not lint
+
+[tool.ruff.lint]
+select = [
+    "E",      # pycodestyle errors
+    "W",      # pycodestyle warnings
+    "F",      # pyflakes
+    "I",      # isort
+    "N",      # pep8-naming
+    "UP",     # pyupgrade
+    "S",      # flake8-bandit (security)
+    "B",      # flake8-bugbear
+    "A",      # flake8-builtins
+    "C4",     # flake8-comprehensions
+    "DTZ",    # flake8-datetimez
+    "T10",    # flake8-debugger
+    "ISC",    # flake8-implicit-str-concat
+    "ICN",    # flake8-import-conventions
+    "PIE",    # flake8-pie
+    "PT",     # flake8-pytest-style
+    "RSE",    # flake8-raise
+    "RET",    # flake8-return
+    "SIM",    # flake8-simplify
+    "TID",    # flake8-tidy-imports
+    "TCH",    # flake8-type-checking
+    "ARG",    # flake8-unused-arguments
+    "PL",     # pylint
+    "PERF",   # perflint
+    "RUF",    # ruff-specific rules
+]
+ignore = [
+    "E501",   # line length handled by formatter
+    "S101",   # allow assert in tests
+]
+
+[tool.ruff.lint.flake8-tidy-imports.banned-api]
+"os.system".msg = "BANNED: Use structured subprocess calls only in approved infrastructure code."
+"subprocess".msg = "BANNED: Arbitrary process spawning forbidden in strategy/execution code."
+"socket".msg = "BANNED: Raw network access forbidden."
+"eval".msg = "BANNED: Arbitrary code execution forbidden."
+"exec".msg = "BANNED: Arbitrary code execution forbidden."
+"ctypes".msg = "BANNED: Unsafe memory access forbidden."
+"webbrowser".msg = "BANNED: Uncontrolled external access forbidden."
+"ftplib".msg = "BANNED: Network exfiltration vector forbidden."
+"smtplib".msg = "BANNED: Network exfiltration vector forbidden."
+"telnetlib".msg = "BANNED: Network exfiltration vector forbidden."
+"importlib.import_module".msg = "BANNED: Dynamic import bypass forbidden in strategy code."
+
+[tool.ruff.lint.flake8-type-checking]
+# Pydantic evaluates model field annotations at runtime when it builds the
+# model class, so a name referenced by a field MUST be a runtime import.
+# Declaring the base class here stops TC001/TC002/TC003 from demanding those
+# imports move into a `if TYPE_CHECKING:` block, which would raise
+# PydanticUndefinedAnnotation at import time. This is a statement of fact about
+# how Pydantic works, not a rule suppression.
+runtime-evaluated-base-classes = ["pydantic.BaseModel"]
+
+[tool.ruff.lint.isort]
+known-first-party = ["src"]
+force-single-line = false
+lines-after-imports = 2
+
+[tool.ruff.lint.pylint]
+max-args = 8
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**/*.py" = ["S101", "ARG", "PLR2004", "E741", "E702", "PT018", "DTZ", "TID251"]
+"tests/unit/execution/orders/test_dry_run_properties.py" = ["S101", "ARG", "PLR2004", "E741", "E702", "PT018", "DTZ", "TID251", "N801"]  # N801: underscore class names for pytest -k filter compatibility with design doc property IDs
+"tests/unit/execution/orders/test_dry_run_integration.py" = ["S101", "ARG", "PLR2004", "E741", "E702", "PT018", "DTZ", "TID251", "N801"]  # N801: underscore class names for property test naming convention
+"src/indicators/adapter.py" = ["TC002"]  # pandas used at runtime via df.columns, to_numpy() — not annotation-only
+"tests/integration/**/*.py" = ["S101", "ARG", "PLR2004", "PLR0912", "PLR0915", "TID251", "S603", "S607", "S103"]  # subprocess/ctypes permitted for OS-level test helpers (e.g., icacls, chmod)
+"research.py" = ["S603", "S607"]  # subprocess permitted for external tool invocation
+"src/gateway/gateway.py" = ["TID252"]  # socket error handling permitted (GW-10)
+"src/execution/state/reconciliation.py" = ["TID251"]  # ctypes lazy-imported for Windows PID check (tech_constraints §7, Req 1.7)
+"src/cli/**/*.py" = ["TID251"]  # function-scoped imports in extracted CLI code
+"src/cli/research/commands.py" = ["TID251", "PLR0912", "PLR0915"]  # pre-existing complexity: _build_parser, main
+"src/cli/research/advanced_commands.py" = ["TID251", "PLR0911", "PLR0912", "PLR0915", "PLR2004"]  # pre-existing complexity: _cmd_monte_carlo, _cmd_walk_forward, _cmd_trade_analysis
+"src/cli/research/analysis_commands.py" = ["TID251", "PLR0911", "PLR0912", "PLR0913", "PLR0915", "PLR2004", "ARG001"]  # pre-existing complexity: _cmd_report, _cmd_sensitivity, _cmd_stress_test, _cmd_correlation
+"src/cli/research/data_commands.py" = ["TID251", "PLR0911", "PLR0912", "PLR0913"]  # pre-existing complexity: _cmd_download, _cmd_update, _update_contract_group
+"src/cli/research/registry_commands.py" = ["TID251", "PLR0911", "PLR0912", "PLR0915", "PLR2004"]  # pre-existing complexity: _print_execution_summary, _finalize_execution_report, _cmd_execution_report
+"src/cli/research/sweep_commands.py" = ["TID251", "PLR0911", "PLR0912", "PLR0915", "PLR2004", "ARG001"]  # pre-existing complexity: _cmd_sweep, _cmd_pipeline, _cmd_backtest
+"src/cli/research/universe_commands.py" = ["TID251", "PLR0911", "PLR0912", "PLR0915"]  # pre-existing complexity: _cmd_universe_backtest
+"src/backtest/**/*.py" = []
+
+[tool.ruff.format]
+quote-style = "double"
+indent-style = "space"
+skip-magic-trailing-comma = false
+line-ending = "auto"
+
+[tool.mypy]
+python_version = "3.12"
+strict = true
+warn_return_any = true
+warn_unused_configs = true
+
+# pandas and ibapi ship no py.typed markers or bundled stubs.
+# Ignore missing imports for these third-party packages only.
+[[tool.mypy.overrides]]
+module = [
+    "pandas.*",
+    "ibapi.*",
+    "pyarrow.*",
+]
+ignore_missing_imports = true
+
+[tool.coverage.run]
+source = ["src"]
+
+[tool.coverage.report]
+show_missing = true
+
+# ─── Import Boundary Enforcement (architecture.md §4) ────────────────────────
+# Enforced via `lint-imports` in CI. Zero violations required.
+
+[tool.importlinter]
+root_packages = ["src"]
+
+[[tool.importlinter.contracts]]
+name = "core must not import gateway, execution, backtest, or dashboard"
+type = "forbidden"
+source_modules = ["src.core"]
+forbidden_modules = ["src.gateway", "src.execution", "src.backtest", "src.dashboard"]
+
+[[tool.importlinter.contracts]]
+name = "strategy must not import gateway, execution, or backtest"
+type = "forbidden"
+source_modules = ["src.strategy"]
+forbidden_modules = ["src.gateway", "src.execution", "src.backtest"]
+
+[[tool.importlinter.contracts]]
+name = "indicators must not import gateway, execution, backtest, or data"
+type = "forbidden"
+source_modules = ["src.indicators"]
+forbidden_modules = ["src.gateway", "src.execution", "src.backtest", "src.data"]
+
+[[tool.importlinter.contracts]]
+name = "gateway must not import backtest or execution"
+type = "forbidden"
+source_modules = ["src.gateway"]
+forbidden_modules = ["src.backtest", "src.execution"]
+
+# Uncommented by Feature 4.4 (Task 1.3) — src/execution/ package now exists.
+[[tool.importlinter.contracts]]
+name = "execution must not import backtest"
+type = "forbidden"
+source_modules = ["src.execution"]
+forbidden_modules = ["src.backtest"]
+
+[[tool.importlinter.contracts]]
+name = "backtest must not import gateway or execution"
+type = "forbidden"
+source_modules = ["src.backtest"]
+forbidden_modules = ["src.gateway", "src.execution"]
+
+[[tool.importlinter.contracts]]
+name = "dashboard must not import backtest"
+type = "forbidden"
+source_modules = ["src.dashboard"]
+forbidden_modules = ["src.backtest"]
+
+[[tool.importlinter.contracts]]
+name = "cli research must not import gateway"
+type = "forbidden"
+source_modules = ["src.cli.research"]
+forbidden_modules = ["src.gateway"]
+
+[[tool.importlinter.contracts]]
+name = "data.live must not import gateway or execution"
+type = "forbidden"
+source_modules = ["src.data.live"]
+forbidden_modules = ["src.gateway", "src.execution"]
+ignore_imports = [
+    # TYPE_CHECKING-guarded transitive chain only (no runtime dependency).
+    # GapFillCoordinator and FeedManager use LiveContext as a type annotation
+    # via `from __future__ import annotations` + `if TYPE_CHECKING:` guard.
+    # The actual LiveContext → gateway.gateway import is itself TYPE_CHECKING-only.
+    "src.data.live.gap_fill -> src.core.context",
+    "src.data.live.feed_manager -> src.core.context",
+]
