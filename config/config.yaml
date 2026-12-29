@@ -42,6 +42,7 @@ risk:
   reconciliation_policy: "halt_and_alert"     # "halt_and_alert" | "auto_adopt"
   price_cap_pct: 0.5                          # Max entry limit deviation from market (0.1-5.0%)
   entry_collar_pct: 2.0                       # Orders before the open: worst entry price relative to the last close (%)
+  liquidation_limit_steps_pct: [1.0, 3.0, 5.0]  # Kill switch: how far through the latest price, widened every 5 s until filled
 
 # Multi-strategy capital allocation
 capital:

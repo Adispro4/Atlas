@@ -50,6 +50,7 @@ risk:
   initial_equity_usd: 100000.0
   price_cap_pct: 0.5  # Max deviation of entry limit from market (0.1-5.0%)
   entry_collar_pct: 2.0  # Worst entry price for orders before the open, relative to the last close
+  liquidation_limit_steps_pct: [1.0, 3.0, 5.0]  # Kill switch: distance through the latest price (1-5 steps, 0.1-20.0%)
 
 capital:
   allocation_model: "weighted"
@@ -213,7 +214,7 @@ Exception: CLI display functions in `src/cli/` and entry point pre-logging boots
 ### Kill Switch (KS)
 | ID | Summary |
 |----|---------|
-| KS-01 | Cancel all + liquidate open positions |
+| KS-01 | Cancel all + liquidate open positions, and follow the orders until they fill |
 | KS-02 | HTMX dashboard button trigger |
 | KS-03 | Platform-conditional IPC (pipe/socket) + filesystem lockfile |
 | KS-04 | Auto-trigger on `kill_switch_max_drawdown_pct` breach (from HWM) |

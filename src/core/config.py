@@ -11,7 +11,7 @@ import os
 import re
 import sys
 from pathlib import Path
-from typing import Any, ClassVar, Literal
+from typing import Annotated, Any, ClassVar, Literal
 
 import yaml
 from dotenv import load_dotenv
@@ -201,6 +201,9 @@ class RiskConfig(BaseModel):
     initial_equity_usd: float = Field(default=100_000.0, gt=0)
     price_cap_pct: float = Field(default=0.5, ge=0.1, le=5.0)
     entry_collar_pct: float = Field(default=2.0, ge=0.1, le=20.0)
+    liquidation_limit_steps_pct: list[Annotated[float, Field(ge=0.1, le=20.0)]] = Field(
+        default=[1.0, 3.0, 5.0], min_length=1, max_length=5
+    )
     portfolio: PortfolioRiskConfig = Field(default_factory=PortfolioRiskConfig)
 
 

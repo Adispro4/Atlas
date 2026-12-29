@@ -25,7 +25,7 @@ import logging
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
-from typing import TYPE_CHECKING, Protocol
+from typing import TYPE_CHECKING, Any, Protocol
 from zoneinfo import ZoneInfo
 
 from src.core.const import KILL_SWITCH_DIR
@@ -50,6 +50,9 @@ _DOMAIN: dict[str, str] = {"domain": "[ORDER.MGMT]"}
 
 _ZERO: Decimal = Decimal("0")
 """Reusable zero constant for Decimal comparisons."""
+
+_LIQUIDATION_TIMEOUT_SECONDS: float = 35.0
+"""More than ``liquidate_all()`` can take: 5 s to send the orders and up to 5 steps of 5 s to follow them."""
 
 _ET = ZoneInfo("US/Eastern")
 """US/Eastern timezone for no-fly zone computation (handles DST automatically)."""
@@ -811,6 +814,9 @@ class KillSwitchMonitor:
         self._max_drawdown_pct: Decimal = to_execution_decimal(config.risk.kill_switch_max_drawdown_pct)
         self._gap_scenario_action: str = config.risk.gap_scenario_action
 
+        self._activated: bool = False
+        self._activation_over: asyncio.Event = asyncio.Event()
+
         # HWM tracking
         self._hwm: Decimal | None = initial_hwm
         self._last_valid_equity: Decimal | None = None
@@ -983,26 +989,35 @@ class KillSwitchMonitor:
             )
 
     async def _activate(self, trigger_source: str) -> None:
+        """Activate the kill switch. The process ends here."""
+        self._activated = True
+        try:
+            await self._carry_out_activation(trigger_source)
+        finally:
+            self._activation_over.set()
+
+    async def _carry_out_activation(self, trigger_source: str) -> None:
         """Execute the 6-step atomic liquidation protocol.
 
         Each step has an individual timeout.  Failure of any step
         (2 through 5) does NOT prevent subsequent steps — the protocol
-        always reaches Step 6 (lockfile + sys.exit).
+        always reaches Step 6 (sys.exit).
 
         Steps:
-          1. Set ``kill_switch_event`` (in-memory, no timeout).
+          1. Set ``kill_switch_event`` and create the lockfile, first of all, so
+             that a crash during the liquidation cannot lead to a restart.
           2. Global cancel via gateway (1s timeout).
-          3. Emergency liquidation orders (2s timeout).
+          3. Emergency liquidation: orders within 5s, then follow their fills.
           4. Persist state + incident journal (0.5s timeout).
           5. Telegram CRITICAL alert (0.5s timeout).
-          6. Create lockfile + ``sys.exit(1)`` (0.5s timeout).
+          6. ``sys.exit(1)``.
 
         If gateway is not CONNECTED, Steps 2-3 are skipped with
         CRITICAL log.
         """
         import sys as _sys
 
-        # ── Step 1: Set kill switch event ────────────────────────────
+        # ── Step 1: Set kill switch event, create lockfile ───────────
         self._kill_switch_event.set()
         logger.critical(
             "Kill switch ACTIVATED: trigger_source=%s",
@@ -1015,7 +1030,7 @@ class KillSwitchMonitor:
         # incident journal.  The lockfile already exists (trigger IS the
         # lockfile).  Drawdown-source triggers never reach _activate()
         # in dry run due to the monitoring-only guard.
-        if self._is_dry_run and trigger_source.startswith("trigger_"):
+        if self._is_dry_run:
             with contextlib.suppress(Exception):
                 self._state_persistence.write_risk_event(
                     strategy_name="*",
@@ -1025,6 +1040,12 @@ class KillSwitchMonitor:
                     severity="CRITICAL",
                 )
             _sys.exit(1)
+
+        try:
+            self._create_lockfile()
+            logger.critical("Kill switch: lockfile created", extra=_DOMAIN)
+        except Exception:
+            logger.critical("Kill switch: lockfile creation FAILED — proceeding", exc_info=True, extra=_DOMAIN)
 
         # Check gateway connection for Steps 2-3
         gateway_connected = self._gateway.is_connected
@@ -1050,17 +1071,17 @@ class KillSwitchMonitor:
                 extra=_DOMAIN,
             )
 
-        # ── Step 3: Emergency liquidation orders (2s timeout) ────────
+        # ── Step 3: Emergency liquidation ────────────────────────────
         if gateway_connected:
             try:
                 await asyncio.wait_for(
                     self._execution_manager.liquidate_all(),
-                    timeout=2.0,
+                    timeout=_LIQUIDATION_TIMEOUT_SECONDS,
                 )
                 logger.critical("Kill switch Step 3: emergency liquidation complete", extra=_DOMAIN)
             except Exception:
                 logger.critical(
-                    "Kill switch Step 3: emergency liquidation FAILED — proceeding to Step 4",
+                    "Kill switch Step 3: emergency liquidation FAILED or not finished — proceeding to Step 4",
                     exc_info=True,
                     extra=_DOMAIN,
                 )
@@ -1119,17 +1140,7 @@ class KillSwitchMonitor:
                     extra=_DOMAIN,
                 )
 
-        # ── Step 6: Create lockfile + sys.exit(1) ────────────────────
-        try:
-            self._create_lockfile()
-            logger.critical("Kill switch Step 6: lockfile created", extra=_DOMAIN)
-        except Exception:
-            logger.critical(
-                "Kill switch Step 6: lockfile creation FAILED — exiting anyway",
-                exc_info=True,
-                extra=_DOMAIN,
-            )
-
+        # ── Step 6: sys.exit(1) ──────────────────────────────────────
         _sys.exit(1)
 
     def _create_lockfile(self) -> None:
@@ -1297,9 +1308,16 @@ class KillSwitchMonitor:
         is cancelled — single trigger failure does NOT activate the
         kill switch.
 
-        Runs until the kill switch event is set (either by a trigger,
-        by drawdown evaluation, or by an external caller).
+        Runs until the kill switch event is set. If other code set it, this
+        still activates the kill switch, so that positions are closed
+        whoever pulled it.
         """
+        await self._watch()
+        if not self._activated:
+            await self._activate(trigger_source="external")
+
+    async def _watch(self) -> None:
+        """Wait for a trigger, a threshold breach or the event, whichever comes first."""
         # ── Start trigger tasks ──────────────────────────────────────
         trigger_tasks: dict[asyncio.Task[None], int] = {}
         for idx, trigger in enumerate(self._triggers):
@@ -1315,7 +1333,9 @@ class KillSwitchMonitor:
             name="ks_eval_loop",
         )
 
-        all_tasks: set[asyncio.Task[None]] = {*trigger_tasks, eval_task}
+        event_task: asyncio.Task[Any] = asyncio.create_task(self._kill_switch_event.wait(), name="ks_event")
+
+        all_tasks: set[asyncio.Task[Any]] = {*trigger_tasks, eval_task, event_task}
 
         try:
             while not self._kill_switch_event.is_set() and all_tasks:
@@ -1327,9 +1347,7 @@ class KillSwitchMonitor:
                 for completed in done:
                     all_tasks.discard(completed)
 
-                    if completed is eval_task:
-                        # Evaluation loop exited — kill switch was set
-                        # inside _evaluate_drawdown via _activate
+                    if completed in {event_task, eval_task}:
                         continue
 
                     # Trigger task completed
@@ -1355,6 +1373,10 @@ class KillSwitchMonitor:
                             extra=_DOMAIN,
                         )
                         await self._activate(trigger_source=f"trigger_{trigger_idx}")
+
+            if self._activated:
+                # The evaluation loop may be carrying it out, so do not cancel that yet.
+                await self._activation_over.wait()
 
         finally:
             # Clean up remaining tasks
@@ -1423,7 +1445,15 @@ class KillSwitchMonitor:
             if self._on_equity is not None:
                 self._on_equity(equity)
             self.equity_known.set()
-            await self._evaluate_drawdown(equity)
+            try:
+                await self._evaluate_drawdown(equity)
+            except Exception:
+                logger.critical(
+                    "The loss limits could not be checked — trying again in %.0f s",
+                    self._evaluation_interval_seconds,
+                    exc_info=True,
+                    extra=_DOMAIN,
+                )
 
             await asyncio.sleep(self._evaluation_interval_seconds)
 

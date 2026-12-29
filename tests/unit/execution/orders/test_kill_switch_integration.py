@@ -147,12 +147,11 @@ class TestBootSequenceWithKillSwitch:
             task = asyncio.create_task(monitor.run())
             await asyncio.sleep(0.2)  # Let eval loop tick once
             assert not task.done()  # Still running
-            ks_event.set()  # Force exit
-            await asyncio.sleep(0.3)
-            if not task.done():
-                task.cancel()
-                with contextlib.suppress(asyncio.CancelledError):
-                    await task
+            assert not ks_event.is_set()
+            assert not task.done()
+            task.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await task
 
         asyncio.run(_run())
 
@@ -163,12 +162,11 @@ class TestBootSequenceWithKillSwitch:
         async def _run() -> None:
             task = asyncio.create_task(monitor.run())
             await asyncio.sleep(1.5)  # Enough for at least one eval cycle
-            ks_event.set()
-            await asyncio.sleep(0.3)
-            if not task.done():
-                task.cancel()
-                with contextlib.suppress(asyncio.CancelledError):
-                    await task
+            assert not ks_event.is_set()
+            assert not task.done()
+            task.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await task
 
         asyncio.run(_run())
         assert equity_provider.get_equity.call_count >= 1

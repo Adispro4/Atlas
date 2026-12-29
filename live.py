@@ -36,7 +36,7 @@ logger = logging.getLogger(__name__)
 
 _DOMAIN: dict[str, str] = {"domain": "[SYSTEM.CORE]"}
 
-_KILL_SWITCH_EXIT_TIMEOUT_SECONDS = 15.0
+_KILL_SWITCH_EXIT_TIMEOUT_SECONDS = 45.0
 """Longest wait for the kill switch to finish liquidating before disconnecting."""
 
 

@@ -13,6 +13,7 @@ Tests verify:
 from __future__ import annotations
 
 import asyncio
+import contextlib
 from datetime import UTC, datetime
 from decimal import Decimal
 from typing import TYPE_CHECKING, Any
@@ -967,13 +968,15 @@ class TestKillSwitchMonitorRun:
             # we cancel after a short delay.
             run_task = asyncio.create_task(monitor.run())
             await asyncio.sleep(0.5)
-            ks_event.set()  # Force exit
-            await asyncio.wait_for(run_task, timeout=3.0)
+            assert not ks_event.is_set()
+            assert not run_task.done()
+            run_task.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await run_task
 
         with caplog.at_level(logging.ERROR, logger="src.execution.orders.risk"):
             asyncio.run(_run())
 
-        # Kill switch was set by us, not by the trigger exception
         assert any("trigger" in r.message.lower() and "RuntimeError" in r.message for r in caplog.records)
 
     def test_invalid_equity_skipped_evaluation(self, caplog: Any) -> None:
@@ -990,8 +993,11 @@ class TestKillSwitchMonitorRun:
         async def _run() -> None:
             run_task = asyncio.create_task(monitor.run())
             await asyncio.sleep(1.5)  # Let one eval cycle run
-            ks_event.set()  # Force exit
-            await asyncio.wait_for(run_task, timeout=3.0)
+            assert not ks_event.is_set()
+            assert not run_task.done()
+            run_task.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await run_task
 
         with caplog.at_level(logging.WARNING, logger="src.execution.orders.risk"):
             asyncio.run(_run())
@@ -1014,8 +1020,11 @@ class TestKillSwitchMonitorRun:
         async def _run() -> None:
             run_task = asyncio.create_task(monitor.run())
             await asyncio.sleep(1.5)
-            ks_event.set()
-            await asyncio.wait_for(run_task, timeout=3.0)
+            assert not ks_event.is_set()
+            assert not run_task.done()
+            run_task.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await run_task
 
         with caplog.at_level(logging.WARNING, logger="src.execution.orders.risk"):
             asyncio.run(_run())
@@ -1039,13 +1048,29 @@ class TestKillSwitchMonitorRun:
         async def _run() -> None:
             run_task = asyncio.create_task(monitor.run())
             await asyncio.sleep(1.5)  # one eval cycle
-            ks_event.set()
-            await asyncio.wait_for(run_task, timeout=3.0)
+            assert not ks_event.is_set()
+            assert not run_task.done()
+            run_task.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await run_task
 
         with caplog.at_level(logging.ERROR, logger="src.execution.orders.risk"):
             asyncio.run(_run())
 
         assert any("consecutive failures" in r.message.lower() for r in caplog.records)
+
+    def test_failed_loss_check_is_tried_again(self, caplog: Any) -> None:
+        """An error while checking the limits must not end the monitoring."""
+        from unittest.mock import AsyncMock
+
+        monitor, _, _, _ = _make_monitor(initial_hwm=Decimal("100000"), evaluation_interval=1.0)
+        monitor._evaluate_drawdown = AsyncMock(side_effect=[RuntimeError("disk full"), SystemExit(1)])  # type: ignore[method-assign]
+
+        with pytest.raises(SystemExit):
+            asyncio.run(asyncio.wait_for(monitor.run(), timeout=5.0))
+
+        assert monitor._evaluate_drawdown.await_count == 2
+        assert "could not be checked" in caplog.text
 
     def test_is_active_property(self) -> None:
         """is_active is False before activation, True after."""
@@ -1113,6 +1138,20 @@ class TestActivateProtocol:
         monitor._gateway.request_emergency_global_cancel.assert_called_once()
         monitor._execution_manager.liquidate_all.assert_called_once()
         sp.write_risk_event.assert_called_once()
+
+    def test_lockfile_exists_before_the_liquidation(self, tmp_path: Path) -> None:
+        """A crash during the liquidation must still keep Atlas from starting again."""
+        monitor, _, _, _ = _make_monitor(initial_hwm=Decimal("100000"))
+        monitor._gateway.is_connected = True
+        seen: list[list[str]] = []
+
+        async def liquidate() -> None:
+            seen.append([path.name for path in (tmp_path / "data").iterdir()])
+
+        monitor._execution_manager.liquidate_all = liquidate
+        with pytest.raises(SystemExit):
+            asyncio.run(monitor._activate("test_trigger"))
+        assert seen == [["KILLSWITCH_PAPER"]]
 
     def test_step2_timeout_proceeds_to_step3(self) -> None:
         """Step 2 (global cancel) timeout → CRITICAL log, Step 3 still called."""

@@ -82,18 +82,21 @@ Where `{MODE}` is `LIVE`, `PAPER`, or `DRY_RUN` matching `config.yaml → ibkr.t
 Only the lockfile is built today. The pipe and socket triggers are still planned.
 
 ### Atomic Liquidation Protocol (on trigger from ANY source)
-1. Set `kill_switch_active` flag. All signal processing halts.
+1. Set `kill_switch_active` flag and create the lockfile. All signal processing halts, and a crash from here on cannot restart trading.
 2. `reqGlobalCancel()` — cancel ALL working orders.
-3. Submit emergency liquidation for every open position (see §5).
+3. Submit emergency liquidation for every open position and follow it until filled (see §5).
 4. Persist final state to `audit.sqlite` + `logs/incidents/`.
 5. CRITICAL Telegram alert with full position summary.
 6. `sys.exit(1)`. Lockfile remains — prevents auto-restart.
+
+Without a connection to TWS, steps 2 and 3 are skipped: the stops and targets keep working at the broker, and the operator closes the positions in TWS.
 
 ### Rules
 - Monitor BOTH mechanisms concurrently as independent asyncio tasks.
 - No order submission after kill switch flag set (even for arriving fills).
 - Operator must manually delete lockfile to re-enable.
-- Execute liquidation within 5 seconds. If any step hangs, proceed regardless.
+- Send every liquidation order within 5 seconds. If any step hangs, proceed regardless. Following the orders until they fill may take longer (`_LIQUIDATION_TIMEOUT_SECONDS`).
+- Any code that sets the kill switch event gets the full protocol: `KillSwitchMonitor` waits for the event too.
 - Gap scenario (KS-05): first tick already breaches threshold → immediate flatten, no grace.
 
 ### Dry Run Mode
@@ -187,10 +190,12 @@ Only the lockfile is built today. The pipe and socket triggers are still planned
 - Between 09:25 and 09:30 nothing is sent or cancelled (`too_close_to_the_open`).
 
 ### Emergency Liquidation — Tiered Slippage Collar
-1. **Market-with-Protection** (`MKT PRT`) if exchange supports it.
-2. **Aggressive Limit** (1% from top-of-book) as fallback.
+1. **Aggressive limit** for stocks: 1% through the latest price, or through the average entry price if no price is known. IBKR documents `MKT PRT` for futures, not for stocks.
+2. While it does not fill, the limit of the same order moves every 5 seconds through `risk.liquidation_limit_steps_pct` (default 1%, 3%, 5%). A wide limit still fills at the market price. The reasons are in `docs/design-notes.md` #31.
+3. While the market is closed nobody moves the limit, so the order starts at the last step, good till cancelled.
 - NEVER submit raw uncollared `MKT` orders for emergencies.
-- Cancel all working orders BEFORE submitting liquidation orders.
+- Cancel all working orders BEFORE submitting liquidation orders, and wait up to 2 seconds for the cancels, so that a stop that just filled is not sold twice.
+- Orders that have not filled at the end keep working at the broker. The log names the open positions.
 - Log every emergency order at CRITICAL with collar price and order type.
 
 ---

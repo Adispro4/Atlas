@@ -386,8 +386,8 @@ class TestProperty6KillSwitchSupremacy:
 
         asyncio.run(em.liquidate_all())
 
-        emergency_calls = [c for c in gw.calls if c[0] == "emergency_order"]
-        assert len(emergency_calls) == 1
+        emergency_ids = {c[1] for c in gw.calls if c[0] == "emergency_order"}
+        assert len(emergency_ids) == 1
 
 
 # ══════════════════════════════════════════════════════════════════════════════

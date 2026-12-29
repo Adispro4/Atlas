@@ -183,7 +183,7 @@ class TestExecutionManagerStrategyRegistry:
 
 
 # ══════════════════════════════════════════════════════════════════════════════
-# _build_emergency_order tests (Feature 5.4, Task 11.3)
+# build_emergency_order tests (Feature 5.4, Task 11.3)
 # ══════════════════════════════════════════════════════════════════════════════
 
 _ZERO = Decimal("0")
@@ -219,14 +219,14 @@ def _make_pos(
 
 
 class TestBuildEmergencyOrder:
-    """Tests for ExecutionManager._build_emergency_order() per-asset collar logic."""
+    """Tests for ExecutionManager.build_emergency_order() per-asset collar logic."""
 
-    def test_stk_produces_mkt_prt(self, tmp_path: Path) -> None:
-        """STK position produces MKT PRT order with correct contract."""
+    def test_stk_produces_lmt_99pct(self, tmp_path: Path) -> None:
+        """STK SELL produces LMT at 1% below reference: IBKR has no MKT PRT for stocks."""
         em = _make_em(tmp_path)
         pos = _make_pos(sec_type="STK", symbol="AAPL", avg_entry_price=Decimal("150"))
-        contract, order = em._build_emergency_order(pos, "SELL", Decimal("100"))
-        assert order.orderType == "MKT PRT"
+        contract, order = em.build_emergency_order(pos, "SELL", Decimal("100"))
+        assert (order.orderType, order.lmtPrice) == ("LMT", 148.5)
         assert contract.secType == "STK"
         assert contract.symbol == "AAPL"
 
@@ -234,7 +234,7 @@ class TestBuildEmergencyOrder:
         """FUT SELL produces LMT at 1% below reference (0.99)."""
         em = _make_em(tmp_path)
         pos = _make_pos(sec_type="FUT", symbol="ES", avg_entry_price=Decimal("5000"))
-        contract, order = em._build_emergency_order(pos, "SELL", Decimal("2"))
+        contract, order = em.build_emergency_order(pos, "SELL", Decimal("2"))
         assert order.orderType == "LMT"
         assert contract.secType == "FUT"
         expected_price = float(Decimal("5000") * Decimal("0.99"))
@@ -246,7 +246,7 @@ class TestBuildEmergencyOrder:
         pos = _make_pos(
             sec_type="FUT", symbol="ES", avg_entry_price=Decimal("5000"), side="SHORT", quantity=Decimal("-2")
         )
-        contract, order = em._build_emergency_order(pos, "BUY", Decimal("2"))
+        contract, order = em.build_emergency_order(pos, "BUY", Decimal("2"))
         assert order.orderType == "LMT"
         expected_price = float(Decimal("5000") * Decimal("1.01"))
         assert order.lmtPrice == expected_price
@@ -255,7 +255,7 @@ class TestBuildEmergencyOrder:
         """OPT SELL produces LMT at 2% below reference (0.98)."""
         em = _make_em(tmp_path)
         pos = _make_pos(sec_type="OPT", symbol="AAPL", avg_entry_price=Decimal("5.00"))
-        contract, order = em._build_emergency_order(pos, "SELL", Decimal("10"))
+        contract, order = em.build_emergency_order(pos, "SELL", Decimal("10"))
         assert order.orderType == "LMT"
         assert contract.secType == "OPT"
         expected_price = float(Decimal("5.00") * Decimal("0.98"))
@@ -267,7 +267,7 @@ class TestBuildEmergencyOrder:
         pos = _make_pos(
             sec_type="OPT", symbol="AAPL", avg_entry_price=Decimal("5.00"), side="SHORT", quantity=Decimal("-10")
         )
-        contract, order = em._build_emergency_order(pos, "BUY", Decimal("10"))
+        contract, order = em.build_emergency_order(pos, "BUY", Decimal("10"))
         assert order.orderType == "LMT"
         expected_price = float(Decimal("5.00") * Decimal("1.02"))
         assert order.lmtPrice == expected_price
@@ -276,7 +276,7 @@ class TestBuildEmergencyOrder:
         """CASH position produces MKT PRT order."""
         em = _make_em(tmp_path)
         pos = _make_pos(sec_type="CASH", symbol="EUR", avg_entry_price=Decimal("1.0850"))
-        contract, order = em._build_emergency_order(pos, "SELL", Decimal("100000"))
+        contract, order = em.build_emergency_order(pos, "SELL", Decimal("100000"))
         assert order.orderType == "MKT PRT"
         assert contract.secType == "CASH"
 
@@ -287,7 +287,7 @@ class TestBuildEmergencyOrder:
         em = _make_em(tmp_path)
         pos = _make_pos(sec_type="BOND", symbol="GOVT", avg_entry_price=Decimal("100"))
         with caplog.at_level(logging.WARNING, logger="src.execution.orders.execution"):
-            contract, order = em._build_emergency_order(pos, "SELL", Decimal("50"))
+            contract, order = em.build_emergency_order(pos, "SELL", Decimal("50"))
         assert order.orderType == "LMT"
         expected_price = float(Decimal("100") * Decimal("0.99"))
         assert order.lmtPrice == expected_price
@@ -298,7 +298,7 @@ class TestBuildEmergencyOrder:
         em = _make_em(tmp_path)
         for sec_type in ("STK", "FUT", "OPT", "CASH"):
             pos = _make_pos(sec_type=sec_type, avg_entry_price=Decimal("100"))
-            _, order = em._build_emergency_order(pos, "SELL", Decimal("10"))
+            _, order = em.build_emergency_order(pos, "SELL", Decimal("10"))
             assert order.tif == "GTC", f"tif wrong for {sec_type}"
 
     def test_all_orders_have_transmit_true(self, tmp_path: Path) -> None:
@@ -306,7 +306,7 @@ class TestBuildEmergencyOrder:
         em = _make_em(tmp_path)
         for sec_type in ("STK", "FUT", "OPT", "CASH"):
             pos = _make_pos(sec_type=sec_type, avg_entry_price=Decimal("100"))
-            _, order = em._build_emergency_order(pos, "SELL", Decimal("10"))
+            _, order = em.build_emergency_order(pos, "SELL", Decimal("10"))
             assert order.transmit is True, f"transmit wrong for {sec_type}"
 
     def test_contract_exchange_and_currency(self, tmp_path: Path) -> None:
@@ -314,7 +314,7 @@ class TestBuildEmergencyOrder:
         em = _make_em(tmp_path)
         for sec_type in ("STK", "FUT", "OPT", "CASH"):
             pos = _make_pos(sec_type=sec_type, symbol="TEST")
-            contract, _ = em._build_emergency_order(pos, "SELL", Decimal("10"))
+            contract, _ = em.build_emergency_order(pos, "SELL", Decimal("10"))
             assert contract.exchange == "SMART", f"exchange wrong for {sec_type}"
             assert contract.currency == "USD", f"currency wrong for {sec_type}"
 
@@ -361,7 +361,7 @@ class TestLiquidateAllEnhanced:
         asyncio.run(em.liquidate_all())
 
         # 3 positions → 3 emergency orders
-        assert em._gateway.place_emergency_order.call_count == 3
+        assert len({call.args[0] for call in em._gateway.place_emergency_order.call_args_list}) == 3
 
         # Verify each call got a real contract (not None)
         for call in em._gateway.place_emergency_order.call_args_list:
@@ -387,7 +387,7 @@ class TestLiquidateAllEnhanced:
         asyncio.run(em.liquidate_all())
 
         # Only 1 order (AAPL), not 2
-        assert em._gateway.place_emergency_order.call_count == 1
+        assert len({call.args[0] for call in em._gateway.place_emergency_order.call_args_list}) == 1
 
     def test_audit_row_reflects_actual_order_type(self, tmp_path: Path) -> None:
         """Audit row order_type uses the actual order type (LMT for FUT, not hardcoded MKT PRT)."""

@@ -411,3 +411,15 @@ The strategy receives the same `pd.DataFrame` with the same UTC DatetimeIndex an
 `risk.price_cap_pct` (0.5%, both sides) still applies to entries sent during trading hours.
 
 **Next.** Buy-stop entries, for breakout strategies, will need their own check: a stop price is on the expensive side by design. See roadmap 9.10.
+
+---
+
+## 31. How the Kill Switch Closes Positions
+
+**Built on 29 December 2026.** Whether to widen the limit is a question put to Adam. `risk.liquidation_limit_steps_pct: [1.0]` turns it off.
+
+- Stocks are closed with a limit order 1% through the latest price, not with `MKT PRT`. IBKR documents `MKT PRT` for futures and not for stocks.
+- If the order does not fill in 5 seconds, its limit moves to 3%, then 5%. It is always the same order, so it cannot fill twice.
+- While the market is closed, the order starts at 5% and waits for the open.
+
+**Why.** A sell limit 5% below the market still sells at the market price. The limit only says what is unacceptable. Without a paid data subscription the latest price can be 15 minutes old, and the kill switch fires when prices move fast, so a fixed 1% could leave a position open after its stops were cancelled. A plain market order has no worst price and stays forbidden.

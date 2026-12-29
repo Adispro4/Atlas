@@ -793,6 +793,7 @@ class ExecutionManager:
         self._audit_conn: sqlite3.Connection | None = None
 
         self._changer = PositionChanger(self, price_provider)
+        self._price_provider = price_provider
         self._trading_hours = trading_hours
         self._order_waiters: set[asyncio.Event] = set()
 
@@ -2838,245 +2839,118 @@ class ExecutionManager:
 
     # ── Emergency liquidation ────────────────────────────────────────────
 
-    def _build_emergency_order(
-        self,
-        pos: VirtualPosition,
-        action: str,
-        qty: Decimal,
-    ) -> tuple[object, object]:
-        """Build an ibapi (Contract, Order) pair for emergency liquidation.
+    def is_market_open(self, symbol: str) -> bool:
+        """Whether *symbol* trades now. ``True`` if its hours are not known."""
+        return self._trading_hours is None or self._trading_hours.is_within_rth(symbol, datetime.now(UTC))
 
-        Determines order type and collar width from ``pos.sec_type``:
-          - ``"STK"``: ``MKT PRT`` (Market-with-Protection), no limit price.
-          - ``"FUT"``: ``LMT`` at 1% adverse collar.
-          - ``"OPT"``: ``LMT`` at 2% adverse collar.
-          - ``"CASH"``: ``MKT PRT``, no limit price.
-          - Unknown: ``LMT`` at 1% collar + WARNING log.
+    def allocate_emergency_order_id(self) -> int:
+        """An ID for a liquidation order. Raises ``RuntimeError`` without a dispenser."""
+        if self._order_id_dispenser is None:
+            raise RuntimeError("no order ID dispenser")
+        (order_id,) = self._order_id_dispenser.allocate(count=1)
+        return order_id
 
-        Reference price is ``pos.avg_entry_price`` (fallback when no
-        live mark-to-market is available).
+    def build_emergency_order(
+        self, pos: VirtualPosition, action: str, qty: Decimal, through: Decimal = Decimal("0.01")
+    ) -> tuple[Any, Any]:
+        """Build the ibapi contract and order that close *pos*.
 
-        Parameters
-        ----------
-        pos : VirtualPosition
-            The open position to liquidate.
-        action : str
-            ``"BUY"`` or ``"SELL"``.
-        qty : Decimal
-            Unsigned absolute quantity for the emergency order.
-
-        Returns
-        -------
-        tuple[object, object]
-            ``(ibapi_contract, ibapi_order)`` ready for
-            ``gateway.place_emergency_order()``.
+        A limit order *through* the latest price, given as a fraction. The
+        average entry price stands in for an unknown latest price. Options
+        use at least 2%. Forex uses ``MKT PRT``, which has no limit price.
         """
         from ibapi.contract import Contract
         from ibapi.order import Order
 
-        # ── Build ibapi Contract ─────────────────────────────────────
         contract = Contract()
         contract.symbol = pos.symbol
         contract.secType = pos.sec_type
         contract.exchange = "SMART"
         contract.currency = "USD"
 
-        # ── Determine order type and collar ──────────────────────────
-        reference_price = pos.avg_entry_price
-        order_type: str
-        limit_price: Decimal | None = None
+        if pos.sec_type not in {"STK", "FUT", "OPT", "CASH"}:
+            logger.warning("Emergency order: unrecognized sec_type=%r for %s", pos.sec_type, pos.symbol, extra=_DOMAIN)
 
-        if pos.sec_type == "STK":
-            order_type = "MKT PRT"
-        elif pos.sec_type == "FUT":
-            order_type = "LMT"
-            limit_price = reference_price * Decimal("0.99") if action == "SELL" else reference_price * Decimal("1.01")
-        elif pos.sec_type == "OPT":
-            order_type = "LMT"
-            limit_price = reference_price * Decimal("0.98") if action == "SELL" else reference_price * Decimal("1.02")
-        elif pos.sec_type == "CASH":
-            order_type = "MKT PRT"
-        else:
-            # Unknown sec_type — default to LMT at 1% collar
-            logger.warning(
-                "Emergency order: unrecognized sec_type=%r for %s — defaulting to LMT at 1%% collar",
-                pos.sec_type,
-                pos.symbol,
-                extra=_DOMAIN,
-            )
-            order_type = "LMT"
-            limit_price = reference_price * Decimal("0.99") if action == "SELL" else reference_price * Decimal("1.01")
-
-        # ── Build ibapi Order ────────────────────────────────────────
         order = Order()
         order.action = action
         order.totalQuantity = float(qty)
-        order.orderType = order_type
         order.tif = "GTC"
         order.transmit = True
-        if limit_price is not None:
+        limit_price: Decimal | None = None
+        if pos.sec_type == "CASH":
+            order.orderType = "MKT PRT"
+        else:
+            if pos.sec_type == "OPT":
+                through = max(through, Decimal("0.02"))
+            latest = self._price_provider.get_last_price(pos.symbol) if self._price_provider is not None else None
+            reference = latest or pos.avg_entry_price
+            limit_price = to_tick(reference * (1 - through if action == "SELL" else 1 + through))
+            order.orderType = "LMT"
             order.lmtPrice = float(limit_price)
 
-        # ── Log at CRITICAL ──────────────────────────────────────────
-        collar_str = f"{float(limit_price):.4f}" if limit_price is not None else "N/A"
         logger.critical(
             "Emergency order built: symbol=%s sec_type=%s action=%s qty=%s order_type=%s collar_price=%s",
             pos.symbol,
             pos.sec_type,
             action,
             qty,
-            order_type,
-            collar_str,
+            order.orderType,
+            limit_price if limit_price is not None else "N/A",
             extra=_DOMAIN,
         )
-
         return contract, order
 
+    def record_emergency_order(self, order_id: int, strategy_name: str, pos: VirtualPosition, order: Any) -> None:
+        """Write a liquidation order to the audit database. A failure must not stop the liquidation."""
+        self._order_sec_types[order_id] = pos.sec_type
+        if self._audit_db_path is None:
+            return
+        now_iso = datetime.now(UTC).isoformat()
+        try:
+            conn = self._get_audit_conn()
+            conn.execute(
+                "INSERT INTO order_audit "
+                "(order_id, strategy_name, symbol, action, order_type, quantity, limit_price, status, "
+                "remaining_qty, timeframe, rebalance_id, created_at, last_updated_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, 'PENDING_SUBMIT', ?, 'emergency', NULL, ?, ?)",
+                (
+                    order_id,
+                    strategy_name,
+                    pos.symbol,
+                    order.action,
+                    order.orderType,
+                    order.totalQuantity,
+                    order.lmtPrice if order.orderType == "LMT" else None,
+                    order.totalQuantity,
+                    now_iso,
+                    now_iso,
+                ),
+            )
+            conn.commit()
+        except sqlite3.Error:
+            logger.critical("Emergency: audit write failed for order_id=%d", order_id, exc_info=True, extra=_DOMAIN)
+
+    def record_emergency_limit(self, order_id: int, order: Any) -> None:
+        """Write the new limit price of a liquidation order to the audit database."""
+        try:
+            conn = self._get_audit_conn()
+            conn.execute(
+                "UPDATE order_audit SET limit_price = ?, last_updated_at = ? WHERE order_id = ?",
+                (order.lmtPrice, datetime.now(UTC).isoformat(), order_id),
+            )
+            conn.commit()
+        except sqlite3.Error:
+            logger.critical("Emergency: audit write failed for order_id=%d", order_id, exc_info=True, extra=_DOMAIN)
+
     async def liquidate_all(self) -> None:
-        """Emergency liquidation — cancel all orders + flatten all positions.
+        """Cancel every order and close every position. Only for the kill switch, and never raises.
 
-        Called by the kill switch mechanism (Feature 5.4).  The entire
-        sequence is wrapped in a 5-second timeout budget.
-
-        Protocol:
-          1. Set ``_liquidation_in_progress`` flag.
-          2. Call ``gateway.request_emergency_global_cancel()``.
-          3. For each open position: submit emergency liquidation order
-             via ``gateway.place_emergency_order()``.
-          4. Log CRITICAL summary.
-
-        Uses ``place_emergency_order()`` which bypasses the kill switch
-        guard (the kill switch IS the trigger for this path).
+        Nothing else can send an order afterwards, for the rest of the process.
         """
-        import asyncio as _aio
+        from src.execution.orders.liquidation import Liquidation
 
         self._liquidation_in_progress = True
-        submitted_ids: list[int] = []
-        remaining_positions: list[str] = []
-
-        async def _do_liquidation() -> None:
-            # ── Step 1: Global cancel ────────────────────────────────
-            try:
-                await self._gateway.request_emergency_global_cancel()
-                logger.critical("Emergency: global cancel sent", extra=_DOMAIN)
-            except Exception:
-                logger.critical(
-                    "Emergency: global cancel FAILED — aborting liquidation",
-                    exc_info=True,
-                    extra=_DOMAIN,
-                )
-                return
-
-            # ── Step 2: Liquidate each open position ─────────────────
-            all_positions = self._ledger.get_all_positions()
-            for strat_name, symbols in all_positions.items():
-                for sym, pos in symbols.items():
-                    if pos.quantity == _ZERO:
-                        continue
-
-                    remaining_positions.append(f"{strat_name}/{sym}")
-
-                    # Determine action: LONG → SELL, SHORT → BUY
-                    action = "SELL" if pos.quantity > _ZERO else "BUY"
-                    qty = abs(pos.quantity)
-
-                    # Allocate order ID
-                    if self._order_id_dispenser is None:
-                        logger.critical(
-                            "Emergency: no OrderIdDispenser — cannot allocate ID for %s/%s",
-                            strat_name,
-                            sym,
-                            extra=_DOMAIN,
-                        )
-                        continue
-                    (order_id,) = self._order_id_dispenser.allocate(count=1)
-
-                    # Build emergency order via per-asset collar logic (Feature 5.4)
-                    ibapi_contract, order = self._build_emergency_order(pos, action, qty)
-
-                    # Write-ahead audit row
-                    if self._audit_db_path is not None:
-                        now_iso = datetime.now(UTC).isoformat()
-                        try:
-                            conn = self._get_audit_conn()
-                            conn.execute(
-                                "INSERT INTO order_audit "
-                                "(order_id, strategy_name, symbol, action, order_type, "
-                                "quantity, status, remaining_qty, timeframe, "
-                                "rebalance_id, created_at, last_updated_at) "
-                                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                                (
-                                    order_id,
-                                    strat_name,
-                                    sym,
-                                    action,
-                                    order.orderType,
-                                    float(qty),
-                                    "PENDING_SUBMIT",
-                                    float(qty),
-                                    "emergency",
-                                    None,
-                                    now_iso,
-                                    now_iso,
-                                ),
-                            )
-                            conn.commit()
-                        except sqlite3.Error:
-                            logger.critical(
-                                "Emergency: audit write failed for order_id=%d %s/%s",
-                                order_id,
-                                strat_name,
-                                sym,
-                                exc_info=True,
-                                extra=_DOMAIN,
-                            )
-
-                    # Submit emergency order
-                    try:
-                        await self._gateway.place_emergency_order(
-                            order_id,
-                            ibapi_contract,
-                            order,
-                        )
-                        submitted_ids.append(order_id)
-                        remaining_positions.pop()
-                        logger.critical(
-                            "Emergency order submitted: order_id=%d strategy=%s symbol=%s action=%s qty=%s",
-                            order_id,
-                            strat_name,
-                            sym,
-                            action,
-                            qty,
-                            extra=_DOMAIN,
-                        )
-                    except Exception:
-                        logger.critical(
-                            "Emergency order FAILED: order_id=%d strategy=%s symbol=%s",
-                            order_id,
-                            strat_name,
-                            sym,
-                            exc_info=True,
-                            extra=_DOMAIN,
-                        )
-
-        # ── Execute with 5-second budget ─────────────────────────────
-        try:
-            await _aio.wait_for(_do_liquidation(), timeout=5.0)
-        except TimeoutError:
-            logger.critical(
-                "Emergency liquidation TIMED OUT (5s budget). Submitted: %d orders. Remaining: %s",
-                len(submitted_ids),
-                remaining_positions,
-                extra=_DOMAIN,
-            )
-
-        # ── Summary ──────────────────────────────────────────────────
-        logger.critical(
-            "Emergency liquidation complete. Submitted: %d orders, remaining positions: %s",
-            len(submitted_ids),
-            remaining_positions if remaining_positions else "none",
-            extra=_DOMAIN,
-        )
+        await Liquidation(self, self._gateway, self._config.risk.liquidation_limit_steps_pct).run()
 
 
 def _map_ibapi_status(status: str) -> str:

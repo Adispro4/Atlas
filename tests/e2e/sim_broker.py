@@ -147,6 +147,7 @@ class SimBroker:
         self.market_open = False
         self.calls: list[str] = []
         self.sent: list[SimOrder] = []
+        self.moved_limits: list[tuple[str, float]] = []
 
     # ── Installing in place of the network ───────────────────────────────
 
@@ -371,8 +372,9 @@ class SimBroker:
                 code, text = self.faults.reject_orders
                 self._send(client, "error", order_id, 0, code, text)
                 return
-            if order_id in self.orders:
-                self._send(client, "error", order_id, 0, 103, "Duplicate order id")
+            existing = self.orders.get(order_id)
+            if existing is not None:
+                self._modify(client, existing, order)
                 return
             new = SimOrder(order_id, client.clientId, next(self._perm_ids), copy(contract), copy(order))
             new.order.orderId = order_id
@@ -390,6 +392,21 @@ class SimBroker:
             if self.market_open:
                 for symbol in {m.symbol for m in group}:
                     self._match(symbol)
+
+    def _modify(self, client: Any, existing: SimOrder, order: Any) -> None:
+        """The same order ID again changes the order, if the same client sends it and it still works."""
+        same = (existing.client_id, existing.order.action, existing.order.orderType)
+        if same != (client.clientId, order.action, order.orderType):
+            self._send(client, "error", existing.order_id, 0, 103, "Duplicate order id")
+        elif not existing.working:
+            self._send(client, "error", existing.order_id, 0, 104, "Cannot modify a filled order.")
+        else:
+            existing.order = copy(order)
+            existing.order.orderId = existing.order_id
+            self.moved_limits.append((existing.symbol, order.lmtPrice))
+            self._report(existing)
+            if self.market_open:
+                self._match(existing.symbol)
 
     def _family(self, order: SimOrder) -> list[SimOrder]:
         """Held-back orders released when *order* is transmitted: its parent and siblings."""
@@ -427,6 +444,8 @@ class SimBroker:
         with self._lock:
             if not self.faults.ignore_cancels:
                 for order in list(self.orders.values()):
+                    if order.working and order.order.orderType == "STP" and self.faults.fill_when_cancelled:
+                        self._fill(order, order.remaining, float(order.order.auxPrice))
                     if order.working:
                         self._cancel(order)
 

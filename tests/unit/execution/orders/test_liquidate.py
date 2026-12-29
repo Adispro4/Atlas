@@ -9,7 +9,7 @@ Tests verify:
   - Global cancel failure → CRITICAL logged, no liquidation orders.
   - Write-ahead audit row written before each emergency order.
   - _liquidation_in_progress flag blocks concurrent submit_signal().
-  - MKT PRT order type used for emergency orders.
+  - A limit order whose limit moves in steps while it does not fill.
 """
 
 from __future__ import annotations
@@ -39,6 +39,7 @@ class MockGateway:
 
     def __init__(self, *, fail_global_cancel: bool = False) -> None:
         self.calls: list[tuple[str, Any, ...]] = []
+        self.moves: list[tuple[int, float]] = []
         self._fail_global_cancel = fail_global_cancel
 
     async def place_order(self, order_id: int, contract: Any, order: Any) -> None:
@@ -51,7 +52,14 @@ class MockGateway:
         self.calls.append(("global_cancel",))
 
     async def place_emergency_order(self, order_id: int, contract: Any, order: Any) -> None:
-        self.calls.append(("emergency_order", order_id, contract, order))
+        self._record(order_id, contract, order)
+
+    def _record(self, order_id: int, contract: Any, order: Any) -> None:
+        """An order ID that was used before changes that order."""
+        if any(call[:2] == ("emergency_order", order_id) for call in self.calls):
+            self.moves.append((order_id, order.lmtPrice))
+        else:
+            self.calls.append(("emergency_order", order_id, contract, order))
 
     async def request_emergency_global_cancel(self) -> None:
         if self._fail_global_cancel:
@@ -150,7 +158,7 @@ class TestLiquidateAll:
         order = emergency_orders[0][3]  # ibapi Order object
         assert order.action == "SELL"
         assert order.totalQuantity == 100.0
-        assert order.orderType == "MKT PRT"
+        assert (order.orderType, order.lmtPrice) == ("LMT", 148.5)
 
     def test_single_short_position_buys(self, tmp_path: Path) -> None:
         """Single SHORT position → one BUY emergency order."""
@@ -237,17 +245,16 @@ class TestLiquidateAll:
         )
         assert result.status == "aborted_kill_switch"
 
-    def test_mkt_prt_order_type(self, tmp_path: Path) -> None:
-        """Emergency orders use MKT PRT (Market-with-Protection)."""
+    def test_limit_moves_in_steps_until_filled(self, tmp_path: Path) -> None:
+        """An unfilled order keeps its ID and accepts 1%, 3%, then 5%."""
         em, gw = _make_em(tmp_path)
         _seed_position(em, "strat_a", "AAPL", Decimal("100"), Decimal("150"))
 
         asyncio.run(em.liquidate_all())
 
-        emergency_orders = [c for c in gw.calls if c[0] == "emergency_order"]
-        for call in emergency_orders:
-            order = call[3]
-            assert order.orderType == "MKT PRT"
+        ((_, order_id, _, order),) = [c for c in gw.calls if c[0] == "emergency_order"]
+        assert order.lmtPrice == 148.5
+        assert gw.moves == [(order_id, 145.5), (order_id, 142.5)]
 
 
 # ══════════════════════════════════════════════════════════════════════════════
@@ -267,7 +274,7 @@ class _FailFirstEmergencyGateway(MockGateway):
         if self._call_count == 1:
             msg = "mock emergency order failure"
             raise RuntimeError(msg)
-        self.calls.append(("emergency_order", order_id, contract, order))
+        self._record(order_id, contract, order)
 
 
 class TestLiquidateAllFaultPaths:
@@ -295,6 +302,7 @@ class TestLiquidateAllFaultPaths:
         # Emergency order should still be submitted despite audit failure
         emergency_orders = [c for c in gw.calls if c[0] == "emergency_order"]
         assert len(emergency_orders) == 1
+        assert len(gw.moves) == 2, "and still follow the market"
 
     def test_no_order_id_dispenser_skips_position(self, tmp_path: Path) -> None:
         """OrderIdDispenser is None → position skipped with CRITICAL log.
@@ -336,3 +344,19 @@ class TestLiquidateAllFaultPaths:
         # First position fails, second should still be submitted
         emergency_orders = [c for c in gw.calls if c[0] == "emergency_order"]
         assert len(emergency_orders) == 1  # second one succeeded
+
+    def test_one_failed_change_does_not_stop_the_others(self, tmp_path: Path) -> None:
+        class FailFirstMove(MockGateway):
+            async def place_emergency_order(self, order_id: int, contract: Any, order: Any) -> None:
+                if contract.symbol == "AAPL" and self.calls[1:] and order.lmtPrice < 148:
+                    raise RuntimeError("mock failure")
+                await super().place_emergency_order(order_id, contract, order)
+
+        gw = FailFirstMove()
+        em, _ = _make_em(tmp_path, gateway=gw)
+        _seed_position(em, "strat_a", "AAPL", Decimal("100"), Decimal("150"))
+        _seed_position(em, "strat_a", "MSFT", Decimal("-50"), Decimal("300"))
+
+        asyncio.run(em.liquidate_all())
+
+        assert [limit for _, limit in gw.moves] == [309.0, 315.0]

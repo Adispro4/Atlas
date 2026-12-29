@@ -24,7 +24,7 @@ import pytest
 from hypothesis import given, settings
 from hypothesis import strategies as st
 
-from src.execution.orders.execution import ExecutionManager, VirtualLedger, VirtualPosition
+from src.execution.orders.execution import ExecutionManager, VirtualLedger, VirtualPosition, to_tick
 from src.execution.orders.risk import (
     BracketPolicy,
     CircuitBreakerState,
@@ -408,7 +408,7 @@ def _make_em_for_property() -> ExecutionManager:
 # Collar rules per sec_type
 _COLLAR_RULES: dict[str, tuple[str, Decimal | None, Decimal | None]] = {
     # (order_type, sell_multiplier, buy_multiplier) — None means MKT PRT (no collar)
-    "STK": ("MKT PRT", None, None),
+    "STK": ("LMT", Decimal("0.99"), Decimal("1.01")),
     "FUT": ("LMT", Decimal("0.99"), Decimal("1.01")),
     "OPT": ("LMT", Decimal("0.98"), Decimal("1.02")),
     "CASH": ("MKT PRT", None, None),
@@ -450,7 +450,7 @@ class TestProperty11PerAssetCollarCorrectness:
             sec_type=sec_type,
         )
 
-        contract, order = em._build_emergency_order(pos, action, Decimal(qty))
+        contract, order = em.build_emergency_order(pos, action, Decimal(qty))
 
         expected_type, sell_mult, buy_mult = _COLLAR_RULES[sec_type]
 
@@ -463,7 +463,7 @@ class TestProperty11PerAssetCollarCorrectness:
         if expected_type == "LMT":
             multiplier = sell_mult if action == "SELL" else buy_mult
             assert multiplier is not None
-            expected_limit = float(reference_price * multiplier)
+            expected_limit = float(to_tick(reference_price * multiplier))  # what IBKR accepts
             assert order.lmtPrice == expected_limit, (
                 f"sec_type={sec_type} action={action}: expected lmtPrice={expected_limit}, got {order.lmtPrice}"
             )
@@ -876,7 +876,7 @@ class TestProperty8OneOrderPerPosition:
         asyncio.run(em.liquidate_all())
 
         # The actual property: one place_emergency_order per non-zero position
-        assert mock_gw.place_emergency_order.call_count == n_positions
+        assert len({call.args[0] for call in mock_gw.place_emergency_order.call_args_list}) == n_positions
 
 
 # ══════════════════════════════════════════════════════════════════════════════

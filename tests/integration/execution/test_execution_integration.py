@@ -237,7 +237,7 @@ class TestEmergencyLiquidationFlow:
 
         # 2 emergency orders: SELL AAPL + BUY MSFT
         emergency_calls = [c for c in gw.calls if c[0] == "emergency_order"]
-        assert len(emergency_calls) == 2
+        assert len({c[1] for c in emergency_calls}) == 2
 
         actions = {c[3].action for c in emergency_calls}
         assert "SELL" in actions

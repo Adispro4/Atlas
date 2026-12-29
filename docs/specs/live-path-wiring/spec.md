@@ -240,6 +240,14 @@ The gateway gains `request_account_updates()` and `portfolio_update` and `accoun
 
 Test both on paper TWS during US hours before choosing: `MKT PRT`, and a limit 1% through the latest price. The rules allow both and forbid plain `MKT`. I expect to recommend the limit, because its behaviour for stocks is documented. If no price is known, use the average entry price as today.
 
+Built with the limit. Added while building:
+
+- The latest price can be 15 minutes old without a paid subscription, so 1% may miss in a fast market, and the stops are already cancelled by then. The limit of the same order therefore widens every 5 seconds: 1%, 3%, 5% (`risk.liquidation_limit_steps_pct`). `[1.0]` keeps the old behaviour. While the market is closed the order starts at the last step.
+- The kill switch waits up to 2 seconds for the cancels to be confirmed, so a stop that just filled is not sold twice. It waits for the liquidation fills before it exits, so they reach the ledger.
+- The lockfile is created before the liquidation, not after it.
+- An event set by other code now runs the full protocol. Before, the process stopped without closing anything.
+- An error while checking the loss limits no longer ends the monitoring.
+
 ### 4.8 Database changes
 
 `live_state.sqlite`, version 1 to 2:
@@ -258,6 +266,7 @@ Test both on paper TWS during US hours before choosing: `MKT PRT`, and a limit 1
 | `execution.daily_wake_time_et` | `09:00` (was `15:30`) | Now used by single-symbol strategies too |
 | `execution.order_submission_deadline_et` | `09:20` (was `15:55`) | Must be after the wake time and no later than `09:25` |
 | `risk.entry_collar_pct` | `2.0` | Furthest an opening entry may fill from the last close |
+| `risk.liquidation_limit_steps_pct` | `[1.0, 3.0, 5.0]` | How far through the latest price the kill switch sells, widened every 5 seconds until filled |
 
 Timeouts in this spec are constants in `src/core/const.py`.
 
@@ -326,7 +335,7 @@ All are `[opus]`, because all of them can change what is traded. Each task write
 - [x] 9. `[opus]` Instruments, per-request replies, refusal of intraday strategies. R5 to R7, R36. E11. Also `live.py resume --strategy NAME`, because nothing could bring back a strategy that Atlas had paused
 - [x] 10. `[opus]` Daily and weekly schedule, opening orders. R29 to R34. `dispatcher.py`, `execution.py`. E1, E13
 - [x] 11. `[opus]` Universe schedule, targets, and sells before buys. R14. E6
-- [ ] 12. `[opus]` Kill switch liquidation with the proven order type. R28. E8
+- [x] 12. `[opus]` Kill switch liquidation with the proven order type. R28. E8
 - [ ] 13. `[opus]` Rules, roadmap and backlog updated. Full offline suite, then the `review-feature` skill
 - [ ] 14. `[opus]` Paper TWS tests L1 to L7
 
