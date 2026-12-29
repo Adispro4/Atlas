@@ -51,7 +51,7 @@ One application on Adam's PC from which to build a strategy from components, res
 | 2 | Backtest that runs a strategy as it trades live, stages 1 and 2: the backtest, parameters, sizes as a share of capital, closing rules | `docs/specs/strategy-backtest/spec.md` |
 | 3 | The same plan, stage 3: releases, the only form in which a strategy can trade | same. Needed for promotion, not for the research pages |
 | 4 | London ETFs and currencies | `docs/specs/london-etfs/spec.md`. Needed before stage 2, so that limits are set in GBP from the first strategy that trades, and for the USD switch |
-| 5 | One fund per index (R78) and checks on daily bars (R79) | Live path, critical. Proposed to the thread that builds steps 2 to 4. Needed before stage 2 |
+| 5 | One fund per index (R78) and checks on daily bars (R79) | Live path, critical. London plan R28 and R29, strategy-backtest plan R40 and R41. Needed before stage 2 |
 
 Tasks 1 and 2 of this plan need only step 1. Task 4 can be built beside step 2.
 
@@ -258,8 +258,8 @@ Adam decided on 29 December that a strategy may trade only in exactly the form t
 
 **Risk across strategies, and prices**
 
-- R78. **One fund per index.** Instruments that hold the same thing SHALL share a `group` in the instrument settings, such as `SP500` for CSPX, VUAG and VUSA. An account trades one symbol of a group (Adam). Several strategies may trade that one symbol, and together they stay within the concentration limit, which counts the group. IF a promotion or a start would bring a second symbol of a group into an account, THEN it SHALL be refused and name the strategy that already uses the other fund. As a second guard, the risk gate SHALL refuse such an entry. Research is free to compare all of them.
-- R79. **Checks on daily bars** SHALL run before a strategy sees them, by the same function live and in the backtest: a missing session, high below low or a close outside them, a change of a day above a limit that can be set per symbol (default 25%), and a difference from the stored history that points to a split. Live, the strategy SHALL skip that day, keep its position with stop and target, and send an alert with the reason. In research, the Data page SHALL list the findings, where Adam can mark a real jump as correct.
+- R78. **One fund per index.** Instruments that hold the same thing SHALL share a `group` in the instrument settings, such as `SP500` for CSPX, VUAG and VUSA. An account trades one symbol of a group (Adam). Several strategies may trade that one symbol, and together they stay within the concentration limit, which counts the group. IF a promotion or a start would bring a second symbol of a group into an account, THEN it SHALL be refused and name the strategy that already uses the other fund. A position still held in the other fund counts as well. As a second guard, the risk gate SHALL refuse such an entry. Research is free to compare all of them.
+- R79. **Checks on daily bars** SHALL run before a strategy sees them, by the same function live and in the backtest: a missing session, high below low or a close outside them, a change of a day above a limit that can be set per symbol (default 25%), and a difference from the stored history that points to a split. Live, the strategy SHALL skip that day, keep its position with stop and target, and send an alert with the reason. In research, the Data page SHALL list the findings, where Adam can mark a real jump as correct. The mark is saved by a `research.py` command in `strategy_registry.sqlite`, so that live trading reads it too. A finding in one symbol of a ranked list makes the whole strategy skip the day, because a ranking without it would be another decision.
 
 **Currency**
 
@@ -335,8 +335,9 @@ After each run, after each close, and on request, the dashboard compares what sh
 | `DriftMonitor.evaluate` | end of the session in `live.py`, baseline from `backtest_equity` of the release | normal, warning, pause | exists, not connected, calculation and close step replaced |
 | `research.py optimise`, `walk-forward` | `StrategyBacktester` | definitions with ranges | new, on the live rules |
 | `SensitivityAnalyzer` (`src/backtest/sensitivity.py`) | flag and heat map of a search | surface around the best setting | exists. The comparison by grid steps is new |
+| Score, flag and paper check | `src/backtest/promotion.py`, the one place that checks all stages | name, value, mark and result of each, stored in the release | planned, strategy-backtest R39. This plan fills in the three |
 | `group` of an instrument | promote, start of `live.py`, Gate 6 | text | new, critical, live path |
-| Bar checks in `src/core` | `DailyRunner`, universe scheduler, `StrategyBacktester`, Data page | list of findings | new, critical, live path |
+| Bar checks, `src/core/bar_checks.py` | `DailyRunner`, universe scheduler, `StrategyBacktester`, Data page | list of findings | new, critical, live path |
 | `ParquetStore`, `metadata.sqlite` | Data and price pages | bars, periods, gaps | exists |
 | Promote and recheck buttons | `research.py promote`, `recheck`, `retire` | run ID, name, level; answer as text and exit code | planned, strategy-backtest, stage 3 |
 | `strategy_releases`, `release_checks` in `strategy_registry.sqlite` | Promote, Strategies, all trading pages | release, stages passed, fingerprint, level | planned, same |
