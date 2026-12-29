@@ -178,6 +178,7 @@ async def _run_gateway(config: SystemConfig, config_path: Path) -> None:  # noqa
     from src.execution.orchestration.capital import CapitalAllocator
     from src.execution.orchestration.dispatcher import StrategyDispatcher
     from src.execution.orchestration.drift import DriftMonitor
+    from src.execution.orders.broker_events import BrokerEventProcessor
     from src.execution.orders.execution import ExecutionManager, VirtualLedger
     from src.execution.orders.risk import (
         DailyCircuitBreaker,
@@ -277,6 +278,8 @@ async def _run_gateway(config: SystemConfig, config_path: Path) -> None:  # noqa
                 symbol_adjustment_locks=symbol_adjustment_locks,
             )
             execution_manager.initialize_audit_db()
+            order_events = BrokerEventProcessor(gateway=gateway, execution_manager=execution_manager)
+            order_events_task = asyncio.create_task(order_events.run(), name="order_events")
 
             reconciler = BootReconciler(
                 context=context,
@@ -534,7 +537,9 @@ async def _run_gateway(config: SystemConfig, config_path: Path) -> None:  # noqa
                 exit_code = 1
 
             broker_events_task.cancel()
-            await asyncio.wait({broker_events_task})
+            await order_events.drain()
+            order_events_task.cancel()
+            await asyncio.wait({broker_events_task, order_events_task})
 
     rate_limiter.close()
     janus_queue.close()

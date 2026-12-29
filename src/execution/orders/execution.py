@@ -19,16 +19,19 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import math
 import sqlite3
 from collections import deque
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from decimal import Decimal
 from typing import TYPE_CHECKING, Any
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from pydantic import ValidationError as _PydanticValidationError
 
-from src.core.events import ErrorEvent, OrderStatusEvent
+from src.core.errors import PrecisionError
+from src.core.events import ErrorEvent, ExecDetailsEvent, OrderStatusEvent
 from src.core.precision import to_execution_decimal
 
 
@@ -581,6 +584,47 @@ def _same_sign(a: Decimal, b: Decimal) -> bool:
     return (a > _ZERO and b > _ZERO) or (a < _ZERO and b < _ZERO)
 
 
+def _parse_execution_time(text: str) -> datetime | None:
+    """Read the time of an execution, such as ``20261229 09:30:01 US/Eastern``.
+
+    A time joined with a hyphen is UTC. Returns ``None`` if it cannot be read
+    for certain, which includes a time without a zone.
+    """
+    try:
+        if "-" in text and " " not in text:
+            return datetime.strptime(text, "%Y%m%d-%H:%M:%S").replace(tzinfo=UTC)
+        day, clock, zone = text.split()
+        return datetime.strptime(f"{day} {clock}", "%Y%m%d %H:%M:%S").replace(tzinfo=ZoneInfo(zone)).astimezone(UTC)
+    except (ValueError, ZoneInfoNotFoundError):
+        return None
+
+
+WORKING_ORDER_STATUSES: tuple[str, ...] = ("PENDING_SUBMIT", "SUBMITTED", "PARTIAL_FILL", "PENDING_CANCEL")
+"""Order statuses that can still lead to a fill."""
+
+_UNSET_AMOUNT: float = 1e100
+_ERROR_CANCEL_NOT_FOUND: int = 10147
+
+
+@dataclass(frozen=True)
+class AuditedOrder:
+    """One of our orders, as recorded in ``order_audit``."""
+
+    order_id: int
+    perm_id: int | None
+    strategy_name: str
+    symbol: str
+    action: str
+    quantity: float
+    filled_qty: float
+    status: str
+    parent_id: int | None
+    limit_price: float | None
+    aux_price: float | None
+    order_type: str
+    timeframe: str
+
+
 # ── ExecutionManager ──────────────────────────────────────────────────────────
 
 # SQL DDL for the order_audit table (execution_live.md §11).
@@ -678,6 +722,12 @@ class ExecutionManager:
 
         # Idempotent fill detection (EC-5): tracks (perm_id -> (filled, remaining))
         self._last_seen_fills: dict[int, tuple[float, float]] = {}
+
+        # Broker executions already applied, or refused as corrections. The
+        # database holds the same IDs and is asked too, because a restart
+        # empties this set.
+        self._applied_exec_ids: set[str] = set()
+        self._early_commissions: dict[str, Decimal] = {}
 
         # Expiry monitor tasks for time_bound orders
         self._expiry_tasks: dict[int, asyncio.Task[None]] = {}
@@ -1496,8 +1546,6 @@ class ExecutionManager:
         """
         from ibapi.order import Order
 
-        from src.core.errors import PrecisionError
-
         # Convert bracket prices from float to Decimal
         try:
             sl_decimal = to_execution_decimal(stop_loss_price)
@@ -1605,14 +1653,15 @@ class ExecutionManager:
 
     # ── Order status callback processing ─────────────────────────────────
 
-    async def on_order_status(self, event: dict[str, object]) -> None:  # noqa: PLR0912, PLR0915
+    async def on_order_status(self, event: dict[str, object]) -> None:
         """Process an order_status callback from the gateway dispatcher.
 
         This is the sole entry point for broker-side order lifecycle
         updates.  It handles:
           1. Idempotent fill detection (EC-5).
           2. Audit row updates (dual-channel: SQLite + JSON log).
-          3. Virtual ledger fill processing (fill_delta > 0 only).
+          3. Ledger update, only for events that name a strategy. Events from
+             the broker do not: their fills come from ``apply_execution()``.
           4. Strategy on_fill callback (informational, exception-safe).
           5. Expiry monitor cleanup on full fill.
 
@@ -1664,21 +1713,26 @@ class ExecutionManager:
                 conn = self._get_audit_conn()
                 conn.execute(
                     "UPDATE order_audit SET "
-                    "status = ?, perm_id = COALESCE(perm_id, ?), "
-                    "filled_qty = ?, remaining_qty = ?, "
-                    "avg_fill_price = ?, last_fill_price = ?, "
-                    "last_updated_at = ? "
-                    "WHERE order_id = ?",
-                    (
-                        audit_status,
-                        perm_id if perm_id != 0 else None,
-                        filled,
-                        remaining,
-                        avg_fill_price if avg_fill_price != 0.0 else None,
-                        last_fill_price if last_fill_price != 0.0 else None,
-                        now_iso,
-                        order_id,
-                    ),
+                    # A late or repeated status never undoes a fill, and a
+                    # cancel that follows a rejection stays a rejection.
+                    "status = CASE WHEN status = 'FILLED' THEN status "
+                    "WHEN status = 'REJECTED' AND :status = 'CANCELLED' THEN status ELSE :status END, "
+                    "perm_id = COALESCE(perm_id, :perm_id), "
+                    "remaining_qty = CASE WHEN :filled >= filled_qty THEN :remaining ELSE remaining_qty END, "
+                    "filled_qty = MAX(filled_qty, :filled), "
+                    "avg_fill_price = COALESCE(:average, avg_fill_price), last_fill_price = COALESCE(:last, last_fill_price), "
+                    "last_updated_at = :now "
+                    "WHERE order_id = :order_id",
+                    {
+                        "status": audit_status,
+                        "perm_id": perm_id if perm_id != 0 else None,
+                        "filled": filled,
+                        "remaining": remaining,
+                        "average": avg_fill_price if avg_fill_price != 0.0 else None,
+                        "last": last_fill_price if last_fill_price != 0.0 else None,
+                        "now": now_iso,
+                        "order_id": order_id,
+                    },
                 )
                 conn.commit()
             except sqlite3.Error:
@@ -1699,24 +1753,7 @@ class ExecutionManager:
         )
 
         # ── Step 2b: Theoretical monitor fill tracking ───────────────
-        if self._theoretical_monitor is not None and self._audit_db_path is not None:
-            try:
-                audit_conn = self._get_audit_conn()
-                row = audit_conn.execute(
-                    "SELECT rebalance_id FROM order_audit WHERE order_id = ?",
-                    (order_id,),
-                ).fetchone()
-                if row is not None and row[0] is not None:
-                    try:
-                        self._theoretical_monitor.update_fills(row[0])
-                    except Exception:
-                        logger.warning(
-                            "Theoretical monitor update_fills failed for order_id=%d",
-                            order_id,
-                            extra=_DOMAIN,
-                        )
-            except sqlite3.Error:
-                pass  # Silent — audit DB unavailable does not block order processing
+        self._update_theoretical_monitor(order_id)
 
         # ── Step 3: Fill processing ──────────────────────────────────
         fill_delta = filled - previous_filled
@@ -1732,54 +1769,23 @@ class ExecutionManager:
             if action == "SELL":
                 fill_qty_decimal = -fill_qty_decimal
 
-            # Capture pre-fill realized PnL for delta computation
-            previous_realized = self._ledger.get_position(strategy_name, symbol).realized_pnl
-
-            updated_position = self._ledger.on_fill(
+            self._record_fill(
                 strategy_name=strategy_name,
                 symbol=symbol,
+                action=action,
                 fill_qty=fill_qty_decimal,
                 fill_price=fill_price_decimal,
                 perm_id=perm_id,
-                timestamp=datetime.now(UTC),
                 sec_type=self._order_sec_types.get(order_id, "STK"),
-            )
-
-            # ── Step 3b: Persist fill to state DB (Feature 4.5) ──────
-            self._persist_fill_if_available(
-                updated_position,
-                previous_realized,
-                action,
-                fill_qty_decimal,
-                fill_price_decimal,
-                perm_id,
-            )
-
-            # ── Step 4: Strategy on_fill callback ────────────────────
-            strategy = self._strategy_registry.get(strategy_name)
-            if strategy is not None:
-                fill_event = {
+                callback={
                     "order_id": order_id,
-                    "perm_id": perm_id,
-                    "strategy_name": strategy_name,
-                    "symbol": symbol,
-                    "action": action,
                     "filled": filled,
                     "remaining": remaining,
                     "avg_fill_price": avg_fill_price,
                     "last_fill_price": last_fill_price,
-                    "fill_delta": float(fill_qty_decimal),
                     "status": status,
-                }
-                try:
-                    strategy.on_fill(fill_event)
-                except Exception:
-                    logger.warning(
-                        "Strategy %s.on_fill() raised an exception — continuing",
-                        strategy_name,
-                        exc_info=True,
-                        extra=_DOMAIN,
-                    )
+                },
+            )
 
         # ── Step 5: Expiry monitor cleanup on full fill or cancellation ─
         if order_id in self._expiry_tasks and (remaining == 0.0 or status in ("Cancelled", "ApiCancelled")):
@@ -1793,36 +1799,311 @@ class ExecutionManager:
                 extra=_DOMAIN,
             )
 
-    def _persist_fill_if_available(
+    def _record_fill(  # noqa: PLR0913
         self,
-        updated_position: VirtualPosition,
-        previous_realized: Decimal,
+        *,
+        strategy_name: str,
+        symbol: str,
         action: str,
-        fill_qty_decimal: Decimal,
-        fill_price_decimal: Decimal,
+        fill_qty: Decimal,
+        fill_price: Decimal,
         perm_id: int,
+        sec_type: str,
+        callback: dict[str, object],
+        trade_time: datetime | None = None,
+        exec_id: str | None = None,
+        commission: Decimal = _ZERO,
     ) -> None:
-        """Delegate fill persistence to StatePersistence if available."""
-        if self._state_persistence is None:
+        """Apply one fill to the ledger, store it, and tell the strategy.
+
+        *fill_qty* is signed. *callback* holds the order fields that the
+        strategy's ``on_fill`` receives beside those of the fill.
+        """
+        when = trade_time if trade_time is not None else datetime.now(UTC)
+        previous_realized = self._ledger.get_position(strategy_name, symbol).realized_pnl
+        position = self._ledger.on_fill(
+            strategy_name=strategy_name,
+            symbol=symbol,
+            fill_qty=fill_qty,
+            fill_price=fill_price,
+            perm_id=perm_id,
+            timestamp=when,
+            sec_type=sec_type,
+        )
+
+        if self._state_persistence is not None:
+            try:
+                self._state_persistence.persist_fill(
+                    position,
+                    trade_time=when,
+                    side=action,
+                    fill_qty=abs(fill_qty),
+                    fill_price=fill_price,
+                    perm_id=perm_id,
+                    commission=commission,
+                    realized_pnl_delta=position.realized_pnl - previous_realized,
+                    exec_id=exec_id,
+                )
+            except sqlite3.Error:
+                logger.critical(
+                    "persist_fill failed for strategy=%s symbol=%s — in-memory ledger remains authoritative",
+                    strategy_name,
+                    symbol,
+                    exc_info=True,
+                    extra=_DOMAIN,
+                )
+
+        strategy = self._strategy_registry.get(strategy_name)
+        if strategy is None:
             return
-        realized_pnl_delta = updated_position.realized_pnl - previous_realized
         try:
-            self._state_persistence.persist_fill(
-                updated_position,
-                trade_time=datetime.now(UTC),
-                side=action,
-                fill_qty=abs(fill_qty_decimal),
-                fill_price=fill_price_decimal,
-                perm_id=perm_id,
-                realized_pnl_delta=realized_pnl_delta,
+            strategy.on_fill(
+                {
+                    "perm_id": perm_id,
+                    "strategy_name": strategy_name,
+                    "symbol": symbol,
+                    "action": action,
+                    "fill_delta": float(fill_qty),
+                    **callback,
+                }
             )
-        except sqlite3.Error:
-            logger.critical(
-                "persist_fill failed for strategy=%s symbol=%s — in-memory ledger remains authoritative",
-                updated_position.strategy_name,
-                updated_position.symbol,
+        except Exception:
+            logger.warning(
+                "Strategy %s.on_fill() raised an exception — continuing",
+                strategy_name,
+                exc_info=True,
                 extra=_DOMAIN,
             )
+
+    # ── Broker executions ────────────────────────────────────────────────
+
+    def find_order(self, *, order_id: int = 0, perm_id: int = 0, client_id: int | None = None) -> AuditedOrder | None:
+        """Look up one of our orders by permanent ID, or by order ID.
+
+        Order IDs are only unique per API client, so an order ID counts
+        only if *client_id* is ours or not given.
+        """
+        conn = self._get_audit_conn()
+        query = (
+            "SELECT order_id, perm_id, strategy_name, symbol, action, quantity, filled_qty, status, "
+            "parent_id, limit_price, aux_price, order_type, timeframe FROM order_audit "
+        )
+        row = None
+        if perm_id:
+            row = conn.execute(query + "WHERE perm_id = ? ORDER BY id DESC LIMIT 1", (perm_id,)).fetchone()
+        if row is None and order_id and client_id in (None, self._config.ibkr.active_client_id):
+            row = conn.execute(query + "WHERE order_id = ?", (order_id,)).fetchone()
+            if row is not None and perm_id and row[1] and row[1] != perm_id:
+                return None
+        return AuditedOrder(*row) if row is not None else None
+
+    def apply_execution(self, event: dict[str, object]) -> bool:
+        """Apply one ``exec_details`` event to the ledger, at most once.
+
+        This is the only way that live fills reach the ledger. Returns
+        ``False`` if the execution is already applied, is not from one of
+        our orders, or corrects an earlier one.
+        """
+        try:
+            execution = ExecDetailsEvent.model_validate(event)
+            shares = abs(to_execution_decimal(execution.shares))
+            price = to_execution_decimal(execution.price)
+        except (_PydanticValidationError, PrecisionError):
+            logger.critical("Invalid exec_details event — not applied: %s", event, extra=_DOMAIN)
+            return False
+        exec_id = execution.exec_id
+        if not exec_id or shares <= _ZERO:
+            logger.critical("Execution without an ID or size — not applied: %s", event, extra=_DOMAIN)
+            return False
+
+        order = self.find_order(order_id=execution.order_id, perm_id=execution.perm_id, client_id=execution.client_id)
+        if order is None or not self._is_new_execution(exec_id, order, f"{shares} at {price}"):
+            return False
+
+        self._applied_exec_ids.add(exec_id)
+        filled, remaining = self._update_audit_from_execution(order, execution)
+        self._record_fill(
+            strategy_name=order.strategy_name,
+            symbol=order.symbol,
+            action=order.action,
+            fill_qty=shares if order.action == "BUY" else -shares,
+            fill_price=price,
+            perm_id=execution.perm_id,
+            sec_type=str(execution.contract.get("secType") or self._order_sec_types.get(order.order_id, "STK")),
+            trade_time=_parse_execution_time(execution.time),
+            exec_id=exec_id,
+            commission=self._early_commissions.pop(exec_id, _ZERO),
+            callback={
+                "order_id": order.order_id,
+                "filled": filled,
+                "remaining": remaining,
+                "avg_fill_price": execution.avg_price or execution.price,
+                "last_fill_price": execution.price,
+                "status": "Filled" if remaining == 0 else "Submitted",
+            },
+        )
+        logger.info(
+            "Execution applied: strategy=%s symbol=%s %s %s at %s (order_id=%d exec_id=%s)",
+            order.strategy_name,
+            order.symbol,
+            order.action,
+            shares,
+            price,
+            order.order_id,
+            exec_id,
+            extra=_DOMAIN,
+        )
+        self._update_theoretical_monitor(order.order_id)
+        if remaining == 0 and order.order_id in self._expiry_tasks:
+            self._expiry_tasks.pop(order.order_id).cancel()
+        return True
+
+    def _is_new_execution(self, exec_id: str, order: AuditedOrder, description: str) -> bool:
+        """Whether to apply this execution. A correction of a recorded one is reported instead."""
+        if exec_id in self._applied_exec_ids:
+            return False
+        state = self._state_persistence
+        if state is not None and state.has_execution(exec_id):
+            self._applied_exec_ids.add(exec_id)
+            return False
+
+        stem = exec_id.rpartition(".")[0]
+        corrects = bool(stem) and any(known.rpartition(".")[0] == stem for known in self._applied_exec_ids)
+        if not corrects and (state is None or not state.has_other_version_of_execution(exec_id)):
+            return True
+
+        self._applied_exec_ids.add(exec_id)
+        logger.critical(
+            "IBKR corrected an execution that is already recorded: %s, %s %s. "
+            "The correction is not applied. Compare the position in TWS with Atlas.",
+            exec_id,
+            order.symbol,
+            description,
+            extra=_DOMAIN,
+        )
+        self._write_risk_event(
+            strategy_name=order.strategy_name,
+            symbol=order.symbol,
+            event_type="execution_correction",
+            reason=f"Corrected execution {exec_id} not applied: {description}",
+        )
+        return False
+
+    def apply_commission(self, exec_id: str, commission: float) -> None:
+        """Store the commission of an execution. It may arrive before the execution."""
+        # IBKR uses the largest float for "not set".
+        if not math.isfinite(commission) or abs(commission) >= _UNSET_AMOUNT:
+            return
+        amount = to_execution_decimal(commission)
+        state = self._state_persistence
+        stored = state is not None and state.persist_commission(exec_id, amount)
+        if not stored and exec_id not in self._applied_exec_ids:
+            self._early_commissions[exec_id] = amount
+
+    def _update_audit_from_execution(self, order: AuditedOrder, execution: ExecDetailsEvent) -> tuple[float, float]:
+        """Record the filled size on the order, and return filled and remaining.
+
+        Order status events also carry these, but IBKR does not promise
+        one for every fill.
+        """
+        filled = max(order.filled_qty, execution.cum_qty, execution.shares)
+        remaining = max(order.quantity - filled, 0.0)
+        status = order.status
+        if remaining == 0:
+            status = "FILLED"
+        elif status in ("PENDING_SUBMIT", "SUBMITTED"):
+            status = "PARTIAL_FILL"
+        try:
+            conn = self._get_audit_conn()
+            conn.execute(
+                "UPDATE order_audit SET status = ?, perm_id = COALESCE(perm_id, ?), filled_qty = ?, "
+                "remaining_qty = ?, avg_fill_price = ?, last_fill_price = ?, last_updated_at = ? WHERE order_id = ?",
+                (
+                    status,
+                    execution.perm_id or None,
+                    filled,
+                    remaining,
+                    execution.avg_price or execution.price,
+                    execution.price,
+                    datetime.now(UTC).isoformat(),
+                    order.order_id,
+                ),
+            )
+            conn.commit()
+        except sqlite3.Error:
+            logger.exception("Failed to update audit for order_id=%d", order.order_id, extra=_DOMAIN)
+        return filled, remaining
+
+    def on_cancel_refused(self, order_id: int, error_code: int, error_string: str) -> None:
+        """The broker could not cancel this order, because it is no longer working.
+
+        A fill arrives separately as an execution, so this only stops the
+        order from counting as working.
+        """
+        state = error_string.rpartition("state:")[2].strip().rstrip(".").lower()
+        logger.info("Cancel refused for order %d: %s", order_id, error_string, extra=_DOMAIN)
+        if error_code == _ERROR_CANCEL_NOT_FOUND or "cancelled" in state:
+            status = "CANCELLED"
+        elif "filled" in state:
+            status = "FILLED"
+        else:
+            return
+        self._set_audit_status(order_id, status, from_statuses=WORKING_ORDER_STATUSES)
+
+    def reject_if_never_accepted(self, order_id: int, error_string: str) -> None:
+        """Mark an order as rejected if an error arrived before any sign of the order.
+
+        TWS refuses some orders with an error alone, without an order
+        status. Such an order would otherwise count as working for ever. If
+        a status does arrive later, it replaces this one.
+        """
+        order = self.find_order(order_id=order_id)
+        if order is None or order.perm_id or order.status not in WORKING_ORDER_STATUSES:
+            return
+        self._set_audit_status(order_id, "REJECTED", from_statuses=WORKING_ORDER_STATUSES)
+        logger.critical(
+            "IBKR refused order %d (%s %s %s for %s): %s",
+            order_id,
+            order.action,
+            order.quantity,
+            order.symbol,
+            order.strategy_name,
+            error_string,
+            extra=_DOMAIN,
+        )
+
+    def _set_audit_status(self, order_id: int, status: str, *, from_statuses: tuple[str, ...]) -> None:
+        """Change an order's status if it is still in one of *from_statuses*."""
+        marks = ", ".join("?" for _ in from_statuses)
+        try:
+            conn = self._get_audit_conn()
+            conn.execute(
+                f"UPDATE order_audit SET status = ?, last_updated_at = ? "  # noqa: S608 — marks are placeholders
+                f"WHERE order_id = ? AND status IN ({marks})",
+                (status, datetime.now(UTC).isoformat(), order_id, *from_statuses),
+            )
+            conn.commit()
+        except sqlite3.Error:
+            logger.exception("Failed to update audit for order_id=%d", order_id, extra=_DOMAIN)
+
+    def _update_theoretical_monitor(self, order_id: int) -> None:
+        """Refresh the theoretical performance record of the order's rebalance."""
+        if self._theoretical_monitor is None or self._audit_db_path is None:
+            return
+        try:
+            row = (
+                self._get_audit_conn()
+                .execute("SELECT rebalance_id FROM order_audit WHERE order_id = ?", (order_id,))
+                .fetchone()
+            )
+        except sqlite3.Error:
+            return  # the audit database being unavailable does not block order processing
+        if row is None or row[0] is None:
+            return
+        try:
+            self._theoretical_monitor.update_fills(row[0])
+        except Exception:
+            logger.warning("Theoretical monitor update_fills failed for order_id=%d", order_id, extra=_DOMAIN)
 
     # ── Simulated fill computation (Feature 9.1 — Dry Run) ─────────────
 
@@ -2002,59 +2283,28 @@ class ExecutionManager:
                 extra=_DOMAIN,
             )
 
-        # ── Update virtual ledger ────────────────────────────────────
-        signed_delta = final_qty if action == "BUY" else -final_qty
-        previous_realized = self._ledger.get_position(strategy_name, symbol).realized_pnl
         now_utc = datetime.now(UTC)
-
-        updated_position = self._ledger.on_fill(
+        self._record_fill(
             strategy_name=strategy_name,
             symbol=symbol,
-            fill_qty=signed_delta,
+            action=action,
+            fill_qty=final_qty if action == "BUY" else -final_qty,
             fill_price=fill_price,
             perm_id=synthetic_perm_id,
-            timestamp=now_utc,
             sec_type=sec_type,
-        )
-
-        # ── Persist fill via StatePersistence ────────────────────────
-        self._persist_fill_if_available(
-            updated_position,
-            previous_realized,
-            action,
-            signed_delta,
-            fill_price,
-            synthetic_perm_id,
-        )
-
-        # ── Fire strategy on_fill callback ───────────────────────────
-        strategy = self._strategy_registry.get(strategy_name)
-        if strategy is not None:
-            fill_event = {
+            trade_time=now_utc,
+            callback={
                 "order_id": parent_id,
-                "perm_id": synthetic_perm_id,
-                "strategy_name": strategy_name,
-                "symbol": symbol,
-                "action": action,
                 "filled": float(final_qty),
                 "remaining": 0,
                 "avg_fill_price": float(fill_price),
                 "last_fill_price": float(fill_price),
-                "fill_delta": float(signed_delta),
                 "status": "Filled",
                 "source": "dry_run_simulated",
                 "sec_type": sec_type,
                 "timestamp": now_utc.isoformat(),
-            }
-            try:
-                strategy.on_fill(fill_event)
-            except Exception:
-                logger.warning(
-                    "DRY RUN: strategy %s.on_fill() raised — continuing",
-                    strategy_name,
-                    exc_info=True,
-                    extra=_DOMAIN,
-                )
+            },
+        )
 
         # ── Log dry run fill ─────────────────────────────────────────
         logger.info(
@@ -2196,6 +2446,10 @@ class ExecutionManager:
                 error_code=error_code,
             )
 
+        elif error_code == 399 and "warning" in error_string.lower():  # noqa: PLR2004
+            # Not a refusal. TWS sends this for every order placed before the open.
+            logger.info("IBKR note on order_id=%d: %s", order_id, error_string, extra=_DOMAIN)
+
         elif error_code == 399:  # noqa: PLR2004
             # Order message error — mark REJECTED, no retry
             logger.warning(
@@ -2244,11 +2498,12 @@ class ExecutionManager:
             )
             self._update_audit_error(order_id, error_code, error_string, now_iso)
 
-        elif error_code == 10147:  # noqa: PLR2004
+        elif error_code in (103, 10147):
             # OrderId in use — FATAL dispenser failure
             logger.critical(
-                "IBKR error 10147 (OrderId in use): order_id=%d — "
+                "IBKR error %d (OrderId in use): order_id=%d — "
                 "HALTING ALL SUBMISSIONS. Dispenser failure suspected. %s",
+                error_code,
                 order_id,
                 error_string,
                 extra=_DOMAIN,
@@ -2573,6 +2828,8 @@ def _map_ibapi_status(status: str) -> str:
 # ── Module __all__ ───────────────────────────────────────────────────────────
 
 __all__: list[str] = [
+    "WORKING_ORDER_STATUSES",
+    "AuditedOrder",
     "ExecutionManager",
     "OrderResult",
     "VirtualLedger",

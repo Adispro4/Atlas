@@ -282,7 +282,7 @@ class ExecDetailsEvent(BaseGatewayEvent):
 
     Extended fields (always present from gateway; defaults provided so
     consumers needing only core fields can construct/validate):
-      time, account, exchange, avg_price, cum_qty.
+      time, account, exchange, avg_price, cum_qty, client_id.
     """
 
     type: str = "exec_details"
@@ -300,6 +300,7 @@ class ExecDetailsEvent(BaseGatewayEvent):
     exchange: str = ""
     avg_price: float = 0.0
     cum_qty: float = 0.0
+    client_id: int = -1
 
 
 class ExecDetailsEndEvent(BaseGatewayEvent):

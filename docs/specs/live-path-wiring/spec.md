@@ -318,7 +318,7 @@ All are `[opus]`, because all of them can change what is traded. Each task write
 - [x] 1. `[opus]` Simulated broker, with tests of its own. `tests/e2e/`
 - [x] 2. `[opus]` Startup order, shared kill event, fatal disconnect, dispatcher watch. R1 to R4. `live.py`, `gateway.py`
 - [x] 3. `[opus]` Audit database queries, migration, request ID range. R27. `state.py`, `request_ids.py`, `order_ids.py`
-- [ ] 4. `[opus]` Broker event processor and `apply_execution`. R22, R23. E10
+- [x] 4. `[opus]` Broker event processor and `apply_execution`. R22, R23. E10
 - [ ] 5. `[opus]` Prices and equity, allocator feed. R24, R25. `prices.py`, `risk.py`, `gateway.py`
 - [ ] 6. `[opus]` Risk gate: Gate 6, exits, working entries, hours, daily halt. R17 to R21. E7
 - [ ] 7. `[opus]` Position changes and exit procedure, operator commands. R8 to R13, R15, R16. E4, E5, E12

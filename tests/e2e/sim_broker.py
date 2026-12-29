@@ -382,7 +382,12 @@ class SimBroker:
         with self._lock:
             order = self.orders.get(order_id)
             if order is None or not (order.working or order_id in self._held_back):
-                self._broadcast("error", order_id, 0, 10148, "OrderId that needs to be cancelled can not be cancelled")
+                if order is None:
+                    code, text = 10147, f"OrderId {order_id} that needs to be cancelled is not found."
+                else:
+                    code = 10148
+                    text = f"OrderId {order_id} that needs to be cancelled cannot be cancelled, state: {order.status}."
+                self._broadcast("error", order_id, 0, code, text)
                 return
             if self.faults.ignore_cancels:
                 return

@@ -685,6 +685,7 @@ class IBKRGateway(EWrapper, EClient):  # type: ignore[misc]
                     "req_id": reqId,
                     "perm_id": getattr(execution, "permId", 0),
                     "order_id": getattr(execution, "orderId", 0),
+                    "client_id": getattr(execution, "clientId", -1),
                     "exec_id": getattr(execution, "execId", ""),
                     "time": getattr(execution, "time", ""),
                     "account": getattr(execution, "acctNumber", ""),
@@ -717,6 +718,14 @@ class IBKRGateway(EWrapper, EClient):  # type: ignore[misc]
         except Exception:
             logger.exception("execDetailsEnd callback failed", extra=_DOMAIN)
 
+    def commissionAndFeesReport(  # noqa: N802
+        self,
+        commissionAndFeesReport: Any,  # noqa: N803
+        **kwargs: Any,  # noqa: ARG002
+    ) -> None:
+        """Commission callback under the name used by the vendored ``ibapi``."""
+        self.commissionReport(commissionAndFeesReport)
+
     def commissionReport(  # noqa: N802
         self,
         commissionReport: Any,  # noqa: N803
@@ -729,7 +738,9 @@ class IBKRGateway(EWrapper, EClient):  # type: ignore[misc]
                     "type": "commission_report",
                     "timestamp": self._now_utc(),
                     "exec_id": getattr(commissionReport, "execId", ""),
-                    "commission": float(getattr(commissionReport, "commission", 0)),
+                    "commission": float(
+                        getattr(commissionReport, "commissionAndFees", getattr(commissionReport, "commission", 0))
+                    ),
                     "currency": getattr(commissionReport, "currency", ""),
                     "realized_pnl": float(getattr(commissionReport, "realizedPNL", 0)),
                 }

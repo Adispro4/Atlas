@@ -2224,6 +2224,7 @@ class StatePersistence:
             "daily_circuit_breaker_activation",
             "drift_escalation",
             "dry_run_would_trigger",
+            "execution_correction",
             "graceful_pause",
             "graceful_shutdown",
             "ibkr_rejection",
@@ -2475,7 +2476,46 @@ class StatePersistence:
         )
         conn.commit()
 
-    def persist_fill(
+    def has_execution(self, exec_id: str) -> bool:
+        """Whether this broker execution is already in ``strategy_trades``."""
+        row = self._check_conn().execute("SELECT 1 FROM strategy_trades WHERE exec_id = ?", (exec_id,)).fetchone()
+        return row is not None
+
+    def has_other_version_of_execution(self, exec_id: str) -> bool:
+        """Whether a different version of this execution is already recorded.
+
+        IBKR sends a corrected execution with the same ID apart from the
+        digits after the last full stop.
+        """
+        stem = exec_id.rpartition(".")[0]
+        if not stem:
+            return False
+        row = (
+            self._check_conn()
+            .execute(
+                "SELECT 1 FROM strategy_trades WHERE exec_id != ? AND substr(exec_id, 1, ?) = ? "
+                "AND instr(substr(exec_id, ?), '.') = 0",
+                (exec_id, len(stem) + 1, f"{stem}.", len(stem) + 2),
+            )
+            .fetchone()
+        )
+        return row is not None
+
+    def persist_commission(self, exec_id: str, commission: Decimal) -> bool:
+        """Store the commission of a recorded execution. ``False`` if it is not recorded."""
+        conn = self._check_conn()
+        cursor = conn.execute(
+            "UPDATE strategy_trades SET commission = ? WHERE exec_id = ?", (float(commission), exec_id)
+        )
+        conn.commit()
+        return cursor.rowcount > 0
+
+    def get_total_commission(self) -> Decimal:
+        """Sum of all commissions paid since the start."""
+        row = self._check_conn().execute("SELECT COALESCE(SUM(commission), 0) FROM strategy_trades").fetchone()
+        return to_execution_decimal(row[0])
+
+    def persist_fill(  # noqa: PLR0913 — one row in each of two tables
         self,
         position: VirtualPosition,
         *,
@@ -2486,6 +2526,7 @@ class StatePersistence:
         perm_id: int,
         commission: Decimal = Decimal("0"),
         realized_pnl_delta: Decimal = Decimal("0"),
+        exec_id: str | None = None,
     ) -> None:
         """Atomically persist a position update and trade record.
 
@@ -2506,8 +2547,8 @@ class StatePersistence:
             conn.execute(
                 "INSERT OR REPLACE INTO strategy_positions "
                 "(strategy_name, symbol, side, quantity, avg_entry_price, "
-                "entry_time, last_update_time, perm_id, unrealized_pnl, realized_pnl, close_reason) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                "entry_time, last_update_time, perm_id, unrealized_pnl, realized_pnl, close_reason, sec_type) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (
                     position.strategy_name,
                     position.symbol,
@@ -2520,13 +2561,14 @@ class StatePersistence:
                     float(position.unrealized_pnl),
                     float(position.realized_pnl),
                     position.close_reason,
+                    position.sec_type,
                 ),
             )
             conn.execute(
                 "INSERT INTO strategy_trades "
                 "(strategy_name, symbol, trade_time, side, quantity, fill_price, "
-                "perm_id, commission, realized_pnl_delta) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                "perm_id, commission, realized_pnl_delta, exec_id) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (
                     position.strategy_name,
                     position.symbol,
@@ -2537,6 +2579,7 @@ class StatePersistence:
                     perm_id,
                     float(commission),
                     float(realized_pnl_delta),
+                    exec_id,
                 ),
             )
             conn.execute("COMMIT")
