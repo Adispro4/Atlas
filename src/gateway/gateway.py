@@ -333,6 +333,10 @@ class IBKRGateway(EWrapper, EClient):  # type: ignore[misc]
         """
         return self._next_valid_order_id
 
+    def set_kill_switch_event(self, event: asyncio.Event) -> None:
+        """Share the process-wide kill switch event, so it blocks orders here too."""
+        self._kill_switch_event = event
+
     def _now_utc(self) -> datetime:
         """Return current UTC datetime (seam for test injection)."""
         return datetime.now(tz=UTC)

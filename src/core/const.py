@@ -13,6 +13,7 @@ __all__: list[str] = [
     "BAR_PERIOD_SECONDS",
     "BAR_SIZE_MINUTES",
     "DURATION_STR_MAP",
+    "FIRST_LIVE_REQUEST_ID",
     "KILL_SWITCH_DIR",
     "MAX_DURATION_MAP",
     "MIN_SUPPORTED_SERVER_VERSION",
@@ -299,3 +300,11 @@ RANKING_MAX_LOOKBACK: Final[int] = 500
 
 RANKING_DEFAULT_LOOKBACK: Final[int] = 14
 """Default lookback period used when a lookback key is missing."""
+
+FIRST_LIVE_REQUEST_ID: Final[int] = 1_000_000_000
+"""First request ID used by ``live.py``.
+
+IBKR reports errors with one number that is either a request ID or an order
+ID. Order IDs stay below this value, so an error can always be matched to the
+right one. IBKR's IDs are signed 32-bit, so there is room for a billion more.
+"""

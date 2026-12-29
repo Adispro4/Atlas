@@ -25,15 +25,19 @@ import logging
 import re
 import sys
 from pathlib import Path
+from typing import Any
 
 from src.core.config import SystemConfig, load_and_validate_config, resolve_config_path
-from src.core.const import KILL_SWITCH_DIR
+from src.core.const import FIRST_LIVE_REQUEST_ID, KILL_SWITCH_DIR
 from src.core.logging import configure_logging
 
 
 logger = logging.getLogger(__name__)
 
 _DOMAIN: dict[str, str] = {"domain": "[SYSTEM.CORE]"}
+
+_KILL_SWITCH_EXIT_TIMEOUT_SECONDS = 15.0
+"""Longest wait for the kill switch to finish liquidating before disconnecting."""
 
 
 def _build_parser() -> argparse.ArgumentParser:
@@ -191,7 +195,7 @@ async def _run_gateway(config: SystemConfig, config_path: Path) -> None:  # noqa
     from src.gateway.rate_limiter import AsyncTokenBucketRateLimiter
 
     janus_queue: janus.Queue[dict] = janus.Queue()
-    dispenser = RequestIdDispenser(start_id=1000)
+    dispenser = RequestIdDispenser(start_id=FIRST_LIVE_REQUEST_ID)
 
     # Order ID dispenser: persists to live_state.sqlite (Feature 4.2)
     db_path = Path(config.storage.live_state_db).resolve()
@@ -220,6 +224,12 @@ async def _run_gateway(config: SystemConfig, config_path: Path) -> None:  # noqa
         if gateway.next_valid_order_id is not None:
             order_id_dispenser.seed(gateway.next_valid_order_id)
 
+        # Broker replies reach their consumers only while this task runs, so it
+        # starts before reconciliation and ends after teardown.
+        connection_events: asyncio.Queue[dict[str, Any]] = asyncio.Queue()
+        gateway.register_consumer("connection_watch", connection_events, frozenset({"tws_fatal_disconnect"}))
+        broker_events_task = asyncio.create_task(gateway.run_dispatcher(), name="gateway_dispatcher")
+
         # ── Feature 4.3/8.2: ParquetStore + FeedManager ─────────
         parquet_store = ParquetStore(storage_root=Path(config.storage.historical_data_path).resolve())
         feed_manager = FeedManager(gateway=gateway, context=context)
@@ -234,6 +244,7 @@ async def _run_gateway(config: SystemConfig, config_path: Path) -> None:  # noqa
             # ── Feature 4.6: Boot reconciliation gate ────────────────
             kill_switch_event = asyncio.Event()
             shutdown_event = asyncio.Event()
+            gateway.set_kill_switch_event(kill_switch_event)
 
             # ── Feature 5.2: Capital Allocator ──────────────────────
             capital_allocator = CapitalAllocator(
@@ -325,7 +336,7 @@ async def _run_gateway(config: SystemConfig, config_path: Path) -> None:  # noqa
                 notifier=context.notifier,
                 initial_hwm=initial_hwm,
             )
-            monitor_task = asyncio.create_task(kill_switch_monitor.run())  # noqa: F841, RUF006 — background task, terminates via sys.exit
+            monitor_task = asyncio.create_task(kill_switch_monitor.run())
             logger.info("Kill switch monitor started", extra=_DOMAIN)
 
             # ── Feature 9.2: Position management — command handler + monitor + API ──
@@ -444,9 +455,9 @@ async def _run_gateway(config: SystemConfig, config_path: Path) -> None:  # noqa
             logger.info("Live system running. Press Ctrl+C to shut down.", extra=_DOMAIN)
 
             # ── TaskGroup: host all background tasks (tech_constraints.md §2) ──
+            broker_lost = False
             try:
                 async with asyncio.TaskGroup() as tg:
-                    gw_task = tg.create_task(gateway.run_dispatcher())
                     fm_task = tg.create_task(feed_manager.run())  # noqa: F841 — managed by TaskGroup
                     sd_task = tg.create_task(dispatcher.run(shutdown_event))
                     shutdown_manager.set_dispatcher_task(sd_task)
@@ -472,11 +483,35 @@ async def _run_gateway(config: SystemConfig, config_path: Path) -> None:  # noqa
                         if not sd_task.done():
                             with contextlib.suppress(TimeoutError, asyncio.CancelledError):
                                 await asyncio.wait_for(asyncio.shield(sd_task), timeout=5.0)
-                        # Graceful FeedManager stop, then cancel gateway dispatcher
                         await feed_manager.stop()
-                        gw_task.cancel()
+                        api_server.should_exit = True
+
+                    async def _watch_broker_connection() -> None:
+                        """Shut down when broker events can no longer arrive."""
+                        nonlocal broker_lost
+                        fatal_w = asyncio.create_task(connection_events.get())
+                        shutdown_w = asyncio.create_task(shutdown_event.wait())
+                        kill_w = asyncio.create_task(kill_switch_event.wait())
+                        own_waits = {fatal_w, shutdown_w, kill_w}
+                        done, _pending = await asyncio.wait(
+                            {broker_events_task, *own_waits},
+                            return_when=asyncio.FIRST_COMPLETED,
+                        )
+                        for t in own_waits - done:
+                            t.cancel()
+                        if done & {shutdown_w, kill_w}:
+                            return
+                        broker_lost = True
+                        reason = "connection to TWS could not be restored" if fatal_w in done else "event loop stopped"
+                        logger.critical(
+                            "Broker events lost: %s. Shutting down; stops and targets stay at the broker.",
+                            reason,
+                            extra=_DOMAIN,
+                        )
+                        await shutdown_manager.initiate("full")
 
                     tg.create_task(_lifecycle_coordinator())
+                    tg.create_task(_watch_broker_connection())
             except* asyncio.CancelledError:
                 logger.info("TaskGroup tasks cancelled -- shutting down", extra=_DOMAIN)
             except* Exception as eg:
@@ -488,8 +523,18 @@ async def _run_gateway(config: SystemConfig, config_path: Path) -> None:  # noqa
                         extra=_DOMAIN,
                     )
 
+            # The kill switch liquidates and then exits the process itself.
+            # Stay connected until it has, or its orders would never be sent.
+            if kill_switch_event.is_set():
+                await asyncio.wait({monitor_task}, timeout=_KILL_SWITCH_EXIT_TIMEOUT_SECONDS)
+
             # ── Feature 5.5: Orderly teardown via ShutdownManager ────
             exit_code = await shutdown_manager.run_teardown()
+            if broker_lost or kill_switch_event.is_set():
+                exit_code = 1
+
+            broker_events_task.cancel()
+            await asyncio.wait({broker_events_task})
 
     rate_limiter.close()
     janus_queue.close()

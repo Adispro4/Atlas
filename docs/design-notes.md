@@ -10,6 +10,7 @@ Entries for features that are built were dropped; the full original is in git hi
 | 16, 17, 18 | Position sizing evaluation | Feature 3.4b |
 | 25, 26 | Agent review queue and decision report | Features 6.2 and 7.1 |
 | 29 | Tick and historical-wake dispatch | Dispatcher work |
+| 30 | Entry prices and the price limit for orders sent before the open | Order and risk gate changes |
 
 ## 5. `synthetic` Flag — Storage and Access Pattern
 
@@ -394,4 +395,19 @@ The strategy receives the same `pd.DataFrame` with the same UTC DatetimeIndex an
 - Feature 4.4: Must handle price-source differences between modes.
 - Feature 5.4: Must handle reduced MtM frequency in Mode B.
 
+---
 
+## 30. Entry Prices and the Price Limit Before the Open
+
+**Decided by Adam on 29 December 2026.** Applies to daily and weekly entries, which are decided on the last close and sent before the next open.
+
+- A strategy's own entry price (`metadata.limit_price`) is used unchanged, as a limit order for that day.
+- Without one, the entry is a limit order for the opening auction at the last close plus or minus `risk.entry_collar_pct`.
+- Gate 8 checks these entries one way only. A price up to `risk.entry_collar_pct` worse than the last close passes, and anything beyond that is rejected. A better price passes at any distance.
+- `risk.entry_collar_pct` is a setting, 2% by default.
+
+**Why.** The old rule rejected any entry more than 0.5% from the last price, on either side. That would have refused a strategy buying on a dip of 1% or more, although a low buying price cannot overpay. The check is there to stop overpaying, so it now looks only at the expensive side. The distance is wider than 0.5% because shares often open more than 0.5% from the last close, and missed entries make live results drift from the backtests. It is a setting because the right distance depends on how volatile the traded shares are.
+
+`risk.price_cap_pct` (0.5%, both sides) still applies to entries sent during trading hours.
+
+**Next.** Buy-stop entries, for breakout strategies, will need their own check: a stop price is on the expensive side by design. See roadmap 9.10.

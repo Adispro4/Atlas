@@ -31,6 +31,7 @@ from pydantic import ValidationError as _PydanticValidationError
 
 from src.core.errors import ConfigurationError, IBKRConnectionError, PrecisionError, StateTransitionError
 from src.core.precision import to_execution_decimal
+from src.core.waiting import sleep_or_stop, sleep_until
 
 
 if TYPE_CHECKING:
@@ -642,7 +643,6 @@ class EODRefreshTask:
     _PACING_SECONDS: int = 11
     _RESPONSE_TIMEOUT: float = 30.0
     _LOCK_TIMEOUT: float = 1800.0  # 30 minutes
-    _POLL_INTERVAL: float = 60.0
 
     # IBKR error codes per data_pipeline.md §8.
     _ERR_PACING: int = 162
@@ -690,7 +690,7 @@ class EODRefreshTask:
                     extra=_DATA_DOMAIN,
                 )
 
-                # 2. Sleep until wake (60-second polling).
+                # 2. Sleep until wake.
                 if not await self._sleep_until(wake_utc, shutdown_event):
                     continue  # interrupted — recompute or exit
 
@@ -1219,19 +1219,12 @@ class EODRefreshTask:
     # ── Sleep-until polling loop ─────────────────────────────────────────
 
     async def _sleep_until(self, target_utc: datetime, shutdown_event: asyncio.Event) -> bool:
-        """Sleep in 60-second increments until *target_utc* or abort.
+        """Sleep until *target_utc* or abort.
 
         Returns ``True`` if the target time was reached normally,
         ``False`` if interrupted by kill switch, shutdown, or cancellation.
         """
-        while datetime.now(UTC) < target_utc:
-            if self._kill_switch_event.is_set() or shutdown_event.is_set():
-                return False
-            remaining = (target_utc - datetime.now(UTC)).total_seconds()
-            sleep_time = min(remaining, self._POLL_INTERVAL)
-            if sleep_time > 0:
-                await asyncio.sleep(sleep_time)
-        return True
+        return await sleep_until(target_utc, self._kill_switch_event, shutdown_event)
 
     # ── Contract construction ────────────────────────────────────────────
 
@@ -1330,8 +1323,8 @@ class UniverseRebalanceScheduler:
                     extra=_DOMAIN,
                 )
                 # Stay alive to honour shutdown cleanly.
-                while not shutdown_event.is_set() and not self._kill_switch_event.is_set():
-                    await asyncio.sleep(self._POLL_INTERVAL)
+                while await sleep_or_stop(self._POLL_INTERVAL, self._kill_switch_event, shutdown_event):
+                    pass
                 return
 
             for cls, name in strategies:
@@ -1344,8 +1337,8 @@ class UniverseRebalanceScheduler:
                     "All universe strategies failed activation — scheduler idle",
                     extra=_DOMAIN,
                 )
-                while not shutdown_event.is_set() and not self._kill_switch_event.is_set():
-                    await asyncio.sleep(self._POLL_INTERVAL)
+                while await sleep_or_stop(self._POLL_INTERVAL, self._kill_switch_event, shutdown_event):
+                    pass
                 return
 
             # Compute initial next-wake for every active strategy.
@@ -1653,15 +1646,8 @@ class UniverseRebalanceScheduler:
     # ── Sleep-until ──────────────────────────────────────────────────────
 
     async def _sleep_until(self, target_utc: datetime, shutdown_event: asyncio.Event) -> bool:
-        """Sleep in 60-second increments until *target_utc* or abort."""
-        while datetime.now(UTC) < target_utc:
-            if self._kill_switch_event.is_set() or shutdown_event.is_set():
-                return False
-            remaining = (target_utc - datetime.now(UTC)).total_seconds()
-            sleep_time = min(remaining, self._POLL_INTERVAL)
-            if sleep_time > 0:
-                await asyncio.sleep(sleep_time)
-        return True
+        """Sleep until *target_utc* or abort."""
+        return await sleep_until(target_utc, self._kill_switch_event, shutdown_event)
 
     # ── Double-wake prevention ───────────────────────────────────────────
 

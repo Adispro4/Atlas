@@ -17,8 +17,9 @@ Also required by the rules but not built: named pipe or socket kill switch trigg
 ## Recommended order from here
 
 1. Repair the live path for daily and weekly strategies, with end-to-end tests: `docs/specs/live-path-wiring/spec.md` (approved 29 December 2026).
-2. 6.1 notifications. It implements the existing `NotifierProtocol` in `src/core/types.py`.
-3. 6.2 dashboard, then 6.2a to 6.2e.
+2. 9.10 stop entries for breakout strategies, in live trading and the backtests.
+3. 6.1 notifications. It implements the existing `NotifierProtocol` in `src/core/types.py`.
+4. 6.2 dashboard, then 6.2a to 6.2e.
 
 A feature is specified only after its dependencies are built, unless Adam decides otherwise.
 
@@ -127,6 +128,7 @@ These features are inspired by the capabilities of [RealTest](https://mhptrading
 | 9.7 | **RealTest-Style Portfolio Simulator** | `src/backtest/portfolio_simulator.py`. Single-pass, bar-by-bar, portfolio-level simulation engine. Reads directly from Parquet. Key differentiators vs existing engines: (a) cross-symbol ranking at each bar for signal prioritisation, (b) integrated position sizing at setup time, (c) configurable fill models (next-open, same-bar close, limit), (d) portfolio-level capital constraints during simulation, (e) trade-by-trade output for downstream analysis (Monte Carlo, MAE/MFE). Additive — does NOT replace vectorbt or Zipline. Designed for config-driven strategies (dashboard UI configuration, no Python class required). CLI `research.py simulate`. | 3.1, 9.6, 2.2 |
 | 9.8 | **User-Sourced Data Import** | CLI `research.py ingest --file data.csv --symbol AAPL --bar-size "1 day"`. Dashboard upload page (Phase 6). Validation: check required columns (timestamp, OHLCV), validate dtypes, normalise to UTC, ensure no gaps, convert to canonical Parquet format identical to IBKR-downloaded data. Metadata entry in `metadata.sqlite`. Output indistinguishable from IBKR data when used downstream. | 2.2, 2.4 |
 | 9.9 | **Execution Timing Choice (Research Only)** | Per-strategy backtest configuration: execute at bar close vs next bar open. Research pipeline only — live execution always uses next-open for inter-day strategies. Config stored in backtest assumptions alongside strategy in registry. Modifies `portfolio_simulator.py` and `zipline_portfolio_engine.py` fill logic. | 3.3, 9.7 |
+| 9.10 | **Stop Entries for Breakouts** | Buy-stop and sell-stop entries, asked for by Adam on 29 December 2026. A stop entry price in the signal and in `PortfolioTarget`, live stop orders with brackets, a Gate 8 rule for them, and the same fill model in the portfolio simulator, including gaps through the stop. Critical: Opus plans and implements the live part. | Live path repair, 9.7 |
 
 #### Phase 9 Architectural Decisions (Locked)
 

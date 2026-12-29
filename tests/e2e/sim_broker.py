@@ -1,0 +1,650 @@
+"""A simulated TWS for end-to-end tests of ``live.py``.
+
+``SimBroker.install()`` replaces the network methods of ``ibapi.client.EClient``.
+Everything above that boundary is the real Atlas code, including the gateway,
+its callback thread and its reconnection logic. Callbacks are delivered on the
+ibapi message thread, through the same ``EWrapper`` methods TWS uses.
+
+The broker outlives an Atlas process, so a test can stop Atlas, let orders fill,
+and start it again.
+
+What it models: orders and brackets, one-cancels-other groups, the opening
+auction, day orders expiring, partial fills, positions, executions with IDs and
+commissions, historical daily bars, trading hours and account marks. It has no
+market data subscription, so ``reqMktData`` answers with error 10089, as Adam's
+account does.
+"""
+
+from __future__ import annotations
+
+import itertools
+import queue
+import threading
+from copy import copy
+from dataclasses import dataclass, field
+from datetime import UTC, date, datetime, time, timedelta
+from decimal import Decimal
+from typing import TYPE_CHECKING, Any
+from zoneinfo import ZoneInfo
+
+from ibapi.client import EClient
+from ibapi.commission_and_fees_report import CommissionAndFeesReport
+from ibapi.common import BarData
+from ibapi.contract import Contract, ContractDetails
+from ibapi.execution import Execution
+from ibapi.order_state import OrderState
+from ibapi.wrapper import EWrapper
+
+
+if TYPE_CHECKING:
+    from collections.abc import Callable
+
+    import pytest
+
+ET = ZoneInfo("US/Eastern")
+ACCOUNT = "DU0000000"
+UNSET_DOUBLE = 1.7976931348623157e308
+
+_WORKING = frozenset({"PreSubmitted", "Submitted", "PendingCancel"})
+
+
+@dataclass
+class SimOrder:
+    """One order as the broker sees it."""
+
+    order_id: int
+    client_id: int
+    perm_id: int
+    contract: Contract
+    order: Any
+    status: str = "PreSubmitted"
+    filled: float = 0.0
+    notional: float = 0.0
+    last_price: float = 0.0
+
+    @property
+    def symbol(self) -> str:
+        return str(self.contract.symbol)
+
+    @property
+    def quantity(self) -> float:
+        return float(self.order.totalQuantity)
+
+    @property
+    def remaining(self) -> float:
+        return self.quantity - self.filled
+
+    @property
+    def working(self) -> bool:
+        return self.status in _WORKING
+
+    @property
+    def sign(self) -> int:
+        return 1 if self.order.action == "BUY" else -1
+
+    @property
+    def is_opening(self) -> bool:
+        return bool(self.order.tif == "OPG")
+
+
+@dataclass
+class SimFill:
+    """One execution, with everything needed to report it again later."""
+
+    exec_id: str
+    order: SimOrder
+    shares: float
+    price: float
+    cum_qty: float
+    avg_price: float
+    when: datetime
+    commission: float = 1.0
+
+
+@dataclass
+class SimPosition:
+    quantity: float = 0.0
+    avg_cost: float = 0.0
+
+
+@dataclass
+class Faults:
+    """Switches a test can set to make the broker misbehave."""
+
+    ignore_cancels: bool = False
+    drop_order_status: bool = False
+    repeat_events: int = 1
+    reject_orders: tuple[int, str] | None = None
+    refuse_connections: bool = False
+    ignore_history: bool = False
+
+
+@dataclass
+class SimBroker:
+    """In-memory broker. Thread-safe: Atlas and the test may both call it."""
+
+    prices: dict[str, float] = field(default_factory=dict)
+    bars: dict[str, list[tuple[date, float, float, float, float, float]]] = field(default_factory=dict)
+    holidays: set[date] = field(default_factory=set)
+    half_days: set[date] = field(default_factory=set)
+    unknown_symbols: set[str] = field(default_factory=set)
+    faults: Faults = field(default_factory=Faults)
+
+    def __post_init__(self) -> None:
+        self._lock = threading.RLock()
+        self._clients: dict[int, tuple[Any, queue.Queue[Callable[[], None] | None]]] = {}
+        self._perm_ids = itertools.count(900_001)
+        self._exec_ids = itertools.count(1)
+        self._con_ids: dict[str, int] = {}
+        self._held_back: dict[int, SimOrder] = {}
+        self._account_subscribers: set[int] = set()
+        self.orders: dict[int, SimOrder] = {}
+        self.fills: list[SimFill] = []
+        self.positions: dict[str, SimPosition] = {}
+        self.market_open = False
+        self.calls: list[str] = []
+        self.sent: list[SimOrder] = []
+
+    # ── Installing in place of the network ───────────────────────────────
+
+    def install(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """Route every ``EClient`` network call used by Atlas to this broker."""
+        replacements: dict[str, Callable[..., Any]] = {
+            "connect": self._connect,
+            "disconnect": self._disconnect,
+            "isConnected": self._is_connected,
+            "run": self._run,
+            "serverVersion": lambda _client: 200,
+            "reqCurrentTime": self._req_current_time,
+            "reqPositions": self._req_positions,
+            "reqAllOpenOrders": self._req_all_open_orders,
+            "reqExecutions": self._req_executions,
+            "reqContractDetails": self._req_contract_details,
+            "reqHistoricalData": self._req_historical_data,
+            "reqMktData": self._req_mkt_data,
+            "cancelMktData": lambda _client, _req_id: None,
+            "reqAccountUpdates": self._req_account_updates,
+            "placeOrder": self._place_order,
+            "cancelOrder": self._cancel_order,
+            "reqGlobalCancel": self._global_cancel,
+        }
+        for name, handler in replacements.items():
+            assert hasattr(EClient, name), f"EClient has no method {name}"
+            monkeypatch.setattr(EClient, name, self._recorded(name, handler))
+
+    def _recorded(self, name: str, handler: Callable[..., Any]) -> Callable[..., Any]:
+        quiet = name in {"isConnected", "run", "serverVersion"}
+
+        def method(client: Any, *args: Any, **kwargs: Any) -> Any:
+            if not quiet:
+                self.calls.append(name)
+            return handler(client, *args, **kwargs)
+
+        return method
+
+    # ── Connection ───────────────────────────────────────────────────────
+
+    def _connect(self, client: Any, _host: str, _port: int, client_id: int) -> None:
+        if self.faults.refuse_connections:
+            return
+        with self._lock:
+            client.clientId = client_id
+            self._clients[id(client)] = (client, queue.Queue())
+            next_id = max([0, *self.orders]) + 1
+        self._send(client, "nextValidId", next_id)
+
+    def _disconnect(self, client: Any) -> None:
+        with self._lock:
+            entry = self._clients.pop(id(client), None)
+            self._account_subscribers.discard(id(client))
+        if entry is not None:
+            entry[1].put(None)
+
+    def _is_connected(self, client: Any) -> bool:
+        return id(client) in self._clients
+
+    def _run(self, client: Any) -> None:
+        entry = self._clients.get(id(client))
+        if entry is None:
+            return
+        events = entry[1]
+        while (callback := events.get()) is not None:
+            callback()
+
+    def drop_connection(self) -> None:
+        """Cut every connection without warning, as a network failure would."""
+        with self._lock:
+            dropped = list(self._clients.values())
+            self._clients.clear()
+            self._account_subscribers.clear()
+        for client, events in dropped:
+            events.put(client.connectionClosed)
+            events.put(None)
+
+    def _send(self, client: Any, callback: str, *args: Any, **kwargs: Any) -> None:
+        assert hasattr(EWrapper, callback), f"TWS never calls {callback}"
+        entry = self._clients.get(id(client))
+        if entry is not None:
+            entry[1].put(lambda: getattr(client, callback)(*args, **kwargs))
+
+    def _broadcast(self, callback: str, *args: Any, client_id: int | None = None) -> None:
+        for client, _events in list(self._clients.values()):
+            if client_id is None or client.clientId == client_id:
+                for _ in range(self.faults.repeat_events):
+                    self._send(client, callback, *args)
+
+    # ── Requests ─────────────────────────────────────────────────────────
+
+    def _req_current_time(self, client: Any) -> None:
+        self._send(client, "currentTime", int(datetime.now(UTC).timestamp()))
+
+    def _req_positions(self, client: Any) -> None:
+        with self._lock:
+            for symbol, pos in self.positions.items():
+                self._send(client, "position", ACCOUNT, self.contract(symbol), Decimal(str(pos.quantity)), pos.avg_cost)
+            self._send(client, "positionEnd")
+
+    def _req_all_open_orders(self, client: Any) -> None:
+        with self._lock:
+            for order in self.orders.values():
+                if order.working:
+                    self._send(client, "openOrder", order.order_id, order.contract, order.order, self._state(order))
+                    self._send(client, "orderStatus", *self._status_args(order))
+            self._send(client, "openOrderEnd")
+
+    def _req_executions(self, client: Any, req_id: int, _filter: Any) -> None:
+        with self._lock:
+            today = datetime.now(ET).date()
+            for fill in self.fills:
+                if fill.when.astimezone(ET).date() == today and fill.order.client_id == client.clientId:
+                    self._send(client, "execDetails", req_id, fill.order.contract, self._execution(fill))
+                    self._send(client, "commissionAndFeesReport", self._commission(fill))
+            self._send(client, "execDetailsEnd", req_id)
+
+    def _req_contract_details(self, client: Any, req_id: int, contract: Any) -> None:
+        if contract.symbol in self.unknown_symbols:
+            self._send(client, "error", req_id, 0, 200, "No security definition has been found for the request")
+            return
+        details = ContractDetails()
+        details.contract = self.contract(contract.symbol)
+        details.timeZoneId = "US/Eastern"
+        details.liquidHours = self.liquid_hours()
+        details.tradingHours = details.liquidHours
+        details.minTick = 0.01
+        self._send(client, "contractDetails", req_id, details)
+        self._send(client, "contractDetailsEnd", req_id)
+
+    def _req_historical_data(  # noqa: PLR0913 — ibapi signature
+        self,
+        client: Any,
+        reqId: int,  # noqa: N803
+        contract: Any,
+        endDateTime: str,  # noqa: N803
+        durationStr: str,  # noqa: N803
+        barSizeSetting: str,  # noqa: N803
+        whatToShow: str,  # noqa: N803
+        useRTH: int,  # noqa: N803
+        formatDate: int,  # noqa: N803
+        keepUpToDate: bool,  # noqa: N803
+        chartOptions: list[Any],  # noqa: N803
+    ) -> None:
+        if self.faults.ignore_history:
+            return
+        rows = self.bars.get(contract.symbol)
+        if not rows or barSizeSetting != "1 day":
+            self._send(client, "error", reqId, 0, 162, "Historical Market Data Service error message: no data")
+            return
+        for day, open_, high, low, close, volume in rows:
+            bar = BarData()
+            bar.date = day.strftime("%Y%m%d")
+            bar.open, bar.high, bar.low, bar.close = open_, high, low, close
+            bar.volume = Decimal(str(volume))
+            bar.wap = Decimal(str(close))
+            bar.barCount = 100
+            self._send(client, "historicalData", reqId, bar)
+        self._send(client, "historicalDataEnd", reqId, "", "")
+
+    def _req_mkt_data(self, client: Any, req_id: int, *_args: Any) -> None:
+        self._send(client, "error", req_id, 0, 10089, "Requested market data requires additional subscription for API.")
+
+    def _req_account_updates(self, client: Any, subscribe: bool, _account: str) -> None:
+        with self._lock:
+            if subscribe:
+                self._account_subscribers.add(id(client))
+                self._send_portfolio(client)
+            else:
+                self._account_subscribers.discard(id(client))
+
+    def _send_portfolio(self, client: Any) -> None:
+        for symbol, pos in self.positions.items():
+            price = self.prices.get(symbol, pos.avg_cost)
+            self._send(
+                client,
+                "updatePortfolio",
+                self.contract(symbol),
+                Decimal(str(pos.quantity)),
+                price,
+                price * pos.quantity,
+                pos.avg_cost,
+                (price - pos.avg_cost) * pos.quantity,
+                0.0,
+                ACCOUNT,
+            )
+        self._send(client, "accountDownloadEnd", ACCOUNT)
+
+    def send_marks(self) -> None:
+        """Report current portfolio marks, as TWS does every few minutes."""
+        with self._lock:
+            for key in list(self._account_subscribers):
+                self._send_portfolio(self._clients[key][0])
+
+    # ── Orders ───────────────────────────────────────────────────────────
+
+    def _place_order(self, client: Any, order_id: int, contract: Any, order: Any) -> None:
+        with self._lock:
+            if self.faults.reject_orders is not None:
+                code, text = self.faults.reject_orders
+                self._send(client, "error", order_id, 0, code, text)
+                return
+            if order_id in self.orders:
+                self._send(client, "error", order_id, 0, 103, "Duplicate order id")
+                return
+            new = SimOrder(order_id, client.clientId, next(self._perm_ids), copy(contract), copy(order))
+            new.order.orderId = order_id
+            self.orders[order_id] = new
+            self.sent.append(new)
+            if not order.transmit:
+                new.status = "Inactive"
+                self._held_back[order_id] = new
+                return
+            group = [*self._family(new), new]
+            for member in group:
+                self._held_back.pop(member.order_id, None)
+                member.status = "PreSubmitted" if self._is_dormant(member) else "Submitted"
+                self._report(member)
+            if self.market_open:
+                for symbol in {m.symbol for m in group}:
+                    self._match(symbol)
+
+    def _family(self, order: SimOrder) -> list[SimOrder]:
+        """Held-back orders released when *order* is transmitted: its parent and siblings."""
+        parent = order.order.parentId
+        return [o for o in self._held_back.values() if parent and (parent in (o.order_id, o.order.parentId))]
+
+    def _is_dormant(self, order: SimOrder) -> bool:
+        """A child order sleeps until its parent has filled. Opening orders wait for the auction."""
+        parent = self.orders.get(order.order.parentId) if order.order.parentId else None
+        if parent is not None and parent.filled <= 0:
+            return True
+        return order.is_opening or not self.market_open
+
+    def _cancel_order(self, _client: Any, order_id: int, _cancel: Any) -> None:
+        with self._lock:
+            order = self.orders.get(order_id)
+            if order is None or not (order.working or order_id in self._held_back):
+                self._broadcast("error", order_id, 0, 10148, "OrderId that needs to be cancelled can not be cancelled")
+                return
+            if self.faults.ignore_cancels:
+                return
+            self._cancel(order)
+
+    def _global_cancel(self, _client: Any, _cancel: Any) -> None:
+        with self._lock:
+            if not self.faults.ignore_cancels:
+                for order in list(self.orders.values()):
+                    if order.working:
+                        self._cancel(order)
+
+    def _cancel(self, order: SimOrder) -> None:
+        if order.status in {"Cancelled", "Filled"}:
+            return
+        order.status = "Cancelled"
+        self._held_back.pop(order.order_id, None)
+        self._broadcast("error", order.order_id, 0, 202, "Order Canceled - reason:", client_id=order.client_id)
+        self._report(order)
+        for child in self.orders.values():
+            if child.order.parentId == order.order_id and child.working and order.filled <= 0:
+                self._cancel(child)
+
+    def cancel_as_broker(self, order_id: int) -> None:
+        """Cancel an order from the broker's side."""
+        with self._lock:
+            self._cancel(self.orders[order_id])
+
+    # ── Market ───────────────────────────────────────────────────────────
+
+    def open_market(self, **prices: float) -> None:
+        """Run the opening auction at *prices*, then start normal trading."""
+        with self._lock:
+            self.prices.update(prices)
+            for order in [o for o in self.orders.values() if o.working and o.is_opening]:
+                price = self.prices[order.symbol]
+                if order.order.orderType == "MKT" or self._limit_ok(order, price):
+                    self._fill(order, order.remaining, price)
+                else:
+                    self._cancel(order)
+            self.market_open = True
+            for order in self.orders.values():
+                if order.working and not self._is_dormant(order) and order.status == "PreSubmitted":
+                    order.status = "Submitted"
+                    self._report(order)
+            for symbol in list(self.prices):
+                self._match(symbol)
+            self.send_marks()
+
+    def trade(self, symbol: str, price: float) -> None:
+        """Move *symbol* to *price*, filling whatever that triggers."""
+        with self._lock:
+            self.prices[symbol] = price
+            if self.market_open:
+                self._match(symbol)
+            self.send_marks()
+
+    def close_market(self) -> None:
+        """End the session. Day orders expire."""
+        with self._lock:
+            self.market_open = False
+            for order in list(self.orders.values()):
+                if order.working and order.order.tif == "DAY" and not order.order.parentId:
+                    self._cancel(order)
+
+    def fill(self, order_id: int, shares: float, price: float) -> SimFill:
+        """Fill part of an order directly, for tests of partial fills."""
+        with self._lock:
+            return self._fill(self.orders[order_id], shares, price)
+
+    @staticmethod
+    def _limit_ok(order: SimOrder, price: float) -> bool:
+        limit = float(order.order.lmtPrice)
+        return price <= limit if order.sign > 0 else price >= limit
+
+    def _match(self, symbol: str) -> None:
+        price = self.prices.get(symbol)
+        if price is None:
+            return
+        for order in list(self.orders.values()):
+            if order.symbol != symbol or not order.working or self._is_dormant(order):
+                continue
+            kind = order.order.orderType
+            if kind == "STP":
+                stop = float(order.order.auxPrice)
+                triggered = price >= stop if order.sign > 0 else price <= stop
+            elif kind == "LMT":
+                triggered = self._limit_ok(order, price)
+            else:
+                triggered = True
+            if triggered:
+                self._fill(order, order.remaining, price)
+
+    def _fill(self, order: SimOrder, shares: float, price: float) -> SimFill:
+        assert 0 < shares <= order.remaining, f"cannot fill {shares} of {order.remaining}"
+        order.filled += shares
+        order.notional += shares * price
+        order.last_price = price
+        order.status = "Filled" if order.remaining == 0 else "Submitted"
+        self._book(order.symbol, order.sign * shares, price)
+        fill = SimFill(
+            exec_id=f"0000e0d5.{next(self._exec_ids):08x}.01.01",
+            order=order,
+            shares=shares,
+            price=price,
+            cum_qty=order.filled,
+            avg_price=order.notional / order.filled,
+            when=datetime.now(UTC),
+        )
+        self.fills.append(fill)
+        self._broadcast("execDetails", -1, order.contract, self._execution(fill), client_id=order.client_id)
+        self._report(order)
+        self._broadcast("commissionAndFeesReport", self._commission(fill), client_id=order.client_id)
+        self._after_fill(order)
+        return fill
+
+    def _after_fill(self, order: SimOrder) -> None:
+        for other in list(self.orders.values()):
+            if other is order or not other.working:
+                continue
+            if other.order.parentId == order.order_id and other.status == "PreSubmitted" and self.market_open:
+                other.status = "Submitted"
+                self._report(other)
+            same_bracket = bool(order.order.parentId) and other.order.parentId == order.order.parentId
+            same_group = bool(order.order.ocaGroup) and other.order.ocaGroup == order.order.ocaGroup
+            if order.remaining == 0 and (same_bracket or same_group):
+                self._cancel(other)
+
+    def _book(self, symbol: str, change: float, price: float) -> None:
+        pos = self.positions.setdefault(symbol, SimPosition())
+        new_quantity = pos.quantity + change
+        if pos.quantity == 0 or (pos.quantity > 0) != (new_quantity > 0):
+            pos.avg_cost = price
+        elif abs(new_quantity) > abs(pos.quantity):
+            pos.avg_cost = (pos.avg_cost * abs(pos.quantity) + price * abs(change)) / abs(new_quantity)
+        pos.quantity = new_quantity
+        if new_quantity == 0:
+            pos.avg_cost = 0.0
+
+    # ── Callback payloads ────────────────────────────────────────────────
+
+    def _report(self, order: SimOrder) -> None:
+        if order.status == "Inactive" or self.faults.drop_order_status:
+            return
+        self._broadcast("orderStatus", *self._status_args(order), client_id=order.client_id)
+
+    @staticmethod
+    def _status_args(order: SimOrder) -> tuple[Any, ...]:
+        average = order.notional / order.filled if order.filled else 0.0
+        return (
+            order.order_id,
+            order.status,
+            Decimal(str(order.filled)),
+            Decimal(str(order.remaining)),
+            average,
+            order.perm_id,
+            int(order.order.parentId),
+            order.last_price,
+            order.client_id,
+            "",
+            0.0,
+        )
+
+    @staticmethod
+    def _state(order: SimOrder) -> OrderState:
+        state = OrderState()
+        state.status = order.status
+        return state
+
+    @staticmethod
+    def _execution(fill: SimFill) -> Execution:
+        execution = Execution()
+        execution.execId = fill.exec_id
+        execution.time = fill.when.astimezone(ET).strftime("%Y%m%d %H:%M:%S US/Eastern")
+        execution.acctNumber = ACCOUNT
+        execution.exchange = "ISLAND"
+        execution.side = "BOT" if fill.order.sign > 0 else "SLD"
+        execution.shares = Decimal(str(fill.shares))
+        execution.price = fill.price
+        execution.permId = fill.order.perm_id
+        execution.clientId = fill.order.client_id
+        execution.orderId = fill.order.order_id
+        execution.cumQty = Decimal(str(fill.cum_qty))
+        execution.avgPrice = fill.avg_price
+        return execution
+
+    @staticmethod
+    def _commission(fill: SimFill) -> CommissionAndFeesReport:
+        report = CommissionAndFeesReport()
+        report.execId = fill.exec_id
+        report.commissionAndFees = fill.commission
+        report.currency = "USD"
+        report.realizedPNL = UNSET_DOUBLE
+        return report
+
+    # ── Reference data ───────────────────────────────────────────────────
+
+    def contract(self, symbol: str) -> Contract:
+        """The broker's full contract for *symbol*."""
+        contract = Contract()
+        contract.symbol = symbol
+        contract.secType = "STK"
+        contract.exchange = "SMART"
+        contract.primaryExchange = "NASDAQ"
+        contract.currency = "USD"
+        contract.conId = self._con_ids.setdefault(symbol, 1000 + len(self._con_ids))
+        return contract
+
+    def liquid_hours(self, days: int = 7) -> str:
+        """Regular hours from today, in the format TWS uses."""
+        parts: list[str] = []
+        today = datetime.now(ET).date()
+        for offset in range(days):
+            day = today + timedelta(days=offset)
+            stamp = day.strftime("%Y%m%d")
+            if day.weekday() >= 5 or day in self.holidays:  # from Saturday
+                parts.append(f"{stamp}:CLOSED")
+            else:
+                closes = time(13, 0) if day in self.half_days else time(16, 0)
+                parts.append(f"{stamp}:0930-{stamp}:{closes:%H%M}")
+        return ";".join(parts)
+
+    def add_history(self, symbol: str, closes: list[float], last: date) -> None:
+        """Give *symbol* one daily bar per close, ending on *last*, skipping weekends and holidays."""
+        rows = []
+        day = last
+        for close in reversed(closes):
+            while day.weekday() >= 5 or day in self.holidays:  # from Saturday
+                day -= timedelta(days=1)
+            rows.append((day, close, close * 1.01, close * 0.99, close, 1_000_000.0))
+            day -= timedelta(days=1)
+        self.bars[symbol] = rows[::-1]
+        self.prices.setdefault(symbol, closes[-1])
+
+    # ── What tests assert on ─────────────────────────────────────────────
+
+    def position(self, symbol: str) -> float:
+        """Shares held at the broker, signed."""
+        pos = self.positions.get(symbol)
+        return pos.quantity if pos else 0.0
+
+    def working_orders(self, symbol: str | None = None) -> list[SimOrder]:
+        """Orders the broker is still working, including dormant children."""
+        return [o for o in self.orders.values() if o.working and (symbol is None or o.symbol == symbol)]
+
+    def worst_case_positions(self, symbol: str) -> tuple[float, float]:
+        """Lowest and highest position the working orders could still produce.
+
+        Children of an unfilled parent are left out, because they sleep until it
+        fills. Orders in one bracket or group count once, because one fill
+        cancels the rest.
+        """
+        low = high = self.position(symbol)
+        groups: dict[str, list[SimOrder]] = {}
+        for order in self.working_orders(symbol):
+            parent = self.orders.get(order.order.parentId)
+            if parent is not None and parent.working and parent.filled == 0:
+                continue
+            key = f"p{order.order.parentId}" if order.order.parentId else order.order.ocaGroup or f"o{order.order_id}"
+            groups.setdefault(key, []).append(order)
+        for group in groups.values():
+            changes = [o.sign * o.remaining for o in group]
+            low += min(0.0, *changes)
+            high += max(0.0, *changes)
+        return low, high

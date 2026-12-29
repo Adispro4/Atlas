@@ -56,6 +56,9 @@ Critical work: Opus plans, implements and reviews. Written against commit `83ea5
 | F30 | Wake days skip weekends but not market holidays | R |
 | F31 | Commissions never arrive: the gateway overrides `commissionReport`, but the vendored ibapi calls `commissionAndFeesReport`, with the amount in `commissionAndFees` | R |
 | F32 | Gate 8 rejects a strategy's own entry price when it is more than 0.5% from the last price, even on the cheaper side | R |
+| F33 | A clean shutdown marks strategies `paused`, and the universe scheduler skips paused strategies, so they never run again after a restart | R |
+| F34 | A new universe strategy is registered as `discovered` and then moved to `active`, a change the state machine forbids | R |
+| F35 | Stopping `live.py` hangs for up to 60 seconds, because two background tasks sleep a minute at a time without watching for the stop | R |
 
 ## 3. Requirements
 
@@ -70,6 +73,7 @@ Critical work: Opus plans, implements and reviews. Written against commit `83ea5
 
 - R5. Each strategy in `execution.strategies` SHALL have an entry in `execution.instruments`. IF it is missing, is not a US stock or ETF in USD, or does not resolve to exactly one IBKR contract, THEN that strategy SHALL NOT activate and the reason SHALL be logged.
 - R6. Every historical or snapshot request SHALL receive only its own replies.
+- R36. A restart SHALL reactivate strategies that shutdown paused, and SHALL NOT reactivate ones paused for any other reason.
 - R7. A strategy with a timeframe other than `1 day` SHALL NOT activate, and the log SHALL say intraday trading is deferred. Daily and weekly strategies SHALL work without live quotes, in every mode.
 
 **Daily and weekly schedule** (US Eastern time)
@@ -196,7 +200,7 @@ A lock per strategy and symbol covers the whole change.
 - **Entries with the strategy's own price** are limit orders for the day (`LMT`, `tif=DAY`), sent before the open. They fill at the open if the opening price is as good or better, otherwise at their price if the market reaches it that day. This matches the `LIMIT` fill model in the portfolio simulator.
 - **Entries without a price** are limit orders for the opening auction (`LMT`, `tif=OPG`) at the last close plus or minus `entry_collar_pct`. They fill at the opening price if it is inside the limit.
 - The stop and target must lie on either side of the entry price, not the last close.
-- `PortfolioTarget` gains an optional `limit_prices: dict[str, float]`, so universe strategies can give entry prices too. Buy-stop entries exist neither in the signal nor in the backtests, and stay out of scope.
+- `PortfolioTarget` gains an optional `limit_prices: dict[str, float]`, so universe strategies can give entry prices too. Buy-stop entries come next as their own feature (roadmap 9.10). The entry order type is decided in one function, so they can be added there.
 - Exits are market orders for the auction (`MKT`, `tif=OPG`), so a large gap cannot trap a position. The rule against plain market orders covers emergencies only.
 - The stop and target are cancelled before the auction. They cannot trigger before 09:30, so the position loses no protection. If the exit has not filled by 09:35 it becomes a normal exit, below.
 - An entry that has to wait for a sell (reversals, and universe buys short of capital) is a day limit order with the same collar, sent as soon as the sell fills.
@@ -230,7 +234,7 @@ The gateway gains `request_account_updates()` and `portfolio_update` and `accoun
 - `RiskGate` gains `equity_provider: Callable[[], Decimal | None]`, `halt_checker: Callable[[], bool]` and the change kind. Missing equity rejects opening orders.
 - The halt check sits beside Gate 1. Gate numbers do not change.
 - The hours checker reads today's `liquidHours`, refreshed each morning, and keeps only the part between 09:30 and 16:00. TWS also lists overnight sessions there: on 29 December 2026 SPY showed one for the evening of 31 December and one spanning 3 to 4 January. A day with no regular part is a holiday. SPY's hours give the market calendar, and SPY's last daily bar gives the date of the last completed session. No calendar library is needed.
-- Gate 8 for entries sent before the open limits only how much worse than the last close the price may be: at most `entry_collar_pct` above it for a buy, or below it for a sell. A better price is allowed at any distance, because it cannot overpay. Other orders keep `price_cap_pct`.
+- Gate 8 for entries sent before the open limits only how much worse than the last close the price may be: at most `entry_collar_pct` above it for a buy, or below it for a sell. A better price is allowed at any distance, because it cannot overpay. Other orders keep `price_cap_pct`. The reasons are in `docs/design-notes.md` #30.
 
 ### 4.7 Emergency order type
 
@@ -311,9 +315,9 @@ After every scenario the harness checks that the Atlas ledger equals the fake br
 
 All are `[opus]`, because all of them can change what is traded. Each task writes its scenario first, sees it fail for the expected reason, then fixes the code, and ends with its tests and the offline suite passing. Until task 9 the harness hands the test strategy its instrument; from then on it comes from config.
 
-- [ ] 1. `[opus]` Simulated broker, with tests of its own. `tests/e2e/`
-- [ ] 2. `[opus]` Startup order, shared kill event, fatal disconnect, dispatcher watch. R1 to R4. `live.py`, `gateway.py`
-- [ ] 3. `[opus]` Audit database queries, migration, request ID range. R27. `state.py`, `request_ids.py`, `order_ids.py`
+- [x] 1. `[opus]` Simulated broker, with tests of its own. `tests/e2e/`
+- [x] 2. `[opus]` Startup order, shared kill event, fatal disconnect, dispatcher watch. R1 to R4. `live.py`, `gateway.py`
+- [x] 3. `[opus]` Audit database queries, migration, request ID range. R27. `state.py`, `request_ids.py`, `order_ids.py`
 - [ ] 4. `[opus]` Broker event processor and `apply_execution`. R22, R23. E10
 - [ ] 5. `[opus]` Prices and equity, allocator feed. R24, R25. `prices.py`, `risk.py`, `gateway.py`
 - [ ] 6. `[opus]` Risk gate: Gate 6, exits, working entries, hours, daily halt. R17 to R21. E7

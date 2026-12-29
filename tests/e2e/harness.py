@@ -1,0 +1,337 @@
+"""Runs the real ``live._run_gateway`` against a ``SimBroker`` with a controlled clock.
+
+One ``Harness`` is one trading PC: a working folder with its databases, a broker
+and a clock. ``run()`` is one Atlas process. Call it again to restart Atlas.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import shutil
+import socket
+import sqlite3
+import textwrap
+from datetime import UTC, datetime
+from typing import TYPE_CHECKING, Any
+
+import live
+import yaml
+
+from src.core.config import load_and_validate_config
+from src.execution.orders.execution import ExecutionManager
+from src.execution.shutdown import ShutdownManager
+from tests.e2e.sim_broker import ET, SimBroker
+
+
+if TYPE_CHECKING:
+    from collections.abc import Awaitable, Callable
+    from pathlib import Path
+
+    import pytest
+    import time_machine
+
+    from src.gateway.gateway import IBKRGateway
+
+REPO_CONFIG = "config/config.yaml"
+
+_STRATEGY = '''
+"""Test strategy. The harness supplies its signals."""
+
+from pydantic import BaseModel
+
+from src.strategy.base import BaseStrategy
+
+
+class Scripted(BaseStrategy):
+    class Parameters(BaseModel):
+        unused: int = 1
+
+    @property
+    def name(self):
+        return "{name}"
+
+    @property
+    def timeframe(self):
+        return "{timeframe}"
+
+    @property
+    def min_warmup_bars(self):
+        return 1
+
+    def generate_signals(self, data):
+        raise AssertionError("no plan given for {name}")
+
+    def on_fill(self, fill_event):
+        pass
+'''
+
+_UNIVERSE_STRATEGY = '''
+"""Test universe strategy. The harness supplies its targets."""
+
+from pydantic import BaseModel
+
+from src.strategy.base_universe import BaseUniverseStrategy
+
+
+class Scripted(BaseUniverseStrategy):
+    class Parameters(BaseModel):
+        unused: int = 1
+
+    @property
+    def name(self):
+        return "{name}"
+
+    @property
+    def universe_symbols(self):
+        return {symbols!r}
+
+    @property
+    def rebalance_frequency(self):
+        return "{frequency}"
+
+    @property
+    def min_warmup_bars(self):
+        return 1
+
+    def generate_portfolio(self, universe_data):
+        raise AssertionError("no plan given for {name}")
+
+    def on_fill(self, fill_event):
+        pass
+'''
+
+
+class Atlas:
+    """A running Atlas process, as seen by a test script."""
+
+    def __init__(self) -> None:
+        self.shutdown_manager: ShutdownManager | None = None
+        self.execution_manager: ExecutionManager | None = None
+
+    @property
+    def gateway(self) -> IBKRGateway:
+        assert self.shutdown_manager is not None
+        return self.shutdown_manager._gateway
+
+    @property
+    def kill_switch_event(self) -> asyncio.Event:
+        assert self.shutdown_manager is not None
+        return self.shutdown_manager._kill_switch_event
+
+    async def until(self, condition: Callable[[], Any], what: str, timeout: float = 10.0) -> Any:
+        """Wait for *condition*, failing with *what* if it does not happen."""
+        deadline = asyncio.get_running_loop().time() + timeout
+        while not (result := condition()):
+            if asyncio.get_running_loop().time() > deadline:
+                msg = f"timed out waiting for: {what}"
+                raise AssertionError(msg)
+            await asyncio.sleep(0.02)
+        return result
+
+    async def started(self) -> None:
+        """Wait until boot has finished and the background tasks are running."""
+        await self.until(lambda: self.shutdown_manager, "startup to finish", timeout=20)
+        await asyncio.sleep(0.1)
+
+    async def settle(self, seconds: float = 0.3) -> None:
+        """Let queued broker events be handled."""
+        await asyncio.sleep(seconds)
+
+    async def stop(self) -> None:
+        """Shut down the way the operator does."""
+        assert self.shutdown_manager is not None
+        await self.shutdown_manager.initiate("full")
+
+    def held(self, strategy: str, symbol: str) -> float:
+        """Position in Atlas's own ledger."""
+        assert self.execution_manager is not None
+        return float(self.execution_manager.ledger.get_position(strategy, symbol).quantity)
+
+
+class _CrashError(BaseException):
+    """Ends the process without giving Atlas a chance to clean up."""
+
+
+class Harness:
+    """A working folder, a simulated broker and a clock."""
+
+    def __init__(
+        self,
+        folder: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        clock: time_machine.Coordinates,
+        repo_root: Path,
+    ) -> None:
+        self.folder = folder
+        self.broker = SimBroker()
+        self.broker.install(monkeypatch)
+        self.plans: dict[str, Callable[..., dict[str, Any]]] = {}
+        self.atlas = Atlas()
+        self._clock = clock
+        self.config: dict[str, Any] = yaml.safe_load((repo_root / REPO_CONFIG).read_text(encoding="utf-8"))
+        self.config["storage"]["historical_data_path"] = str(folder / "historical")
+        self.config["capital"]["strategy_weights"] = {}
+        self.config.setdefault("monitoring", {})["api_port"] = _free_port()
+        (folder / "src/strategy/implementations").mkdir(parents=True)
+        self._capture(monkeypatch)
+
+    # ── Setting up ───────────────────────────────────────────────────────
+
+    def add_strategy(
+        self,
+        name: str,
+        plan: Callable[[Any], dict[str, Any]],
+        *,
+        weight: float = 1.0,
+        timeframe: str = "1 day",
+    ) -> None:
+        """Add a single-symbol strategy whose ``generate_signals`` is *plan*."""
+        self._write_strategy(name, _STRATEGY.format(name=name, timeframe=timeframe))
+        self.config["execution"].setdefault("strategies", []).append(name)
+        self.config["capital"]["strategy_weights"][name] = weight
+        self.plans[name] = plan
+
+    def add_universe_strategy(
+        self,
+        name: str,
+        symbols: list[str],
+        plan: Callable[[Any], dict[str, Any]],
+        *,
+        frequency: str = "daily",
+        weight: float = 1.0,
+    ) -> None:
+        """Add a universe strategy whose ``generate_portfolio`` is *plan*."""
+        self._write_strategy(name, _UNIVERSE_STRATEGY.format(name=name, symbols=symbols, frequency=frequency))
+        self.config["execution"].setdefault("universe_strategies", []).append(name)
+        self.config["capital"]["strategy_weights"][name] = weight
+        self.plans[name] = plan
+
+    def _write_strategy(self, name: str, source: str) -> None:
+        path = self.folder / "src/strategy/implementations" / f"{name}.py"
+        path.write_text(textwrap.dedent(source), encoding="utf-8")
+
+    def set_time(self, text: str) -> None:
+        """Move the clock to *text*, an ISO date and time in New York."""
+        self._clock.move_to(datetime.fromisoformat(text).replace(tzinfo=ET).astimezone(UTC))
+
+    # ── Running ──────────────────────────────────────────────────────────
+
+    def run(self, script: Callable[[Atlas], Awaitable[None]], *, timeout: float = 20.0) -> int:
+        """Run one Atlas process while *script* drives it. Returns the exit code."""
+        path = self.folder / "config.yaml"
+        path.write_text(yaml.safe_dump(self.config), encoding="utf-8")
+        config = load_and_validate_config(path)
+        self.atlas = Atlas()
+
+        async def process() -> None:
+            atlas_task = asyncio.create_task(live._run_gateway(config, path))
+            script_task = asyncio.create_task(script(self.atlas))  # type: ignore[arg-type]
+            both = {atlas_task, script_task}
+            done, _ = await asyncio.wait(both, timeout=timeout, return_when=asyncio.FIRST_COMPLETED)
+            if script_task in done:
+                await script_task  # raises the script's failure
+            done, pending = await asyncio.wait(both, timeout=timeout)
+            if pending:
+                raise AssertionError("still running: " + _describe_tasks())
+            for task in done:
+                await task
+
+        try:
+            asyncio.run(process())
+        except SystemExit as exc:
+            return int(exc.code or 0)
+        except _CrashError:
+            self._restore_after_crash()
+            return -1
+        return 0
+
+    def crash(self) -> None:
+        """Kill Atlas from a script: files stay exactly as they are now."""
+        shutil.copytree(self.folder / "data", self.folder / "data_at_crash")
+        for client, _events in list(self.broker._clients.values()):
+            self.broker._disconnect(client)
+        raise _CrashError
+
+    def _restore_after_crash(self) -> None:
+        shutil.rmtree(self.folder / "data")
+        (self.folder / "data_at_crash").rename(self.folder / "data")
+
+    def _capture(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """Keep references to the objects ``_run_gateway`` builds, and plug in the plans."""
+        original_shutdown = ShutdownManager.__init__
+        original_execution = ExecutionManager.__init__
+        original_register = ExecutionManager.register_strategy
+
+        def shutdown_init(instance: ShutdownManager, *args: Any, **kwargs: Any) -> None:
+            original_shutdown(instance, *args, **kwargs)
+            self.atlas.shutdown_manager = instance
+
+        def execution_init(instance: ExecutionManager, *args: Any, **kwargs: Any) -> None:
+            original_execution(instance, *args, **kwargs)
+            self.atlas.execution_manager = instance
+
+        def register(instance: ExecutionManager, name: str, strategy: Any) -> None:
+            method = "generate_portfolio" if hasattr(strategy, "generate_portfolio") else "generate_signals"
+            setattr(strategy, method, self.plans[name])
+            original_register(instance, name, strategy)
+
+        monkeypatch.setattr(ShutdownManager, "__init__", shutdown_init)
+        monkeypatch.setattr(ShutdownManager, "register_signal_handlers", lambda _self, _loop: None)
+        monkeypatch.setattr(ExecutionManager, "__init__", execution_init)
+        monkeypatch.setattr(ExecutionManager, "register_strategy", register)
+
+    # ── What tests assert on ─────────────────────────────────────────────
+
+    def rows(self, database: str, query: str, *args: Any) -> list[tuple[Any, ...]]:
+        """Query ``live_state`` or ``audit``."""
+        connection = sqlite3.connect(self.folder / "data" / f"{database}.sqlite")
+        try:
+            return connection.execute(query, args).fetchall()
+        finally:
+            connection.close()
+
+    def assert_consistent(self) -> None:
+        """Atlas and the broker agree, and no working order could open an unwanted position."""
+        saved: dict[str, float] = {}
+        for symbol, quantity in self.rows("live_state", "SELECT symbol, quantity FROM strategy_positions"):
+            saved[symbol] = saved.get(symbol, 0.0) + quantity
+        for symbol in {*saved, *self.broker.positions}:
+            at_broker = self.broker.position(symbol)
+            assert saved.get(symbol, 0.0) == at_broker, f"{symbol}: Atlas has {saved.get(symbol)}, broker {at_broker}"
+            low, high = self.broker.worst_case_positions(symbol)
+            if at_broker >= 0:
+                assert low >= 0, f"{symbol}: working orders could sell to {low}"
+            if at_broker <= 0:
+                assert high <= 0, f"{symbol}: working orders could buy to {high}"
+
+
+def signal(
+    target: float, *, stop: float, goal: float, price: float | None = None, side: int | None = None
+) -> dict[str, Any]:
+    """A ``generate_signals`` result for a signed *target* position."""
+    metadata: dict[str, Any] = {"stop_loss_price": float(stop), "take_profit_price": float(goal)}
+    if price is not None:
+        metadata["limit_price"] = float(price)
+    direction = side if side is not None else (1 if target > 0 else -1)
+    return {
+        "signal": direction,
+        "confidence": 0.9,
+        "target_position_size": float(abs(target)),
+        "metadata": metadata,
+    }
+
+
+def _describe_tasks() -> str:
+    """Where every unfinished task is waiting, to explain a hang."""
+    lines = []
+    for task in asyncio.all_tasks():
+        frames = task.get_stack(limit=1)
+        where = f"{frames[0].f_code.co_filename}:{frames[0].f_lineno}" if frames else "?"
+        lines.append(f"{getattr(task.get_coro(), '__qualname__', task)} at {where}")
+    return "\n  ".join(["", *sorted(lines)])
+
+
+def _free_port() -> int:
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        return int(probe.getsockname()[1])
