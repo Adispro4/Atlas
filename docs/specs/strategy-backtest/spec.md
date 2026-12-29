@@ -80,11 +80,11 @@ All read in the code. B1 to B3: existing backtests differ from live. B4 to B8: w
 
 **Only tested strategies trade** (choice D)
 
-- R28. `research.py promote --run RUN_ID --strategy NAME` SHALL create a release: a fixed copy of the source, parameters, symbols, schedule and the trading settings of that backtest, with their fingerprint. It SHALL refuse a run that failed, was stopped, or lacks a required stage (choice F), and a strategy that imports another strategy's file.
-- R29. Live, paper and dry run SHALL trade releases only. Source, parameters, symbols and schedule come from the release. `config.yaml` names the strategies to run and their capital weights, and nothing else about them. IF it still holds parameters or symbols of a strategy, THEN Atlas SHALL refuse to start and say what to remove.
+- R28. `research.py promote --run RUN_ID --strategy NAME [--as RELEASE_NAME]` SHALL create a release: a fixed copy of the source, parameters, symbols, schedule and the trading settings of that backtest, with their fingerprint. It SHALL refuse a run that failed, was stopped, or lacks a required stage (choice F), and a strategy that imports another strategy's file. The release name, by default the strategy's, SHALL be the strategy name in weights, ledger, orders and records, so that one strategy can trade several symbols or settings side by side. Promoting under a name in use replaces that release and takes over its open position.
+- R29. Live, paper and dry run SHALL trade releases only. Source, parameters, symbols and schedule come from the release. The configuration (`execution.strategies`, `capital.strategy_weights`) names the releases to run and their capital weights, and nothing else about them. IF it still holds parameters or symbols of a strategy, THEN Atlas SHALL refuse to start and say what to remove.
 - R30. The fingerprint SHALL cover the strategy's source, all Atlas code that decides its trades (indicators, strategy base classes, `order_rules.py`), the versions of numpy and pandas, parameters, symbols, schedule, and the settings that change its trades, such as `risk.entry_collar_pct` and the weekly run day. Line endings do not count.
 - R31. WHEN the shared code or a setting has changed since the release, the strategy SHALL not open positions. Its stop-losses and targets stay in the market and its closing rule still runs. Atlas SHALL alert with the reason.
-- R32. `research.py recheck` SHALL run the test of each release again with the current code. IF all trades and daily equity are identical, THEN the release SHALL be confirmed for the new code, with a record of it. Otherwise the strategy has to be promoted again.
+- R32. `research.py recheck` SHALL run the test of each release again with the current code. IF all trades and daily equity are identical, THEN the release SHALL be confirmed for the new code, with a record of it. Otherwise the strategy has to be promoted again. With `--dry-run --json` it SHALL only list which releases would open no positions with the current code and settings, and why, without running or saving anything.
 - R33. Editing a strategy file SHALL not change what trades. The release keeps trading until a new version is tested and promoted, or the old one is retired.
 - R34. A new release SHALL take effect at the next start. Orders, signals and trades SHALL be stored with the release they came from.
 - R35. There SHALL be no setting, mode or option that skips these checks. A release for paper SHALL NOT trade live until Adam promotes that same release to live, by a command that asks for confirmation.
@@ -149,7 +149,7 @@ class StrategyBacktester:
 | `backtest_trades` | strategy, symbol, side, quantity, entry day and price, exit day, price and reason, P&L, commission |
 | `backtest_signals` | day, strategy, symbol, signal, wanted size, order type and price, outcome, reason, filled quantity and price |
 
-| `strategy_releases` | release, strategy, kind, source (text), fingerprints of source, shared code and settings, parameters, symbols, schedule, settings (JSON), run ID, stages passed (JSON), level (`paper` or `live`), created, retired |
+| `strategy_releases` | release, release name, strategy, kind, source (text), fingerprints of source, shared code and settings, parameters, symbols, schedule, settings (JSON), run ID, stages passed (JSON), level (`paper` or `live`), created, retired |
 | `release_checks` | release, time, fingerprint of the shared code, identical or not, difference |
 
 Results are written in one transaction at the end. `metrics` come from the existing `MetricsCalculator`. The word used for each outcome is the one live writes to `strategy_signals` in `audit.sqlite` (branch `claude/record-history`), so one page can show both.
