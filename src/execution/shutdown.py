@@ -92,7 +92,7 @@ class ShutdownManager:
             Shared event — set by KillSwitchMonitor. Read-only for
             ShutdownManager (never set, cleared, or modified).
         gateway : IBKRGateway
-            TWS connection for cancel_order, request_global_cancel,
+            TWS connection for cancel_order,
             disconnect, and is_connected checks.
         state_persistence : StatePersistence
             SQLite persistence layer for strategy state, HWM, snapshots.
@@ -765,11 +765,14 @@ class ShutdownManager:
         if not self._config.shutdown.leave_orders_on_exchange:
             # Cancel all working orders
             try:
+                # One by one, because a global cancel would also remove the
+                # stops and targets that protect open positions.
                 order_ids = self._state_persistence.get_cancellable_order_ids()
+                for oid in order_ids:
+                    await self._gateway.cancel_order(oid)
                 if order_ids:
-                    await self._gateway.request_global_cancel()
                     logger.info(
-                        "Phase 1: request_global_cancel sent, %d orders expected to cancel",
+                        "Phase 1: cancelled %d entry orders, stops and targets stay at the broker",
                         len(order_ids),
                         extra=_ORDER_DOMAIN,
                     )

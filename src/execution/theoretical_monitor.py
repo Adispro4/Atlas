@@ -193,7 +193,7 @@ class _StandalonePersistence:
             col_str = ", ".join(columns)
             sql = f"SELECT {col_str} FROM order_audit WHERE rebalance_id = ?"  # noqa: S608
             if entry_only:
-                sql += " AND parent_id IS NULL"
+                sql += " AND COALESCE(parent_id, 0) = 0"
             return self._conn.execute(sql, (rebalance_id,)).fetchall()
         except sqlite3.DatabaseError:
             logger.warning(

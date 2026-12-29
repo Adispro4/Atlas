@@ -422,7 +422,7 @@ class TestRunFullShutdown:
         asyncio.run(sm._run_full_shutdown())
         assert not any(c[0] == "global_cancel" for c in gw.calls)
 
-    def test_leave_orders_false_sends_global_cancel(self) -> None:
+    def test_leave_orders_false_cancels_entries_but_not_brackets(self) -> None:
         sm, sp, gw = _make_sm(
             cancellable_orders=[101, 102],
             leave_orders=False,
@@ -430,7 +430,8 @@ class TestRunFullShutdown:
         sm._mode = "full"
         sm._trigger_source = "signal"
         asyncio.run(sm._run_full_shutdown())
-        assert ("global_cancel",) in gw.calls
+        assert [c for c in gw.calls if c[0] == "cancel_order"] == [("cancel_order", 101), ("cancel_order", 102)]
+        assert ("global_cancel",) not in gw.calls
 
     def test_kill_switch_prevents_clean_shutdown_mark(self) -> None:
         sm, sp, gw = _make_sm(strategy_states={"s1": "active"})

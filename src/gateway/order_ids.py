@@ -15,6 +15,8 @@ import threading
 from datetime import UTC, datetime
 from pathlib import Path  # noqa: TC003 — used at runtime: .parent.mkdir(), str() conversion
 
+from src.core.const import FIRST_LIVE_REQUEST_ID
+
 
 __all__: list[str] = ["OrderIdDispenser"]
 
@@ -212,7 +214,7 @@ class OrderIdDispenser:
         Raises
         ------
         ValueError
-            If ``count < 1``.
+            If ``count < 1``, or if the IDs would reach the request ID range.
         """
         if count < 1:
             msg = f"count must be >= 1, got {count}"
@@ -220,6 +222,12 @@ class OrderIdDispenser:
 
         with self._lock:
             start = self._next_id
+            if start + count > FIRST_LIVE_REQUEST_ID:
+                msg = (
+                    f"Order ID {start + count - 1} would reach the request ID range, which starts at "
+                    f"{FIRST_LIVE_REQUEST_ID}. Reset the order IDs in TWS (Global Configuration, API, Settings)."
+                )
+                raise ValueError(msg)
             self._next_id += count
             value_to_persist = self._next_id - 1
             self._has_allocated = True

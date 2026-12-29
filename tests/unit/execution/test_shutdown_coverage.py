@@ -729,8 +729,8 @@ class TestPhase1Expanded:
 
         asyncio.run(_run())
 
-    def test_leave_orders_false_sends_global_cancel(self) -> None:
-        """leave_orders=False triggers request_global_cancel in phase 1."""
+    def test_leave_orders_false_cancels_entries_but_not_brackets(self) -> None:
+        """leave_orders=False cancels each entry order in phase 1, never everything."""
 
         async def _run() -> None:
             sm, sp, gw = _build_sm(
@@ -741,7 +741,8 @@ class TestPhase1Expanded:
                 shutdown={"mode": "full", "leave_orders_on_exchange": False},
             )
             await sm._phase1_signal_halt()
-            assert ("global_cancel",) in gw.calls
+            assert [c for c in gw.calls if c[0] == "cancel_order"] == [("cancel_order", 101), ("cancel_order", 102)]
+            assert ("global_cancel",) not in gw.calls
 
         asyncio.run(_run())
 

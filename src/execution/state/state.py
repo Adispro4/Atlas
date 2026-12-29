@@ -44,6 +44,7 @@ from src.core.precision import to_execution_decimal
 
 
 if TYPE_CHECKING:
+    from collections.abc import Iterator
     from types import TracebackType
 
     from src.core.context import LiveContext
@@ -256,11 +257,12 @@ _STATE_DB_DDLS: tuple[str, ...] = (
 
 # ── Schema versioning (C-26) ─────────────────────────────────────────────────
 
-CURRENT_SCHEMA_VERSION: int = 1
+CURRENT_SCHEMA_VERSION: int = 2
 """Current schema version for ``live_state.sqlite``.
 
 Version 1 represents the full schema including all tables, columns,
-and indexes as of the C-26 introduction.  Future features that modify
+and indexes as of the C-26 introduction.  Version 2 adds execution IDs
+to trades and the daily halt to the session.  Future features that modify
 the schema increment this and add a migration function to
 ``_STATE_DB_MIGRATIONS``.
 """
@@ -306,9 +308,38 @@ def _idempotent_add_column(conn: sqlite3.Connection, table: str, column: str, co
         conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {col_type}")
 
 
+def _migrate_v1_to_v2(conn: sqlite3.Connection) -> None:
+    """Add execution IDs to trades, and the daily halt and equity base to the session.
+
+    Clears the stored equity peak. It was calculated with a formula that
+    counted the full value of every position as profit, so keeping it
+    could cause a false kill switch.
+    """
+    _idempotent_add_column(conn, "strategy_trades", "exec_id", "TEXT")
+    conn.execute(
+        "CREATE UNIQUE INDEX IF NOT EXISTS idx_strategy_trades_exec_id "
+        "ON strategy_trades (exec_id) WHERE exec_id IS NOT NULL"
+    )
+    _idempotent_add_column(conn, "session_state", "daily_halt_date", "TEXT")
+    _idempotent_add_column(conn, "session_state", "daily_session_date", "TEXT")
+    _idempotent_add_column(conn, "session_state", "daily_session_start_equity", "TEXT")
+    _idempotent_add_column(conn, "session_state", "hwm_initial_capital", "TEXT")
+
+    row = conn.execute("SELECT high_water_mark_equity FROM session_state WHERE id = 1").fetchone()
+    if row is not None and row[0]:
+        conn.execute("UPDATE session_state SET high_water_mark_equity = NULL WHERE id = 1")
+        logger.warning(
+            "Cleared the stored equity peak %s: it was calculated with the old equity formula. "
+            "A new peak is recorded from now on.",
+            row[0],
+            extra=_DOMAIN,
+        )
+
+
 # Migration registry: version_number → migration function
 _STATE_DB_MIGRATIONS: dict[int, object] = {
     1: _migrate_v0_to_v1,
+    2: _migrate_v1_to_v2,
 }
 
 
@@ -701,6 +732,8 @@ class StatePersistence:
             )
             return
 
+        self._copy_before_migration(current_version)
+
         # Run sequential migrations
         for target_version in range(current_version + 1, CURRENT_SCHEMA_VERSION + 1):
             migration_fn = _STATE_DB_MIGRATIONS.get(target_version)
@@ -737,6 +770,28 @@ class StatePersistence:
             CURRENT_SCHEMA_VERSION,
             extra=_DOMAIN,
         )
+
+    def _copy_before_migration(self, current_version: int) -> None:
+        """Copy an existing database beside itself before changing its schema."""
+        conn = self._check_conn()
+        has_data = conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'strategy_positions'"
+        ).fetchone()
+        if has_data is None:
+            return
+        path = self._state_db_path
+        target = path.with_name(f"{path.stem}.v{current_version}-{datetime.now(UTC):%Y%m%d_%H%M%S}{path.suffix}")
+        try:
+            copy = sqlite3.connect(str(target))
+            try:
+                conn.backup(copy)
+            finally:
+                copy.close()
+        except (sqlite3.Error, OSError) as exc:
+            msg = f"Could not copy {path} to {target} before migrating it: {exc}"
+            logger.critical(msg, extra=_DOMAIN)
+            raise StateError(msg) from exc
+        logger.info("Copied the state database to %s before migrating it", target, extra=_DOMAIN)
 
     def _migrate_session_state(self) -> None:
         """Add ``phase``, ``pid``, ``active_strategies`` columns if missing.
@@ -894,15 +949,27 @@ class StatePersistence:
             self._audit_enabled = False
 
     def _upsert_session_state(self) -> None:
-        """Insert or replace the session_state singleton row."""
+        """Start a new session in the singleton row.
+
+        The equity peak and the daily halt stay as they are, because they
+        have to survive a restart.
+        """
         conn = self._check_conn()
         now_iso = datetime.now(UTC).isoformat()
         try:
             conn.execute(
-                "INSERT OR REPLACE INTO session_state "
+                "INSERT INTO session_state "
                 "(id, session_dirty, process_start_time, last_heartbeat_time, "
                 "trading_mode, active_strategy_count, phase, pid, active_strategies) "
-                "VALUES (1, 1, ?, ?, ?, 0, 'booting', ?, '[]')",
+                "VALUES (1, 1, ?, ?, ?, 0, 'booting', ?, '[]') "
+                "ON CONFLICT (id) DO UPDATE SET "
+                "session_dirty = excluded.session_dirty, "
+                "process_start_time = excluded.process_start_time, "
+                "last_heartbeat_time = excluded.last_heartbeat_time, "
+                "trading_mode = excluded.trading_mode, "
+                "active_strategy_count = excluded.active_strategy_count, "
+                "phase = excluded.phase, pid = excluded.pid, "
+                "active_strategies = excluded.active_strategies",
                 (now_iso, now_iso, self._trading_mode, os.getpid()),
             )
             conn.commit()
@@ -1591,7 +1658,10 @@ class StatePersistence:
         conn = self._check_conn()
         limit = max(1, min(limit, 10000))
 
-        query = "SELECT * FROM strategy_trades WHERE 1=1"
+        query = (
+            "SELECT id, strategy_name, symbol, trade_time, side, quantity, fill_price, "
+            "perm_id, commission, realized_pnl_delta FROM strategy_trades WHERE 1=1"
+        )
         params: list[object] = []
         if strategy_name is not None:
             query += " AND strategy_name = ?"
@@ -1629,13 +1699,25 @@ class StatePersistence:
             )
         return result
 
-    def get_cancellable_order_ids(self) -> list[int]:
-        """Return order IDs of non-bracket working orders eligible for cancellation.
+    @contextlib.contextmanager
+    def _order_audit(self) -> Iterator[sqlite3.Connection]:
+        """Open the audit database, which holds ``order_audit``."""
+        if self._audit_db_path is None:
+            raise StateError("audit_db_path is not configured, so orders cannot be read")
+        conn = sqlite3.connect(str(self._audit_db_path))
+        try:
+            yield conn
+            conn.commit()
+        finally:
+            conn.close()
 
-        Queries ``order_audit`` for orders with ``status IN ('SUBMITTED',
-        'PARTIAL_FILL')`` and ``parent_id IS NULL``.  Orders with a
-        non-NULL ``parent_id`` are bracket children (stops/take-profits)
-        and are excluded.
+    def get_cancellable_order_ids(self) -> list[int]:
+        """Return order IDs of working orders that are not stops or targets.
+
+        Reads ``order_audit`` for orders with ``status IN ('SUBMITTED',
+        'PARTIAL_FILL')`` and no parent.  A parent is stored as 0, as in
+        the IBKR API, or as NULL.  Orders with a parent are stops and
+        take-profits and are excluded.
 
         Used by ``DailyCircuitBreaker._cancel_non_bracket_orders()``
         to determine which orders to cancel on daily halt activation.
@@ -1646,14 +1728,15 @@ class StatePersistence:
             Order IDs of cancellable non-bracket working orders.
             Empty list if no qualifying orders exist or on query error.
         """
-        conn = self._check_conn()
         try:
-            rows = conn.execute(
-                "SELECT order_id FROM order_audit WHERE status IN ('SUBMITTED', 'PARTIAL_FILL') AND parent_id IS NULL"
-            ).fetchall()
+            with self._order_audit() as conn:
+                rows = conn.execute(
+                    "SELECT order_id FROM order_audit "
+                    "WHERE status IN ('SUBMITTED', 'PARTIAL_FILL') AND COALESCE(parent_id, 0) = 0"
+                ).fetchall()
             return [row[0] for row in rows]
         except Exception:
-            logger.warning(
+            logger.error(
                 "Failed to query cancellable order IDs from order_audit",
                 exc_info=True,
                 extra=_DOMAIN,
@@ -1672,16 +1755,15 @@ class StatePersistence:
         Used by ``ShutdownManager._run_pause()`` to record
         ``rejection_reason="graceful_pause"`` (Req 2.8).
         """
-        conn = self._check_conn()
         now_iso = datetime.now(UTC).isoformat()
         try:
-            conn.execute(
-                "UPDATE order_audit SET status = 'CANCELLED', "
-                "rejection_reason = ?, last_updated_at = ? "
-                "WHERE order_id = ?",
-                (rejection_reason, now_iso, order_id),
-            )
-            conn.commit()
+            with self._order_audit() as conn:
+                conn.execute(
+                    "UPDATE order_audit SET status = 'CANCELLED', "
+                    "rejection_reason = ?, last_updated_at = ? "
+                    "WHERE order_id = ?",
+                    (rejection_reason, now_iso, order_id),
+                )
         except Exception:
             logger.warning(
                 "Failed to update order_audit status for order %d",
@@ -1705,17 +1787,16 @@ class StatePersistence:
             Date in ``YYYY-MM-DD`` format, matched via SQLite ``DATE()``
             function against ``created_at``.
         """
-        conn = self._check_conn()
         try:
-            cursor = conn.execute(
-                "SELECT COUNT(*) FROM order_audit "
-                "WHERE strategy_name = ? AND rebalance_id IS NOT NULL "
-                "AND DATE(created_at) = ?",
-                (strategy_name, date_str),
-            )
-            row = cursor.fetchone()
+            with self._order_audit() as conn:
+                row = conn.execute(
+                    "SELECT COUNT(*) FROM order_audit "
+                    "WHERE strategy_name = ? AND rebalance_id IS NOT NULL "
+                    "AND DATE(created_at) = ?",
+                    (strategy_name, date_str),
+                ).fetchone()
             return row is not None and row[0] > 0
-        except sqlite3.Error:
+        except (sqlite3.Error, StateError):
             logger.warning(
                 "Failed to check rebalance history for %s on %s — fail-closed (skip rebalance)",
                 strategy_name,
@@ -2593,16 +2674,16 @@ class StatePersistence:
         """SELECT from ``order_audit`` for a rebalance cycle.
 
         When *entry_only* is ``True``, restricts to entry orders
-        (``parent_id IS NULL``).  Returns ``[]`` on error.
+        (no parent, stored as 0 or NULL).  Returns ``[]`` on error.
         """
         try:
-            conn = self._check_conn()
             col_str = ", ".join(columns)
             sql = f"SELECT {col_str} FROM order_audit WHERE rebalance_id = ?"  # noqa: S608
             if entry_only:
-                sql += " AND parent_id IS NULL"
-            return conn.execute(sql, (rebalance_id,)).fetchall()
-        except sqlite3.DatabaseError:
+                sql += " AND COALESCE(parent_id, 0) = 0"
+            with self._order_audit() as conn:
+                return conn.execute(sql, (rebalance_id,)).fetchall()
+        except (sqlite3.DatabaseError, StateError):
             logger.warning(
                 "monitor_query_order_audit failed for rebalance_id=%s",
                 rebalance_id,
