@@ -19,6 +19,7 @@ import math
 import time
 import uuid
 from datetime import UTC, datetime, timedelta
+from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, ClassVar
 from zoneinfo import ZoneInfo
@@ -770,6 +771,14 @@ class StrategyDispatcher:
 
         from src.strategy.models import SignalOutput
 
+        record = partial(
+            self._state_persistence.history.record_signal,
+            active.name,
+            symbol=getattr(active.contract, "symbol", None),
+            last_price=last_price,
+            bar_time=bar_close_time,
+        )
+
         # ── Step 1: Strategy state check ─────────────────────────────
         try:
             state = self._state_persistence.get_state(active.name)
@@ -779,6 +788,7 @@ class StrategyDispatcher:
                 active.name,
                 extra=_STRATEGY_DOMAIN,
             )
+            record("skipped", reason="strategy is not registered")
             if self._signal_ranker is not None:
                 await self._signal_ranker.notify_skip(active.timeframe, bar_close_time)
             return
@@ -789,12 +799,14 @@ class StrategyDispatcher:
                 state,
                 extra=_STRATEGY_DOMAIN,
             )
+            record("skipped", reason=f"strategy is {state}")
             if self._signal_ranker is not None:
                 await self._signal_ranker.notify_skip(active.timeframe, bar_close_time)
             return
 
         # ── Step 2: Kill switch check ────────────────────────────────
         if self._kill_switch_event.is_set():
+            record("skipped", reason="kill switch")
             if self._signal_ranker is not None:
                 await self._signal_ranker.notify_skip(active.timeframe, bar_close_time)
             return
@@ -809,6 +821,7 @@ class StrategyDispatcher:
                 active.min_warmup_bars,
                 extra=_STRATEGY_DOMAIN,
             )
+            record("skipped", reason=f"warm-up: {active.bars_delivered} of {active.min_warmup_bars} bars")
             if self._signal_ranker is not None:
                 await self._signal_ranker.notify_skip(active.timeframe, bar_close_time)
             return
@@ -845,13 +858,14 @@ class StrategyDispatcher:
                 hard_timeout,
                 extra=_STRATEGY_DOMAIN,
             )
+            record("failed", reason=f"took longer than {hard_timeout:.1f} s")
             await self._isolate_strategy(active, "hard_timeout_kill")
             if self._signal_ranker is not None:
                 active_count = sum(1 for a in self._active_strategies.values() if a.timeframe == active.timeframe)
                 self._signal_ranker.set_active_count(active.timeframe, active_count)
                 await self._signal_ranker.notify_skip(active.timeframe, bar_close_time)
             return
-        except Exception:
+        except Exception as exc:
             # Step 7: Scoped exception — isolation boundary
             # This is the ONE acceptable bare 'except Exception' in the live
             # path per execution_live.md §2 and friction log entry 2026-09-09.
@@ -862,6 +876,7 @@ class StrategyDispatcher:
                 exc_info=True,
                 extra=_STRATEGY_DOMAIN,
             )
+            record("failed", reason=f"{type(exc).__name__}: {exc}")
             await self._isolate_strategy(active, "unhandled_signal_exception")
             if self._signal_ranker is not None:
                 active_count = sum(1 for a in self._active_strategies.values() if a.timeframe == active.timeframe)
@@ -878,6 +893,7 @@ class StrategyDispatcher:
                 active.budget_enforcer.consecutive_violations,
                 extra=_STRATEGY_DOMAIN,
             )
+            record("failed", reason="too slow too often, strategy stopped")
             await self._isolate_strategy(active, "consecutive_budget_violations")
             if self._signal_ranker is not None:
                 active_count = sum(1 for a in self._active_strategies.values() if a.timeframe == active.timeframe)
@@ -895,6 +911,7 @@ class StrategyDispatcher:
                 ),
                 extra=_STRATEGY_DOMAIN,
             )
+            record("failed", reason=f"too slow: {elapsed_ns / 1_000_000:.0f} ms")
             active.bars_delivered += 1
             active.data_exception_counter = 0
             if self._signal_ranker is not None:
@@ -904,13 +921,14 @@ class StrategyDispatcher:
         # ── Step 11: SignalOutput Pydantic validation ────────────────
         try:
             validated = SignalOutput.model_validate(result)
-        except ValidationError:
+        except ValidationError as exc:
             logger.error(
                 "Strategy '%s' returned invalid signal — discarded (no isolation)",
                 active.name,
                 exc_info=True,
                 extra=_STRATEGY_DOMAIN,
             )
+            record("failed", reason=f"invalid signal: {exc.errors()[0]['msg']}")
             active.bars_delivered += 1
             active.data_exception_counter = 0
             if self._signal_ranker is not None:
@@ -919,6 +937,7 @@ class StrategyDispatcher:
 
         # ── Step 12: Flat signal shortcut ────────────────────────────
         if validated.signal == 0:
+            record("no_signal", signal=validated)
             active.bars_delivered += 1
             active.data_exception_counter = 0
             if self._signal_ranker is not None:
@@ -927,6 +946,7 @@ class StrategyDispatcher:
 
         # ── Step 13: Kill switch re-check (race condition guard) ─────
         if self._kill_switch_event.is_set():
+            record("skipped", reason="kill switch", signal=validated)
             if self._signal_ranker is not None:
                 await self._signal_ranker.notify_skip(active.timeframe, bar_close_time)
             return
@@ -940,6 +960,7 @@ class StrategyDispatcher:
                 active.timeframe,
                 extra=_STRATEGY_DOMAIN,
             )
+            record("skipped", reason="signal too old", signal=validated)
             active.bars_delivered += 1
             active.data_exception_counter = 0
             if self._signal_ranker is not None:
@@ -954,6 +975,7 @@ class StrategyDispatcher:
                 active.timeframe,
                 extra=_STRATEGY_DOMAIN,
             )
+            record("skipped", reason="no orders at this time of day", signal=validated)
             active.bars_delivered += 1
             active.data_exception_counter = 0
             if self._signal_ranker is not None:
@@ -995,14 +1017,22 @@ class StrategyDispatcher:
                 rebalance_id=rebalance_id,
             )
             await self._signal_ranker.enqueue(entry)
+            record("queued", signal=validated, rebalance_id=rebalance_id)
         else:
-            await self._execution_manager.submit_signal(
+            order_result = await self._execution_manager.submit_signal(
                 strategy_name=active.name,
                 signal=validated,
                 contract=active.contract,
                 last_price=last_price if last_price is not None else 0.0,
                 bar_close_time=bar_close_time,
                 timeframe=active.timeframe,
+                rebalance_id=rebalance_id,
+            )
+            record(
+                order_result.status,
+                reason=order_result.rejection_reason,
+                signal=validated,
+                order_id=order_result.order_id,
                 rebalance_id=rebalance_id,
             )
 

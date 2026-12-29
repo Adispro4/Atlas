@@ -1375,6 +1375,7 @@ class UniverseRebalanceScheduler:
             f"symbols have the close of {self._schedule.last_session}, and it needs {needed_pct:.0f}%"
         )
         logger.critical(message, extra=_DOMAIN)
+        self._record(strategy, "missed", reason=message)
         if self._notifier is not None:
             with contextlib.suppress(OSError, RuntimeError, TypeError, AttributeError):
                 await self._notifier.send_alert("CRITICAL", "rebalance_skipped", message, strategy.name)
@@ -1457,6 +1458,7 @@ class UniverseRebalanceScheduler:
                 timeout,
                 extra=_DOMAIN,
             )
+            self._record(strategy, "failed", reason=f"took longer than {timeout} s")
             strategy.consecutive_failures += 1
             return None
         except (TypeError, ValueError, AttributeError, RuntimeError, KeyError, IndexError, ArithmeticError) as exc:
@@ -1468,6 +1470,7 @@ class UniverseRebalanceScheduler:
                 exc,
                 extra=_DOMAIN,
             )
+            self._record(strategy, "failed", reason=f"{type(exc).__name__}: {exc}")
             strategy.consecutive_failures += 1
             return None
 
@@ -1481,6 +1484,7 @@ class UniverseRebalanceScheduler:
                 exc,
                 extra=_DOMAIN,
             )
+            self._record(strategy, "failed", reason=f"invalid portfolio: {exc}")
             strategy.consecutive_failures += 1
             return None
 
@@ -1695,6 +1699,8 @@ class UniverseRebalanceScheduler:
         """Send the sells and every buy that fits the free capital. Returns the buys that must wait for the sells."""
         if self._signal_ranker is not None:
             await self._submit_ranked(strategy, delta_orders, universe_data, portfolio_target)
+            for delta in delta_orders:
+                self._record(strategy, "queued", delta)
             return None
 
         sells = [delta for delta in delta_orders if delta.action == "SELL"]
@@ -1709,21 +1715,27 @@ class UniverseRebalanceScheduler:
                     len(delta_orders),
                     extra=_DOMAIN,
                 )
+                self._record_unsent(strategy, delta_orders[sent:], "the deadline for orders has passed")
                 break
             if self._kill_switch_event.is_set() or shutdown_event.is_set():
                 logger.warning("%s: stopping, the rest of the rebalance is not sent", strategy.name, extra=_DOMAIN)
+                self._record_unsent(strategy, delta_orders[sent:], "Atlas was stopping")
                 break
             order: _DeltaOrder | None = delta
             if delta.action == "BUY":
                 order = self._shrink_to_free_capital(strategy.name, delta)
                 if sells and order != delta:
                     waiting.append(delta)
+                    self._record(strategy, "waiting", delta, reason="needs the money from the sells")
                     continue
             if order is None:
+                self._record(strategy, "skipped", delta, reason="not enough free capital for one share")
                 continue
             try:
                 result = await self._submit_delta(strategy, order, universe_data, portfolio_target)
-            except (OSError, RuntimeError, ValueError, KeyError):
+            except (OSError, RuntimeError, ValueError, KeyError) as exc:
+                self._record(strategy, "failed", delta, reason=f"{type(exc).__name__}: {exc}")
+                self._record_unsent(strategy, delta_orders[sent + 1 :], "an earlier order could not be sent")
                 logger.critical(
                     "%s: could not send the order for %s, the rest of the rebalance is not sent",
                     strategy.name,
@@ -1734,6 +1746,7 @@ class UniverseRebalanceScheduler:
                 break
             accepted += result.status in _ACCEPTED
             if result.status == "aborted_kill_switch":
+                self._record_unsent(strategy, delta_orders[sent + 1 :], "kill switch")
                 break
             if result.status not in _ACCEPTED:
                 logger.warning(
@@ -1769,9 +1782,11 @@ class UniverseRebalanceScheduler:
                     [order.symbol for order in buys.orders[sent:]],
                     extra=_DOMAIN,
                 )
+                self._record_unsent(buys.strategy, buys.orders[sent:], "stopped or paused before the sells were done")
                 return False
             order = self._shrink_to_free_capital(name, delta)
             if order is None:
+                self._record(buys.strategy, "skipped", delta, reason="not enough free capital for one share")
                 continue
             result = await self._submit_delta(buys.strategy, order, buys.universe_data, buys.portfolio_target)
             if result.status not in _ACCEPTED:
@@ -1822,9 +1837,10 @@ class UniverseRebalanceScheduler:
         from src.core.contracts import EquityContract
 
         bracket_policy, _config = self._resolve_bracket_policy(strategy)
-        return await self._execution_manager.submit_signal(
+        signal = self._build_signal(strategy, delta, universe_data, portfolio_target)
+        result = await self._execution_manager.submit_signal(
             strategy_name=strategy.name,
-            signal=self._build_signal(strategy, delta, universe_data, portfolio_target),
+            signal=signal,
             contract=EquityContract(symbol=delta.symbol),
             last_price=float(delta.limit_price),
             bar_close_time=datetime.now(UTC),
@@ -1835,6 +1851,38 @@ class UniverseRebalanceScheduler:
             is_exit_order=delta.action == "SELL",
             before_open=True,
         )
+        self._record(
+            strategy, result.status, delta, reason=result.rejection_reason, signal=signal, order_id=result.order_id
+        )
+        return result
+
+    def _record(
+        self,
+        strategy: _ActiveUniverseStrategy,
+        outcome: str,
+        delta: _DeltaOrder | None = None,
+        *,
+        reason: str | None = None,
+        signal: SignalOutput | None = None,
+        order_id: int | None = None,
+    ) -> None:
+        """Record what became of one wanted change, or of the whole run if *delta* is not given."""
+        self._state_persistence.history.record_signal(
+            strategy.name,
+            outcome,
+            reason=reason,
+            strategy_type="universe",
+            symbol=delta.symbol if delta is not None else None,
+            signal=signal,
+            target_quantity=float(delta.target) if delta is not None else None,
+            last_price=float(delta.limit_price) if delta is not None else None,
+            order_id=order_id,
+            rebalance_id=delta.rebalance_id if delta is not None else None,
+        )
+
+    def _record_unsent(self, strategy: _ActiveUniverseStrategy, deltas: list[_DeltaOrder], reason: str) -> None:
+        for delta in deltas:
+            self._record(strategy, "skipped", delta, reason=reason)
 
     def _build_signal(
         self,
@@ -1923,6 +1971,7 @@ class UniverseRebalanceScheduler:
                 extra=_DOMAIN,
                 exc_info=True,
             )
+            self._record(strategy, "rejected", reason="the portfolio risk check failed")
             strategy.consecutive_failures += 1
             self._check_isolation(strategy)
             return None
@@ -1936,11 +1985,13 @@ class UniverseRebalanceScheduler:
             )
             strategy.consecutive_failures += 1
             self._check_isolation(strategy)
+            reason = validation_result.violations[0].detail if validation_result.violations else "unknown"
+            self._record(strategy, "rejected", reason=f"portfolio risk: {reason}")
             self._state_persistence.write_risk_event(
                 strategy_name=name,
                 symbol="*",
                 event_type="portfolio_risk_rejection",
-                reason=validation_result.violations[0].detail if validation_result.violations else "unknown",
+                reason=reason,
                 severity="WARNING",
             )
             return None
@@ -2028,6 +2079,7 @@ class UniverseRebalanceScheduler:
                 name,
                 extra=_DOMAIN,
             )
+            self._record(strategy, "no_signal", reason="the portfolio already matches the target")
             return True, None
 
         # ── Theoretical monitor: register cycle before order submission ──

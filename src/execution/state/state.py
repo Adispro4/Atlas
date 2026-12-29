@@ -43,6 +43,7 @@ from typing import TYPE_CHECKING
 
 from src.core.errors import PrecisionError, StateCorruptionError, StateError, StateTransitionError
 from src.core.precision import to_execution_decimal
+from src.execution.state.history import HISTORY_DDLS, HistoryStore
 
 
 if TYPE_CHECKING:
@@ -361,8 +362,8 @@ _STATE_DB_MIGRATIONS: dict[int, object] = {
 
 # ── Audit DB schema version (C-26) ──────────────────────────────────────────
 
-CURRENT_AUDIT_SCHEMA_VERSION: int = 1
-"""Current schema version for ``audit.sqlite``."""
+CURRENT_AUDIT_SCHEMA_VERSION: int = 2
+"""Current schema version for ``audit.sqlite``. Version 2 adds the signal and equity history."""
 
 
 def _migrate_audit_v0_to_v1(conn: sqlite3.Connection) -> None:
@@ -377,8 +378,15 @@ def _migrate_audit_v0_to_v1(conn: sqlite3.Connection) -> None:
         conn.execute(_DDL_IDX_ORDER_AUDIT_REBALANCE_ID)
 
 
+def _migrate_audit_v1_to_v2(conn: sqlite3.Connection) -> None:
+    """Add the history of signals and equity."""
+    for ddl in HISTORY_DDLS:
+        conn.execute(ddl)
+
+
 _AUDIT_DB_MIGRATIONS: dict[int, object] = {
     1: _migrate_audit_v0_to_v1,
+    2: _migrate_audit_v1_to_v2,
 }
 
 
@@ -479,6 +487,11 @@ class StatePersistence:
         self._heartbeat_task: asyncio.Task[None] | None = None
         self._consecutive_heartbeat_failures: int = 0
         self._last_backup_second: str = ""
+
+    @property
+    def history(self) -> HistoryStore:
+        """Where signals and equity are recorded for later. Does nothing if the audit DB is off."""
+        return HistoryStore(self._audit_db_path if self._audit_enabled else None)
 
     def _check_conn(self) -> sqlite3.Connection:
         """Return the active connection or raise if used after close / before __aenter__."""
@@ -2698,6 +2711,13 @@ class StatePersistence:
         """Sum of all commissions paid since the start."""
         row = self._check_conn().execute("SELECT COALESCE(SUM(commission), 0) FROM strategy_trades").fetchone()
         return to_execution_decimal(row[0])
+
+    def get_commissions(self) -> dict[str, Decimal]:
+        """All commissions paid since the start, per strategy."""
+        rows = self._check_conn().execute(
+            "SELECT strategy_name, SUM(commission) FROM strategy_trades GROUP BY strategy_name"
+        )
+        return {name: to_execution_decimal(total) for name, total in rows}
 
     def persist_fill(  # noqa: PLR0913 — one row in each of two tables
         self,
