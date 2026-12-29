@@ -28,6 +28,7 @@ from decimal import Decimal
 from typing import TYPE_CHECKING, Protocol
 from zoneinfo import ZoneInfo
 
+from src.core.const import KILL_SWITCH_DIR
 from src.core.precision import to_execution_decimal
 
 
@@ -261,7 +262,7 @@ class LockfileTrigger:
     Detection latency is at most ~1 second (two poll cycles).
 
     The lockfile path follows the convention
-    ``.kiro/KILLSWITCH_{MODE}`` where ``{MODE}`` is ``LIVE`` or
+    ``data/KILLSWITCH_{MODE}`` where ``{MODE}`` is ``LIVE`` or
     ``PAPER`` matching ``config.ibkr.trading_mode``.
 
     See ``requirements.md`` Requirement 6 (KS-03) and
@@ -1043,7 +1044,7 @@ class KillSwitchMonitor:
         """Create the kill switch lockfile atomically via temp + os.replace().
 
         Derives the lockfile path from ``config.ibkr.trading_mode``:
-        ``.kiro/KILLSWITCH_{MODE}`` where MODE is ``LIVE`` or ``PAPER``.
+        ``data/KILLSWITCH_{MODE}`` where MODE is ``LIVE`` or ``PAPER``.
 
         The lockfile is zero bytes.  Atomic creation is achieved by
         writing to a temporary file in the same directory, then calling
@@ -1058,7 +1059,7 @@ class KillSwitchMonitor:
         import tempfile
         from pathlib import Path
 
-        lockfile_path = Path(".kiro") / f"KILLSWITCH_{self._config.ibkr.trading_mode.upper()}"
+        lockfile_path = Path(KILL_SWITCH_DIR) / f"KILLSWITCH_{self._config.ibkr.trading_mode.upper()}"
 
         try:
             lockfile_path.parent.mkdir(parents=True, exist_ok=True)

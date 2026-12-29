@@ -32,7 +32,7 @@ htmlcov/
 /MagicMock/
 
 # Kill switch lockfiles (created at runtime, never committed)
-.kiro/KILLSWITCH_*
+/data/KILLSWITCH_*
 
 # Agent workflow artifacts (transient reports, not production code)
 .agents/

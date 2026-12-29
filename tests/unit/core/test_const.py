@@ -66,6 +66,7 @@ class TestDunderAll:
             "BAR_PERIOD_SECONDS",
             "BAR_SIZE_MINUTES",
             "DURATION_STR_MAP",
+            "KILL_SWITCH_DIR",
             "MAX_DURATION_MAP",
             "MIN_SUPPORTED_SERVER_VERSION",
             "NAME_MAX_LENGTH",

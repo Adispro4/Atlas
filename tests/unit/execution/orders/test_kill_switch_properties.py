@@ -156,22 +156,22 @@ class TestProperty12DualProcessLockfileIsolation:
         if mode_a == mode_b:
             return  # Skip identical pairs (permutations guarantees distinct)
 
-        path_a = Path(".kiro") / f"KILLSWITCH_{mode_a}"
-        path_b = Path(".kiro") / f"KILLSWITCH_{mode_b}"
+        path_a = Path("data") / f"KILLSWITCH_{mode_a}"
+        path_b = Path("data") / f"KILLSWITCH_{mode_b}"
         assert path_a != path_b, f"Paths must differ: {path_a} vs {path_b}"
 
     def test_live_paper_paths_are_distinct(self) -> None:
         """Explicit check: LIVE and PAPER produce distinct lockfile paths."""
-        path_live = Path(".kiro") / "KILLSWITCH_LIVE"
-        path_paper = Path(".kiro") / "KILLSWITCH_PAPER"
+        path_live = Path("data") / "KILLSWITCH_LIVE"
+        path_paper = Path("data") / "KILLSWITCH_PAPER"
         assert path_live != path_paper
         assert "LIVE" in str(path_live)
         assert "PAPER" in str(path_paper)
 
     def test_same_mode_produces_same_path(self) -> None:
         """Same mode always produces the same lockfile path (deterministic)."""
-        path_1 = Path(".kiro") / "KILLSWITCH_LIVE"
-        path_2 = Path(".kiro") / "KILLSWITCH_LIVE"
+        path_1 = Path("data") / "KILLSWITCH_LIVE"
+        path_2 = Path("data") / "KILLSWITCH_LIVE"
         assert path_1 == path_2
 
 

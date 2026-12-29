@@ -27,6 +27,7 @@ import sys
 from pathlib import Path
 
 from src.core.config import SystemConfig, load_and_validate_config, resolve_config_path
+from src.core.const import KILL_SWITCH_DIR
 from src.core.logging import configure_logging
 
 
@@ -74,7 +75,7 @@ def _build_parser() -> argparse.ArgumentParser:
 def _check_kill_switch(config: SystemConfig) -> None:
     """Check for KILLSWITCH_{MODE} lockfile. Exit 1 if present (Req 13.3)."""
     mode = config.ibkr.trading_mode.upper()
-    lockfile = Path(".kiro") / f"KILLSWITCH_{mode}"
+    lockfile = Path(KILL_SWITCH_DIR) / f"KILLSWITCH_{mode}"
     if lockfile.exists():
         logger.critical(
             "Kill switch lockfile found: %s -- refusing to start. Delete the lockfile manually to re-enable.",
@@ -103,7 +104,7 @@ async def _run_cli_command(config: SystemConfig, command: str, args: argparse.Na
 
     # Check kill switch lockfile
     mode = config.ibkr.trading_mode.upper()
-    lockfile = Path(".kiro") / f"KILLSWITCH_{mode}"
+    lockfile = Path(KILL_SWITCH_DIR) / f"KILLSWITCH_{mode}"
     if lockfile.exists():
         print(f"Error: kill switch lockfile present: {lockfile}", file=sys.stderr)
         return 1
@@ -300,7 +301,7 @@ async def _run_gateway(config: SystemConfig, config_path: Path) -> None:  # noqa
 
             # Create lockfile trigger for this trading mode
             lockfile_trigger = LockfileTrigger(
-                lockfile_path=Path(".kiro") / f"KILLSWITCH_{config.ibkr.trading_mode.upper()}",
+                lockfile_path=Path(KILL_SWITCH_DIR) / f"KILLSWITCH_{config.ibkr.trading_mode.upper()}",
             )
 
             # Create daily circuit breaker (independent state machine)

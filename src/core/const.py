@@ -13,6 +13,7 @@ __all__: list[str] = [
     "BAR_PERIOD_SECONDS",
     "BAR_SIZE_MINUTES",
     "DURATION_STR_MAP",
+    "KILL_SWITCH_DIR",
     "MAX_DURATION_MAP",
     "MIN_SUPPORTED_SERVER_VERSION",
     "NAME_MAX_LENGTH",
@@ -35,6 +36,17 @@ Verified: 2024-06-01. Server versions below this lack required
 API features (e.g., extended error callback signature with errorTime).
 If the connected TWS reports a version below this constant,
 the gateway MUST log CRITICAL and disconnect immediately.
+"""
+
+# ---------------------------------------------------------------------------
+# Kill switch lockfile location (execution-live.md §3)
+# ---------------------------------------------------------------------------
+
+KILL_SWITCH_DIR: Final[str] = "data"
+"""Runtime directory holding the ``KILLSWITCH_{MODE}`` lockfiles.
+
+Relative to the working directory, next to the live state databases. The
+operator deletes the lockfile by hand to re-enable a mode after a trigger.
 """
 
 # ---------------------------------------------------------------------------

@@ -589,7 +589,7 @@ def main() -> None:
     elif args.command == "sizing":
         logger.info(
             "Subcommand 'sizing' is not yet implemented (deferred to Feature 3.4b). "
-            "See: .kiro/steering/position_sizing_evaluation.md",
+            "See: docs/position-sizing-evaluation.md",
             extra={"domain": "[SYSTEM.DATA]"},
         )
         sys.exit(0)

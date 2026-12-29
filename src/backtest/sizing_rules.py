@@ -13,7 +13,7 @@ Sizing rules:
 - FractionalKellyRule: Optimal fraction from trailing win rate and payoff ratio
 
 Status: Models defined in Feature 3.1. Execution engine deferred to Feature 3.4b.
-See: .kiro/steering/position_sizing_evaluation.md
+See: docs/position-sizing-evaluation.md
 """
 
 from __future__ import annotations

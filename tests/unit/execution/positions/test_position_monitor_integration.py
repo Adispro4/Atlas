@@ -15,6 +15,8 @@ from pathlib import Path
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
+import pytest
+
 from src.core.config import SystemConfig, load_and_validate_config
 from src.execution.positions.position_monitor import PositionMonitor
 
@@ -65,6 +67,12 @@ capital:
     return cfg
 
 
+@pytest.fixture(autouse=True)
+def _isolated_cwd(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Run in tmp_path so these tests never touch the project's real kill switch lockfile."""
+    monkeypatch.chdir(tmp_path)
+
+
 def _load_test_config(cfg_path: Path) -> SystemConfig:
     return load_and_validate_config(cfg_path)
 
@@ -99,7 +107,7 @@ class TestCLIFlattenFlow:
             args = MagicMock(strategy="my_strat", symbol="AAPL")
 
             # Ensure no stale lockfile
-            lockfile = Path(".kiro") / f"KILLSWITCH_{config.ibkr.trading_mode.upper()}"
+            lockfile = Path("data") / f"KILLSWITCH_{config.ibkr.trading_mode.upper()}"
             lockfile.unlink(missing_ok=True)
 
             with patch(
@@ -126,7 +134,7 @@ class TestCLIReduceFlow:
             args = MagicMock(strategy="my_strat", symbol="AAPL", quantity=50.0)
 
             # Ensure no stale lockfile
-            lockfile = Path(".kiro") / f"KILLSWITCH_{config.ibkr.trading_mode.upper()}"
+            lockfile = Path("data") / f"KILLSWITCH_{config.ibkr.trading_mode.upper()}"
             lockfile.unlink(missing_ok=True)
 
             with patch(
@@ -152,7 +160,7 @@ class TestCLIKillSwitch:
             config = _load_test_config(_minimal_config_yaml(tmp_path))
             args = MagicMock(strategy="my_strat", symbol="AAPL")
 
-            lockdir = Path(".kiro")
+            lockdir = Path("data")
             lockdir.mkdir(exist_ok=True)
             lockfile = lockdir / f"KILLSWITCH_{config.ibkr.trading_mode.upper()}"
             lockfile.touch()

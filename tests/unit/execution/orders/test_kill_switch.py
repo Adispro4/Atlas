@@ -1318,7 +1318,7 @@ class TestCreateLockfile:
     """Tests for KillSwitchMonitor._create_lockfile()."""
 
     def test_lockfile_created_at_correct_path(self, tmp_path: Path) -> None:
-        """Lockfile is created at .kiro/KILLSWITCH_{MODE}."""
+        """Lockfile is created at data/KILLSWITCH_{MODE}."""
         import os
 
         monitor, _, _, _ = _make_monitor(trading_mode="paper")
@@ -1326,7 +1326,7 @@ class TestCreateLockfile:
         try:
             os.chdir(tmp_path)
             monitor._create_lockfile()
-            lockfile = tmp_path / ".kiro" / "KILLSWITCH_PAPER"
+            lockfile = tmp_path / "data" / "KILLSWITCH_PAPER"
             assert lockfile.exists()
             assert lockfile.stat().st_size == 0
         finally:
@@ -1342,13 +1342,13 @@ class TestCreateLockfile:
             os.chdir(tmp_path)
             monitor._create_lockfile()
             monitor._create_lockfile()  # second call — idempotent
-            lockfile = tmp_path / ".kiro" / "KILLSWITCH_LIVE"
+            lockfile = tmp_path / "data" / "KILLSWITCH_LIVE"
             assert lockfile.exists()
         finally:
             os.chdir(original_cwd)
 
     def test_lockfile_path_paper(self, tmp_path: Path) -> None:
-        """Mode 'paper' → .kiro/KILLSWITCH_PAPER."""
+        """Mode 'paper' → data/KILLSWITCH_PAPER."""
         import os
 
         monitor, _, _, _ = _make_monitor(trading_mode="paper")
@@ -1356,12 +1356,12 @@ class TestCreateLockfile:
         try:
             os.chdir(tmp_path)
             monitor._create_lockfile()
-            assert (tmp_path / ".kiro" / "KILLSWITCH_PAPER").exists()
+            assert (tmp_path / "data" / "KILLSWITCH_PAPER").exists()
         finally:
             os.chdir(original_cwd)
 
     def test_lockfile_path_live(self, tmp_path: Path) -> None:
-        """Mode 'live' → .kiro/KILLSWITCH_LIVE."""
+        """Mode 'live' → data/KILLSWITCH_LIVE."""
         import os
 
         monitor, _, _, _ = _make_monitor(trading_mode="live")
@@ -1369,7 +1369,7 @@ class TestCreateLockfile:
         try:
             os.chdir(tmp_path)
             monitor._create_lockfile()
-            assert (tmp_path / ".kiro" / "KILLSWITCH_LIVE").exists()
+            assert (tmp_path / "data" / "KILLSWITCH_LIVE").exists()
         finally:
             os.chdir(original_cwd)
 

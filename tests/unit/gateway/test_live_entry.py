@@ -60,13 +60,13 @@ class TestKillSwitchCheck:
         config = _make_config()
         config.ibkr.trading_mode = trading_mode
 
-        lockfile = tmp_path / ".kiro" / lockfile_name
+        lockfile = tmp_path / "data" / lockfile_name
         lockfile.parent.mkdir(parents=True, exist_ok=True)
         lockfile.touch()
 
-        # Patch Path constructor so Path(".kiro") / lockfile_name resolves to our tmp file
+        # Patch Path constructor so Path("data") / lockfile_name resolves to our tmp file
         with (
-            patch("live.Path", side_effect=lambda *args: lockfile.parent if args == (".kiro",) else Path(*args)),
+            patch("live.Path", side_effect=lambda *args: lockfile.parent if args == ("data",) else Path(*args)),
             pytest.raises(SystemExit) as exc_info,
         ):
             _check_kill_switch(config)

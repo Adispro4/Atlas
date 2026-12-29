@@ -1,0 +1,367 @@
+---
+paths:
+  - "live.py"
+  - "src/execution/**"
+  - "src/gateway/**"
+  - "src/dashboard/**"
+  - "src/notifications/**"
+  - "config/**"
+  - "tests/**/execution/**"
+  - "tests/**/gateway/**"
+---
+
+# Execution & Risk — Order Lifecycle, Risk Gates, Kill Switch & Reconciliation
+
+## 1. Order Sizing & Static Constraint Matrix
+
+### Strategy-Owned Sizing
+- Each strategy calculates its own `target_position_size` via dynamic volatility metrics (ATR, std dev). Execution manager does NOT auto-size.
+- Stop-loss distances MUST be dynamic (volatility-based). NEVER hardcoded pip/point values.
+
+### Pre-Trade Static Matrix (from config.yaml → risk)
+- Per-strategy per-instrument caps (`risk.strategy_limits`: `max_shares`, `max_notional_usd`, `max_contracts`) are planned; the config model does not have them yet.
+- Global caps: `max_position_size_usd`, `per_strategy_max_notional_usd`, `concentration_limit_pct`.
+- Loaded at startup, treated as immutable.
+
+### Truncation Behavior
+- If `requested_qty > max_allowed_qty` → truncate to ceiling + log `[ORDER.MGMT] WARNING`.
+- Track cumulative open position per strategy+symbol — prevent bypass via split orders.
+- Validate against BOTH per-strategy-per-instrument AND global limits. Most restrictive wins.
+
+---
+
+## 2. Strategy Isolation & Recovery
+
+### Isolation Triggers
+- Local risk threshold breach | Computation budget violation (3 consecutive) | 5 consecutive data exceptions | Unhandled exception in `generate_signals()`.
+
+### Isolation Protocol (atomic sequence)
+1. **Pause** → state = `isolated`. No new signals.
+2. **Cancel** → `cancelOrder()` for ALL open orders (matched by PermId from virtual ledger).
+3. **Remove** → Unsubscribe strategy queue from dispatcher.
+4. **Log** → `[STRATEGY.EXEC] CRITICAL` with reason, positions.
+5. **Notify** → HIGH-priority alert.
+
+### Recovery
+1. Wait cooldown (60s default).
+2. Flush data queue + bar cache.
+3. Rebuild warmup from live cache (NOT `reqHistoricalData`).
+4. Run determinism check on refreshed data.
+5. Pass → `active`. Fail → `disabled` (operator required).
+
+### Rules
+- NEVER halt entire process for single strategy failure. Surgical isolation only.
+- Other strategies continue unaffected.
+- 3rd isolation in same session → auto-transition to `disabled`.
+- Isolated strategy positions remain tracked in virtual ledger + risk-monitored.
+
+---
+
+## 3. Account-Level Circuit Breakers & Kill Switch
+
+### Dual Drawdown Layers
+
+| Layer | Reference | Scope | Trigger |
+|-------|-----------|-------|---------|
+| Daily Circuit Breaker | Session-start equity | Intraday loss | Halts all trading for the day |
+| Global Kill Switch (KS-04) | Lifetime high-water mark | Multi-day preservation | Full liquidation + terminate |
+
+- ALL PnL summation and threshold comparisons use `decimal.Decimal`.
+- Recalculate on every fill + periodic timer (10s default) using latest mark-to-market.
+
+### Kill Switch Mechanisms
+
+| Mechanism | Platform | Latency |
+|-----------|----------|---------|
+| Named Pipe / Unix Socket | Windows/Linux | Sub-ms |
+| Filesystem lockfile `data/KILLSWITCH_{MODE}` | All | ≤1s (polled) |
+
+Where `{MODE}` is `LIVE`, `PAPER`, or `DRY_RUN` matching `config.yaml → ibkr.trading_mode.upper()`. See `architecture.md` §1 for process isolation.
+
+Only the lockfile is built today. The pipe and socket triggers are still planned.
+
+### Atomic Liquidation Protocol (on trigger from ANY source)
+1. Set `kill_switch_active` flag. All signal processing halts.
+2. `reqGlobalCancel()` — cancel ALL working orders.
+3. Submit emergency liquidation for every open position (see §5).
+4. Persist final state to `audit.sqlite` + `logs/incidents/`.
+5. CRITICAL Telegram alert with full position summary.
+6. `sys.exit(1)`. Lockfile remains — prevents auto-restart.
+
+### Rules
+- Monitor BOTH mechanisms concurrently as independent asyncio tasks.
+- No order submission after kill switch flag set (even for arriving fills).
+- Operator must manually delete lockfile to re-enable.
+- Execute liquidation within 5 seconds. If any step hangs, proceed regardless.
+- Gap scenario (KS-05): first tick already breaches threshold → immediate flatten, no grace.
+
+### Dry Run Mode
+- In `dry_run`, the daily breaker and kill switch thresholds are monitored but not enforced: a breach is logged and stored as a `dry_run_would_trigger` risk event, with no halt and no liquidation.
+- Orders pass the risk gates and are logged, but order-changing gateway calls are blocked.
+
+---
+
+## 4. Signal Freshness & No-Fly Zones
+
+### Timeframe-Proportional Signal Freshness Windows
+
+| Timeframe | Freshness Window (after bar close) |
+|-----------|-----------------------------------|
+| 1-min | 15 seconds |
+| 5-min | 30 seconds |
+| 15-min | 90 seconds |
+| 1-hour | 5 minutes |
+| 4-hour | 10 minutes |
+| Daily | N/A (scheduled wake — always fresh) |
+
+- Timestamp every signal at `generate_signals()` return.
+- Compare `current_time - bar_close_time` against window. Expired → discard permanently.
+- NEVER queue expired signals. Once dead, permanently dead.
+
+### No-Fly Zones
+
+| Zone | Time (US/Eastern) | Default | Blocked |
+|------|-------------------|---------|---------|
+| Session Open | 09:30–09:35 | OFF | None (configurable) |
+| Session Close | 15:55–16:00 | ON | 1-min through 4-hour entries |
+
+- Daily strategies EXEMPT from session-close (wake at 15:50, before no-fly).
+- Exit orders (stops, take-profits) always permitted through no-fly zones.
+- Convert boundaries to UTC internally.
+
+### Universe Strategy Scheduling (Phase 8)
+- Universe strategies use scheduled-wake model (same pattern as Daily strategies).
+- Rebalance wake times: daily=15:50 ET, weekly=Monday 09:35 ET, monthly=first trading day 09:35 ET (all configurable).
+- Signal freshness window: N/A — `generate_portfolio()` is called at wake time and orders submitted immediately.
+- Session-close no-fly zone: universe strategy rebalance orders EXEMPT (same as Daily strategies).
+- No live market data feed required — universe strategies consume EOD data from ParquetStore.
+
+### Price Cap Guard (entries only)
+- Entry limit orders must be within a configurable threshold of current market (ask for BUY, bid for SELL). Default: 0.5% (`config.yaml → risk.price_cap_pct`, range 0.1–5.0%).
+- Exempt: stop-loss, take-profit, market orders.
+- Refresh quote immediately before check.
+
+---
+
+## 5. Bracket Enforcement & Emergency Orders
+
+### Mandatory Brackets
+- EVERY entry order MUST attach stop-loss AND take-profit brackets.
+- Bracket distances calculated dynamically (ATR/volatility). NEVER hardcoded.
+- `transmit=False` on parent + first child, `transmit=True` on last child (atomic submission).
+- Children linked via `parentId`.
+- Bracket children ALWAYS `tif="GTC"` regardless of parent policy (survive overnight).
+- NEVER modify bracket prices without cancel + resubmit of entire group.
+
+### Bracket Exemption — Universe/Factor Strategies (Phase 8)
+- Orders submitted by `BaseUniverseStrategy` execution path are EXEMPT from mandatory bracket attachment.
+- Universe strategies manage risk at the portfolio level (weight limits, sector caps, account drawdown) — not per-trade SL/TP.
+- The execution layer MUST determine bracket policy based on strategy type: `BaseStrategy` → brackets mandatory, `BaseUniverseStrategy` → brackets exempted.
+- Universe strategy orders use `DAY` TIF by default (rebalance orders should not persist overnight if unfilled).
+- Kill switch and account-level circuit breakers still apply universally to both strategy types.
+
+### Emergency Liquidation — Tiered Slippage Collar
+1. **Market-with-Protection** (`MKT PRT`) if exchange supports it.
+2. **Aggressive Limit** (1% from top-of-book) as fallback.
+- NEVER submit raw uncollared `MKT` orders for emergencies.
+- Cancel all working orders BEFORE submitting liquidation orders.
+- Log every emergency order at CRITICAL with collar price and order type.
+
+---
+
+## 6. Order ID Allocation — Write-Ahead Guarantee
+
+### OrderIdDispenser
+- Seeded from ibapi's `nextValidId()` callback on connection.
+- Sole source of order IDs. No strategy/module may generate its own.
+- `threading.Lock` for atomic counter (acceptable per `docs/design-notes.md` #13).
+- On startup: `max(persisted_last_id + 1, nextValidId_from_TWS)`.
+- Allocate 3 consecutive IDs for bracket orders (parent + TP + SL) atomically.
+- NEVER reuse or recycle IDs.
+
+### Write-Ahead Sequence
+1. `order_id = OrderIdDispenser.allocate()`
+2. `INSERT INTO order_audit ... status='PENDING_SUBMIT'` — **COMMIT TO DISK**
+3. `client.placeOrder(order_id, contract, order)`
+4. Await `orderStatus()` callback → UPDATE status + `perm_id`
+
+- If crash between step 2 and 3: ID burned (safe). No orphan order on exchange.
+- Synchronous SQLite commit before network transmission. No buffering.
+
+---
+
+## 7. Configurable Order Lifecycle — 3-Policy TIF Model
+
+| Policy | TIF | Engine Behavior | Auto-Cancel |
+|--------|-----|-----------------|-------------|
+| `market_close` (default) | `DAY` | Trust exchange clearing. No engine intervention intraday. | NO |
+| `indefinite` | `GTC` | Until filled, manual revoke, or risk event. | NO |
+| `time_bound` | `DAY` | Engine cancels after strategy-defined `expiry_seconds`. | YES (after duration) |
+
+- Read from `config.yaml → execution.lifecycle_policy`.
+- Expiry monitor ONLY for `time_bound` policy.
+- NEVER auto-cancel under `market_close` or `indefinite`.
+- NEVER extend/reset expiry timer on partial fills.
+- Cancel expiry monitor immediately on full fill (`remaining == 0`).
+
+### Partial Fill Handling
+- Update virtual ledger for filled portion only (confirmed via `orderStatus`).
+- Log unfilled remainder at WARNING.
+- Deliver partial fill to strategy via `on_fill()` with `remaining_qty > 0`.
+
+---
+
+## 8. Boot Reconciliation — Order-Specific (PermId Mapping)
+
+### Sequence (BEFORE position reconciliation)
+1. Connect. Receive `nextValidId()` → seed OrderIdDispenser.
+2. `reqAllOpenOrders()` → collect via `openOrder()` + `orderStatus()` → wait for `openOrderEnd()`.
+3. Query SQLite: `SELECT * FROM order_audit WHERE status IN ('SUBMITTED', 'PARTIAL_FILL')`.
+4. Match by `PermId`. Verify each maps to an active authorized strategy.
+5. ALL matched → re-associate with strategy instances, restore expiry monitors.
+6. ANY unmatched → CRITICAL alert + HALT (unknown order on exchange).
+
+- Block ALL new submissions until reconciliation passes.
+- Handle case where local records exist for orders filled/cancelled during downtime → update local status.
+- NEVER allow new orders while reconciliation in progress.
+
+---
+
+## 9. Risk Gate Decision Matrix — 10 Sequential Gates
+
+Every order passes through in strict order. First failure = immediate reject (no subsequent gates evaluated).
+
+| Gate | Check | On Fail |
+|------|-------|---------|
+| 1 | Kill switch active? | REJECT ALL |
+| 2 | Within RTH? (or `allow_outside_rth=true`) | REJECT |
+| 3 | No-fly zone? (blocked timeframe in window) | REJECT |
+| 4 | Signal fresh? (within timeframe's window) | REJECT |
+| 5 | Static size cap? (per-strategy per-instrument) | TRUNCATE + WARNING |
+| 6 | Portfolio concentration? (30% single-name) | REJECT |
+| 7 | Capital reservation? (sufficient allocated capital) | REJECT |
+| 8 | Price cap? (entry limit within 0.5% of market) | REJECT |
+| 9 | Bracket attached? (SL+TP in metadata) | REJECT |
+| 10 | Rate limiter? (token bucket has capacity) | QUEUE (wait, don't reject) |
+
+- Gate 5 is the ONLY gate that truncates rather than rejects.
+- Gate 10 is the ONLY gate that queues rather than rejects.
+- Log every rejection with gate number, reason, strategy, symbol.
+
+### Universe Strategy Gate Modifications (Phase 8)
+- Gate 3 (No-fly zone): Universe strategies use scheduled rebalance times — no-fly zone applies to the rebalance window, not per-bar.
+- Gate 4 (Signal freshness): SKIPPED for universe strategies. Rebalance signals are generated at wake time and executed immediately.
+- Gate 5 (Static size cap): Applies per-instrument within the universe portfolio (max position weight).
+- Gate 6 (Portfolio concentration): Applies — universe strategies must respect the 30% single-name cap.
+- Gate 8 (Price cap): Applies — limit orders for rebalance must be within 0.5% of market.
+- Gate 9 (Bracket attached): SKIPPED for universe strategies (bracket exemption per §5 above).
+- Gates 1, 2, 7, 10: Apply unchanged to universe strategy orders.
+
+---
+
+## 10. Order State Synchronization
+
+- Broker is absolute source of truth for all order lifecycle states.
+- NEVER update virtual ledger based on submission — only on confirmed `orderStatus`/`openOrder` callbacks.
+- NEVER assume filled until `status="Filled"` with `remaining=0`.
+- Handle partial fills proportionally on each callback.
+- Track by `PermId` (persistent), NOT `OrderId` (session-scoped). All internal refs use PermId post-acknowledgement.
+- Reconcile order states on every reconnection via `reqOpenOrders()`.
+- Strategies see only confirmed positions (from fills) via virtual ledger — no "pending" peek.
+
+### Order Lifecycle State Machine
+```
+submitted → acknowledged → [partial_fill]* → filled
+                        → cancelled
+                        → rejected (immediate, never auto-retried)
+```
+
+---
+
+## 11. Multi-Channel Rejection Auditing
+
+### Order Audit Schema
+
+```sql
+CREATE TABLE IF NOT EXISTS order_audit (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    order_id INTEGER NOT NULL,
+    perm_id INTEGER,
+    strategy_name TEXT NOT NULL,
+    symbol TEXT NOT NULL,
+    action TEXT NOT NULL,
+    order_type TEXT NOT NULL,
+    quantity REAL NOT NULL,
+    limit_price REAL,
+    aux_price REAL,
+    status TEXT NOT NULL,
+    filled_qty REAL NOT NULL DEFAULT 0.0,
+    remaining_qty REAL NOT NULL,
+    avg_fill_price REAL,
+    last_fill_price REAL,
+    parent_id INTEGER,
+    timeframe TEXT NOT NULL,
+    error_code INTEGER,
+    rejection_reason TEXT,
+    created_at TEXT NOT NULL,
+    submitted_at TEXT,
+    last_updated_at TEXT NOT NULL,
+    UNIQUE(order_id)
+);
+```
+
+- Write on EVERY status transition. Initial `PENDING_SUBMIT` BEFORE `placeOrder()`.
+- Update `perm_id` on first callback. Dual-channel: SQLite + JSON log on every event.
+- Immediate synchronous commit. No buffering.
+
+### Rejection Escalation
+
+| Code | Name | Action | Alert |
+|------|------|--------|-------|
+| 110 | Price exceeds cap | Reject, warn strategy | YES |
+| 201 | Order rejected | Mark REJECTED, notify | YES |
+| 202 | Cancelled by broker | Update CANCELLED | YES (if unexpected) |
+| 203 | Security unavailable | Mark untradeable, pause | YES |
+| 399 | Order message error | Log, reject | YES |
+| 404 | Shares not available for short | Reject short, skip | YES |
+| 434 | Size exceeds max | Truncate, resubmit reduced | YES |
+| 10147 | OrderId in use | HALT — dispenser failure | YES |
+
+- Immediate async Telegram for HIGH/CRITICAL codes (bypass cooldown for kill switch/fatal).
+- NEVER auto-retry rejected orders. Strategy receives notification, decides next cycle.
+- Every rejection also logged to `risk_events` table.
+
+---
+
+## 12. RTH Enforcement & Broker Compliance
+
+- If `allow_outside_rth = false` → reject ANY order outside Regular Trading Hours.
+- Determine RTH per instrument from `ContractDetails.tradingHours` (cached at startup).
+- If `allow_outside_rth = true` → set `order.outsideRth = True` on ibapi Order object.
+- Convert all RTH boundaries to UTC for comparison.
+
+---
+
+## 13. Margin Monitoring (required, not yet built)
+
+- Track IBKR-reported `ExcessLiquidity` in real-time.
+- Below `risk.margin_excess_liquidity_floor_usd` → alert (Telegram + dashboard) + begin orderly position reduction before broker liquidation.
+
+---
+
+## 14. Alerting Integration (notifier is Feature 6.1, not yet built)
+
+### Severity Routing
+
+| Severity | Events | Channels |
+|----------|--------|----------|
+| CRITICAL | Kill switch, fatal disconnect, reconciliation failure, state corruption, margin breach | Telegram + log (CRITICAL) + dashboard + incident journal |
+| HIGH | Strategy disabled, drift 2.0σ pause, daily loss limit, position limit, heartbeat timeout | Log (WARNING) + dashboard |
+| INFO | Strategy activated/deactivated, reconnection, order filled, drift 1.5σ, config loaded | Log (INFO) + dashboard |
+
+### Telegram Rules
+- `httpx.AsyncClient` with 10s timeout, max 5 connections.
+- Exponential backoff (1s, 2s, 4s), max 3 retries. Failure → log locally, continue trading.
+- Suppress duplicate alerts: 60s cooldown per event TYPE (except kill switch/fatal — always immediate).
+- Markdown format: event type, UTC timestamp, affected strategy, one-line summary.
+- Bot token from env var. NEVER in source/config/logs.

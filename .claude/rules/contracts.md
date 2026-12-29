@@ -1,0 +1,341 @@
+---
+paths:
+  - "src/strategy/**"
+  - "src/indicators/**"
+  - "src/backtest/**"
+  - "src/execution/**"
+  - "src/core/**"
+---
+
+# Contracts — OOP, Strategy Interface, Signals, Evaluation & Data Boundary
+
+## 1. OOP Principles
+
+### Encapsulation
+- NEVER access private attributes (`_`-prefixed) from outside the owning class.
+- No module-level mutable global state. All state encapsulated in class instances.
+- `__all__` in every public package `__init__.py`.
+- `@property` for read-only access. No external attribute mutation.
+- No monkey-patching or runtime attribute injection.
+
+### Composition Over Inheritance
+- Prefer composition (constructor injection) over deep hierarchies. Max inheritance depth: 2 (Base → Concrete).
+- Exemptions: Pydantic `BaseModel`, ibapi `EWrapper`, Zipline `TradingAlgorithm`.
+- `abc.ABC` ONLY for polymorphic interfaces (`BaseStrategy`, `AbstractStrategyEvaluator`).
+- No multiple inheritance for internal classes (third-party patterns exempt).
+
+### Dependency Injection
+- Inject all external dependencies (config, DB connections, queues, notifiers) via constructor.
+- Default parameter values permitted for optional collaborators.
+- NEVER use global singletons for stateful services. Pass explicitly.
+- Every dependency injectable for mock substitution in tests.
+- Pydantic models exempt (use `model_validate`, field defaults).
+
+### Interface Segregation & Single Responsibility
+- Interfaces small and focused. No "god interfaces" with 10+ abstract methods.
+- Each class has exactly ONE reason to change.
+- Separate I/O adapters, computation engines, and state managers into distinct classes.
+- No "manager" classes accumulating unrelated responsibilities.
+
+### Decorators
+- Permitted for cross-cutting concerns (`@functools.lru_cache`, `@functools.wraps`, `@property`).
+- Custom decorators MUST preserve type signatures via `typing.ParamSpec`/`TypeVar`.
+- No decorators with hidden state or non-obvious side effects.
+- Decorator overhead MUST NOT violate 100ms computation budget (>0.1ms on hot paths requires justification).
+
+### Context Managers
+- Use `with` for SQLite connections, file handles, and bounded-lifetime resources.
+- Every opened resource MUST have a deterministic close path.
+- Custom context managers via `contextlib.contextmanager` permitted for domain patterns.
+
+---
+
+## 2. BaseStrategy Interface
+
+Reference implementation: `src/strategy/base.py` (already built).
+
+### Contract Summary
+- Inherits from `abc.ABC`. All strategies MUST implement: `name`, `timeframe`, `min_warmup_bars`, `generate_signals()`, `on_fill()`.
+- `name` → `str` matching `[a-z][a-z0-9_]*`, 1-64 chars.
+- `timeframe` → one of: `"1 min"`, `"5 mins"`, `"15 mins"`, `"1 hour"`, `"4 hours"`, `"1 day"`.
+- `min_warmup_bars` → `int >= 1`.
+- `generate_signals(data: pd.DataFrame) -> dict` — pure computation, deterministic, no I/O.
+- `on_fill(fill_event: dict) -> None` — informational only, no I/O.
+
+### Strategy Implementation Rules
+- No I/O (network, disk, database) inside `generate_signals()` or `on_fill()`.
+- Same input DataFrame MUST produce same output dict (determinism).
+- All configurable parameters in `self.parameters` dict validated via Pydantic model.
+- No imports from `src/gateway/`, `src/execution/` or `src/backtest/`.
+- No hardcoded numeric thresholds — all values via `self.parameters["key"]`.
+
+### BaseUniverseStrategy Interface
+
+Reference implementation: `src/strategy/base_universe.py`.
+
+A parallel ABC for factor-based strategies that scan a universe of instruments and output a target portfolio. Coexists with `BaseStrategy` — both types active in the same live process.
+
+#### Contract Summary
+- Inherits from `abc.ABC`. All universe strategies MUST implement: `name`, `universe_symbols`, `rebalance_frequency`, `min_warmup_bars`, `generate_portfolio()`, `on_fill()`.
+- `name` → `str` matching `[a-z][a-z0-9_]*`, 1-64 chars (same as BaseStrategy).
+- `universe_symbols` → `list[str]` — the full set of instruments to scan (up to 500).
+- `rebalance_frequency` → one of: `"daily"`, `"weekly"`, `"monthly"`.
+- `min_warmup_bars` → `int >= 1`.
+- `generate_portfolio(universe_data: dict[str, pd.DataFrame]) -> PortfolioTarget` — pure computation, deterministic, no I/O.
+- `on_fill(fill_event: dict) -> None` — informational only, no I/O.
+
+#### Key Differences from BaseStrategy
+- Input: `dict[str, pd.DataFrame]` (universe of OHLCV data) instead of single `pd.DataFrame`.
+- Output: `PortfolioTarget` (target weights for ~20 positions) instead of `SignalOutput` (single signal).
+- No `timeframe` property — universe strategies consume EOD daily data only.
+- No per-trade SL/TP brackets — risk managed at portfolio level (weight limits, sector caps).
+- Computation budget: relaxed (10-30s) vs 100ms for single-symbol strategies.
+- Execution: scheduled-wake rebalance (daily/weekly/monthly), not per-bar dispatch.
+
+#### PortfolioTarget Model (in `src/strategy/models.py`)
+```python
+@dataclass(frozen=True)
+class PortfolioTarget:
+    """Target portfolio from a universe strategy."""
+    positions: dict[str, float]      # symbol → target weight (0.0 = exit, sum ≤ 1.0)
+    confidence: float                # aggregate confidence [0.0, 1.0]
+    metadata: dict[str, object]      # audit trail (factor scores, rankings, etc.)
+```
+
+#### Implementation Rules (same spirit as BaseStrategy)
+- No I/O inside `generate_portfolio()` or `on_fill()`.
+- Same universe_data input MUST produce same PortfolioTarget output (determinism).
+- All configurable parameters in `self.parameters` dict validated via Pydantic model.
+- No imports from `src/gateway/`, `src/execution/` or `src/backtest/`.
+- No hardcoded numeric thresholds — all values via `self.parameters["key"]`.
+- Position weights in output MUST be non-negative and finite. Sum validated by execution layer.
+
+---
+
+## 3. DataFrame-to-Array Boundary
+
+### Strategy receives `pd.DataFrame` (OHLCV, UTC DatetimeIndex).
+### Indicators receive `np.ndarray` (1-D float64) only.
+
+Transition via `DataFrameAdapter.extract()` in `src/indicators/adapter.py` (already built):
+- NEVER pass raw `pd.Series` or `pd.DataFrame` to indicator functions.
+- NEVER scatter `df["close"].values` calls — all extraction through the adapter.
+- Indicator functions accept and return `np.ndarray` (1-D float64). No pandas types in signatures.
+
+---
+
+## 4. Signal Contract
+
+### Output Schema (validated via `SignalOutput` Pydantic model in `src/strategy/models.py`)
+
+```python
+class SignalMetadata(BaseModel):
+    model_config = {"strict": True}
+    stop_loss_price: float = Field(gt=0)
+    take_profit_price: float = Field(gt=0)
+
+class SignalOutput(BaseModel):
+    model_config = {"strict": True}
+    signal: int = Field(ge=-1, le=1)       # -1=short, 0=flat, 1=long
+    confidence: float = Field(ge=0.0, le=1.0)
+    target_position_size: float            # ABSOLUTE units (shares/contracts)
+    metadata: SignalMetadata               # Required SL/TP for bracket attachment
+```
+
+### Signal Rules
+- Integer values only (`-1`, `0`, `1`). String aliases are documentation only.
+- Validate every signal via `SignalOutput` before routing to execution manager.
+- `target_position_size` is absolute quantity (not percentage). Execution manager computes delta.
+- `metadata` MUST include indicator values used in signal decision (audit trail).
+- NEVER return `None`. If no signal computable: `{"signal": 0, "confidence": 0.0, "target_position_size": 0.0, "metadata": {"stop_loss_price": ..., "take_profit_price": ...}}`.
+
+**Note**: `SignalOutput` applies to `BaseStrategy` only. Universe strategies (Phase 8) use `PortfolioTarget` as their output model — validated separately at the universe execution layer.
+
+---
+
+## 5. Pydantic Validation Boundaries
+
+Three critical checkpoints — all data crossing trust boundaries MUST pass through Pydantic:
+
+1. **Config** → `SystemConfig` model → fail: `sys.exit(1)` before any socket opened.
+2. **TWS Callbacks** → event-specific models (MarketEvent, FillEvent, etc.) → fail: log WARNING + discard.
+3. **Strategy Output** → `SignalOutput` (single-symbol) or `PortfolioTarget` (universe) → fail: log ERROR + skip signal.
+
+- `strict=True` mandatory for all live execution path models.
+- NEVER pass unvalidated dicts to business logic.
+
+---
+
+## 6. Dynamic Parameters & Validation
+
+- Every strategy defines a Pydantic `BaseModel` subclass for its parameter set.
+- Parameters validated at instantiation. `ValidationError` → prevent activation.
+- Parameters referenced exclusively via `self.parameters["key"]`.
+- Serialize active parameter set to JSON for backtest registry records.
+
+---
+
+## 7. Determinism Verification
+
+Before any strategy enters the parameter sweep pipeline:
+1. Instantiate with fixed parameters.
+2. Feed identical synthetic OHLCV data three times.
+3. Assert byte-identical output dicts across all runs.
+4. Failure → reject with status `non_deterministic`, block from sweep.
+
+- Run as FIRST validation step before smoke tests or parameter sweeps.
+- No `random.random()` or `np.random.rand()` without seed in `self.parameters["random_seed"]`.
+- No disk/network/clock access inside `generate_signals()`.
+
+---
+
+## 8. Polymorphic Evaluation Framework
+
+### Interface
+
+```python
+class AbstractStrategyEvaluator(abc.ABC):
+    @property
+    @abc.abstractmethod
+    def metric_name(self) -> str: ...
+
+    @abc.abstractmethod
+    def evaluate(self, in_sample_metrics: dict, out_of_sample_metrics: dict) -> bool:
+        """Return True if strategy SHOULD BE DISCARDED."""
+        ...
+```
+
+### Canonical Evaluators
+- `SharpeRatioEvaluator`: discard if `(IS_Sharpe - OOS_Sharpe) / IS_Sharpe > 0.35` (configurable).
+- `MaxDrawdownEvaluator`: discard if `OOS_MaxDD > 1.5 * IS_MaxDD` (configurable).
+
+### Pipeline
+- OR-gate composition: ANY evaluator returning `True` → discard.
+- Active evaluators read from `config.yaml → backtest.evaluation_metrics`.
+- Log per-evaluator results (WARNING for failures, INFO for passes).
+- Include all evaluation results in discard metadata.
+
+### Discard Protocol
+- Move `.py` to `src/strategy/.failed_strategies/` (NEVER delete).
+- Generate companion `{name}_metadata.json` with: source_hash, parameters, IS/OOS metrics, evaluation results, discard reason, periods.
+- `.failed_strategies/` in `.gitignore`.
+- No re-activation without explicit operator intervention.
+
+---
+
+## 9. Friction Fidelity — Mandatory Transaction Costs
+
+- Commission AND slippage applied to EVERY simulated trade (IS and OOS).
+- Slippage as adverse price movement: BUY at `price + slippage`, SELL at `price - slippage`.
+- Minimum commission floor enforced (e.g., $1.00/order for equities).
+- All metrics (Sharpe, Sortino, drawdown) computed AFTER friction.
+- Pre-evaluation gate: post-friction Sharpe ≤ 0 → immediate discard before polymorphic evaluation.
+- Total friction cost logged as % of gross PnL in backtest reports.
+
+### Default Costs (from config.yaml)
+- Equities: $0.005/share, $1.00 min, 0.5% max
+- Futures: $0.85/contract
+- Options: $0.65/contract, $1.00 min
+- FX: 0.2 basis points
+- Default slippage: 2 bps per side
+
+---
+
+## 10. Virtual Ledger — Strategy-Level Accounting
+
+Each active strategy maintains independent virtual position ledger in `live_state.sqlite`:
+
+```sql
+CREATE TABLE IF NOT EXISTS strategy_positions (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    strategy_name TEXT NOT NULL,
+    symbol TEXT NOT NULL,
+    side TEXT NOT NULL,              -- 'LONG' | 'SHORT' | 'FLAT'
+    quantity REAL NOT NULL,
+    avg_entry_price REAL NOT NULL,
+    entry_time TEXT NOT NULL,
+    last_update_time TEXT NOT NULL,
+    perm_id INTEGER,
+    unrealized_pnl REAL NOT NULL DEFAULT 0.0,
+    realized_pnl REAL NOT NULL DEFAULT 0.0,
+    UNIQUE(strategy_name, symbol)
+);
+
+CREATE TABLE IF NOT EXISTS strategy_trades (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    strategy_name TEXT NOT NULL,
+    symbol TEXT NOT NULL,
+    trade_time TEXT NOT NULL,
+    side TEXT NOT NULL,              -- 'BUY' | 'SELL'
+    quantity REAL NOT NULL,
+    fill_price REAL NOT NULL,
+    perm_id INTEGER NOT NULL,
+    commission REAL NOT NULL DEFAULT 0.0,
+    realized_pnl_delta REAL NOT NULL DEFAULT 0.0
+);
+```
+
+- Update on every fill event. Persist to SQLite on every fill + periodic heartbeat (30s default).
+- No shared state between strategy instances.
+- Use `decimal.Decimal` for PnL calculations (convert to float for SQLite storage only).
+- Rehydrate from SQLite on process restart before activating strategies.
+- FIFO cost basis for realized PnL.
+
+---
+
+## 11. Computation Time Budget
+
+- Timeframe-proportional budget per `generate_signals()` invocation:
+
+| Timeframe | Default Budget (ms) | Rationale |
+|-----------|-------------------|-----------|
+| 1 min     | 50                | Fires every 60s — tight budget to avoid cascading delays |
+| 5 mins    | 100               | Standard baseline |
+| 15 mins   | 200               | Lower dispatch frequency allows more complex analysis |
+| 1 hour    | 500               | Hourly strategies need room for multi-indicator computation |
+| 4 hours   | 1000              | Infrequent dispatch, complex regime analysis typical |
+| 1 day     | 2000              | Once-per-day wake — generous budget for full-universe scans |
+
+- Configured via `strategy.computation_time_budgets_ms` dict in `config.yaml`. Falls back to `strategy.computation_time_budget_ms` (flat default: 100ms) for any timeframe not explicitly mapped.
+- Safety validation at config load: budget_ms MUST be < (timeframe_seconds × 0.1) for each entry. Violation → `ConfigurationError` at startup.
+- Measured via `time.perf_counter_ns()` after execution.
+- `asyncio.wait_for(timeout=budget_ms*2/1000)` as hard safety net for infinite loops.
+
+### Escalation
+- Within budget → reset consecutive counter.
+- Exceed budget (≥1 consecutive) → WARNING, skip signal (do NOT forward to execution manager).
+- ≥3 consecutive violations → CRITICAL, disable strategy, flatten positions, lock from reactivation.
+
+---
+
+## 12. Boot Reconciliation — Position Verification
+
+On every `live.py` startup, BEFORE activating any strategy:
+1. Request all positions via `reqPositions()`.
+2. Query SQLite: `SELECT * FROM strategy_positions`.
+3. Compare: `sum(virtual_qty per symbol across all strategies) == physical_qty per symbol`.
+4. ANY discrepancy (even 1 share) → CRITICAL notification + HALT (configurable: `halt_and_alert` or `auto_adopt` for paper).
+
+- Block all order submissions until reconciliation passes.
+- Write incident journal on discrepancy.
+
+---
+
+## 13. Strategy Lifecycle States
+
+```
+discovered → validated → backtested → promoted → active → paused → disabled
+                                                   │         │
+                                                   └─ flatten → flattened
+```
+
+| State | Market Data | Signals | Orders |
+|-------|-------------|---------|--------|
+| `active` | Yes | Yes | Yes |
+| `paused` | Yes | No | Exits only |
+| `flattened` | No | No | No |
+| `disabled` | No | No | No |
+
+- State persisted in `live_state.sqlite`. Survives restarts.
+- Transitions logged to audit DB with timestamp, previous/new state, trigger reason.
+- Invalid transitions raise error and are rejected.
