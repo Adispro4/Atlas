@@ -12,6 +12,10 @@ Check this file before changing a module.
 - [ ] `tests/integration/backtest_pipeline/test_pipeline_real_data.py` overwrites `research/optimized_params/EMAMomentum_STK/5 mins/AAPL.json` and `AAPL_full_grid.csv`. Point its output at `tmp_path`.
 - [ ] Some tests write fake incident files to `logs/incidents/`, and test charts and reports to `research/adhoc`, `research/reports/test` and the `mock_strategy` results. The dashboard would show these as real. Point them at `tmp_path`.
 
+## Data
+
+- [ ] `parse_trading_hours()` only reads the old TWS hours format (`20261229:0930-1600`). TWS now sends `20261229:0930-20261229:1600`, so gap detection after downloads is always skipped with a warning, and the feed manager's hours check always fails. Fixing it will start inserting placeholder bars into stored history, so check the result on a copy first.
+
 ## Live path faults (29 December 2026)
 
 The faults, with evidence, requirements and tasks, are in `docs/specs/live-path-wiring/spec.md`. As built, no strategy can place an order. Fix before the dashboard.

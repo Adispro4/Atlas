@@ -49,6 +49,7 @@ risk:
   reconciliation_policy: "halt_and_alert"  # halt_and_alert | auto_adopt
   initial_equity_usd: 100000.0
   price_cap_pct: 0.5  # Max deviation of entry limit from market (0.1-5.0%)
+  entry_collar_pct: 2.0  # Worst entry price for orders before the open, relative to the last close
 
 capital:
   allocation_model: "weighted"

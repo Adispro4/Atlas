@@ -21,6 +21,12 @@ from src.core.config import SystemConfig, load_and_validate_config
 from src.execution.positions.position_monitor import PositionMonitor
 
 
+@pytest.fixture(autouse=True)
+def _in_a_temporary_folder(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """These tests create and delete ``data/KILLSWITCH_PAPER``, which must never be the real one."""
+    monkeypatch.chdir(tmp_path)
+
+
 # ── Helpers ──────────────────────────────────────────────────────────────
 
 

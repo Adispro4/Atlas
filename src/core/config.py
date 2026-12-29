@@ -200,6 +200,7 @@ class RiskConfig(BaseModel):
     reconciliation_policy: Literal["halt_and_alert", "auto_adopt"] = "auto_adopt"
     initial_equity_usd: float = Field(default=100_000.0, gt=0)
     price_cap_pct: float = Field(default=0.5, ge=0.1, le=5.0)
+    entry_collar_pct: float = Field(default=2.0, ge=0.1, le=20.0)
     portfolio: PortfolioRiskConfig = Field(default_factory=PortfolioRiskConfig)
 
 

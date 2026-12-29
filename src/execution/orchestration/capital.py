@@ -192,6 +192,11 @@ class CapitalAllocator:
                 total += abs(pos.quantity) * pos.avg_entry_price
         return total
 
+    @property
+    def account_equity(self) -> Decimal | None:
+        """Newest valid account equity, or ``None`` if none has arrived yet."""
+        return self._account_equity
+
     # ── Equity injection ──────────────────────────────────────────────────────
 
     def update_account_equity(self, equity: Decimal) -> None:

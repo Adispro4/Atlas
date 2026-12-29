@@ -452,8 +452,8 @@ class TestStatePersistenceEventTypes:
     def test_portfolio_risk_truncation_in_valid_types(self) -> None:
         assert "portfolio_risk_truncation" in StatePersistence._VALID_EVENT_TYPES
 
-    def test_valid_event_types_has_10_entries(self) -> None:
-        assert len(StatePersistence._VALID_EVENT_TYPES) == 10
+    def test_valid_event_types_has_11_entries(self) -> None:
+        assert len(StatePersistence._VALID_EVENT_TYPES) == 11
 
 
 # ── Config Orphan Warning Tests ──────────────────────────────────────────────

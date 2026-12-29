@@ -651,6 +651,11 @@ class AuditedOrder:
     timeframe: str
 
 
+_AUDITED_ORDER_QUERY: str = (
+    "SELECT order_id, perm_id, strategy_name, symbol, action, quantity, filled_qty, status, "
+    "parent_id, limit_price, aux_price, order_type, timeframe FROM order_audit "
+)
+
 # ── ExecutionManager ──────────────────────────────────────────────────────────
 
 # SQL DDL for the order_audit table (execution_live.md §11).
@@ -1163,6 +1168,19 @@ class ExecutionManager:
 
         last_price_decimal = to_execution_decimal(last_price)
 
+        try:
+            # In a dry run nothing reaches the broker, so nothing is working there
+            working_orders = [] if self._is_dry_run or self._audit_db_path is None else self.working_orders()
+        except sqlite3.Error as exc:
+            logger.critical(
+                "Audit read failed — order NOT submitted: strategy=%s symbol=%s error=%s",
+                strategy_name,
+                symbol,
+                exc,
+                extra=_DOMAIN,
+            )
+            return OrderResult(status="audit_write_failed")
+
         gate_result = self._risk_gate.evaluate(
             strategy_name=strategy_name,
             symbol=symbol,
@@ -1188,6 +1206,7 @@ class ExecutionManager:
             virtual_ledger=self._ledger,
             now_utc=None,
             strategy_type=strategy_type,
+            working_orders=working_orders,
         )
 
         if gate_result.outcome == "rejected":
@@ -1910,18 +1929,29 @@ class ExecutionManager:
         only if *client_id* is ours or not given.
         """
         conn = self._get_audit_conn()
-        query = (
-            "SELECT order_id, perm_id, strategy_name, symbol, action, quantity, filled_qty, status, "
-            "parent_id, limit_price, aux_price, order_type, timeframe FROM order_audit "
-        )
         row = None
         if perm_id:
-            row = conn.execute(query + "WHERE perm_id = ? ORDER BY id DESC LIMIT 1", (perm_id,)).fetchone()
+            row = conn.execute(
+                _AUDITED_ORDER_QUERY + "WHERE perm_id = ? ORDER BY id DESC LIMIT 1", (perm_id,)
+            ).fetchone()
         if row is None and order_id and client_id in (None, self._config.ibkr.active_client_id):
-            row = conn.execute(query + "WHERE order_id = ?", (order_id,)).fetchone()
+            row = conn.execute(_AUDITED_ORDER_QUERY + "WHERE order_id = ?", (order_id,)).fetchone()
             if row is not None and perm_id and row[1] and row[1] != perm_id:
                 return None
         return AuditedOrder(*row) if row is not None else None
+
+    def working_orders(self, strategy_name: str | None = None, symbol: str | None = None) -> list[AuditedOrder]:
+        """Our orders that the broker may still fill, optionally of one strategy or symbol."""
+        marks = ", ".join("?" * len(WORKING_ORDER_STATUSES))
+        rows = self._get_audit_conn().execute(
+            f"{_AUDITED_ORDER_QUERY} WHERE status IN ({marks}) ORDER BY id",
+            WORKING_ORDER_STATUSES,
+        )
+        return [
+            order
+            for order in (AuditedOrder(*row) for row in rows)
+            if strategy_name in (None, order.strategy_name) and symbol in (None, order.symbol)
+        ]
 
     def apply_execution(self, event: dict[str, object]) -> bool:
         """Apply one ``exec_details`` event to the ledger, at most once.

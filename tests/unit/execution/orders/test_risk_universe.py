@@ -20,8 +20,9 @@ from zoneinfo import ZoneInfo
 if TYPE_CHECKING:
     import pytest
 
+    from src.execution.orders.execution import VirtualLedger
+
 from src.core.config import SystemConfig
-from src.execution.orders.execution import VirtualLedger
 from src.execution.orders.risk import BracketPolicy, RiskGate
 
 
@@ -52,6 +53,7 @@ def _make_gate(
     rate_limiter: Any = None,
     rate_limiter_queue_depth_threshold: int = 25,
     price_provider: Any = None,
+    equity: Decimal | None = None,
     **config_overrides: Any,
 ) -> RiskGate:
     """Create a RiskGate with sensible defaults for testing."""
@@ -68,6 +70,7 @@ def _make_gate(
         rate_limiter=rate_limiter,
         rate_limiter_queue_depth_threshold=rate_limiter_queue_depth_threshold,
         price_provider=price_provider,
+        equity_provider=(lambda: equity) if equity is not None else None,
     )
 
 
@@ -337,31 +340,8 @@ class TestUniverseUnchangedGates:
 
     def test_gate6_concentration_still_checked(self) -> None:
         """Concentration limit still applies for universe strategies."""
-
-        class _MockPriceProvider:
-            def get_last_price(self, symbol: str) -> Decimal | None:
-                return Decimal("150")
-
-        gate = _make_gate(concentration_limit_pct=1.0, price_provider=_MockPriceProvider())  # 1% → very restrictive
-        ledger = VirtualLedger()
-        # Seed a large existing position to ensure concentration triggers.
-        ledger.on_fill(
-            strategy_name="other_strat",
-            symbol="MSFT",
-            fill_qty=Decimal("500"),
-            fill_price=Decimal("150"),
-            perm_id=1,
-            timestamp=datetime(2024, 6, 15, 17, 0, 0, tzinfo=UTC),
-            sec_type="STK",
-        )
-        result = gate.evaluate(
-            **_base_kwargs(
-                strategy_type="universe",
-                quantity=Decimal("100"),
-                virtual_ledger=ledger,
-            ),
-        )
-        # With tiny concentration limit and large existing position, this should reject
+        gate = _make_gate(concentration_limit_pct=1.0, equity=Decimal("100000"))  # 1% is $1,000
+        result = gate.evaluate(**_base_kwargs(strategy_type="universe", quantity=Decimal("100")))
         assert result.outcome == "rejected"
         assert result.gate_number == 6
         assert result.rejection_reason == "concentration_limit"

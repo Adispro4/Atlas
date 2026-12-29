@@ -1,0 +1,64 @@
+"""Regular trading hours read from IBKR's contract details."""
+
+from __future__ import annotations
+
+from datetime import UTC, date, datetime
+
+import pytest
+
+from src.execution.orders.trading_hours import TradingHours
+
+
+# Christmas week, as TWS reports it: a half day, a holiday, and overnight sessions
+HOURS = (
+    "20261223:0930-20261223:1600;20261224:0930-20261224:1300;20261225:CLOSED;20261226:CLOSED;"
+    "20261227:2000-20261228:0350;20261228:0400-20261228:2000;20261229:0930-20261229:1600"
+)
+
+
+@pytest.fixture
+def hours() -> TradingHours:
+    trading_hours = TradingHours()
+    trading_hours.update("SPY", HOURS, "US/Eastern")
+    return trading_hours
+
+
+@pytest.mark.parametrize(
+    ("utc", "is_open", "opens_later"),
+    [
+        ("2026-12-23T14:29", False, True),
+        ("2026-12-23T14:30", True, False),
+        ("2026-12-23T20:59", True, False),
+        ("2026-12-23T21:00", False, False),
+        ("2026-12-24T17:59", True, False),
+        ("2026-12-24T18:00", False, False),  # half day
+        ("2026-12-25T14:00", False, False),  # holiday
+        ("2026-12-28T02:00", False, False),  # overnight session on Sunday evening
+        ("2026-12-28T13:00", False, True),  # 08:00, listed as open, but not regular hours
+        ("2026-12-28T21:30", False, False),  # 16:30, likewise
+        ("2026-12-29T15:00", True, False),
+        ("2026-12-30T15:00", False, False),  # not reported
+    ],
+)
+def test_open_and_opening_later(hours: TradingHours, utc: str, is_open: bool, opens_later: bool) -> None:
+    now = datetime.fromisoformat(utc).replace(tzinfo=UTC)
+    assert hours.is_within_rth("SPY", now) is is_open
+    assert hours.opens_later_today("SPY", now) is opens_later
+
+
+def test_a_holiday_is_known_and_an_unlisted_day_is_not(hours: TradingHours) -> None:
+    assert hours.knows("SPY", date(2026, 12, 25))
+    assert hours.session("SPY", date(2026, 12, 25)) is None
+    assert not hours.knows("SPY", date(2026, 12, 30))
+    assert not hours.knows("AAPL", date(2026, 12, 29))
+
+
+@pytest.mark.parametrize(
+    ("text", "zone"),
+    [("", "US/Eastern"), ("20261229:open", "US/Eastern"), (HOURS, "Nowhere"), (HOURS, "")],
+)
+def test_unknown_symbol_and_unreadable_hours_count_as_closed(hours: TradingHours, text: str, zone: str) -> None:
+    now = datetime(2026, 12, 29, 15, 0, tzinfo=UTC)
+    assert not hours.is_within_rth("AAPL", now)
+    hours.update("AAPL", text, zone)
+    assert not hours.is_within_rth("AAPL", now)

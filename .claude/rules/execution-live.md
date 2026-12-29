@@ -233,27 +233,29 @@ Every order passes through in strict order. First failure = immediate reject (no
 
 | Gate | Check | On Fail |
 |------|-------|---------|
-| 1 | Kill switch active? | REJECT ALL |
-| 2 | Within RTH? (or `allow_outside_rth=true`) | REJECT |
+| 1 | Kill switch active? (REJECT ALL) Daily loss limit reached? (rejects opening and adding only) | REJECT |
+| 2 | Within regular hours, 09:30-16:00 ET as reported by IBKR? Unknown hours count as closed. Orders for today's open are allowed before 09:30 on a trading day | REJECT |
 | 3 | No-fly zone? (blocked timeframe in window) | REJECT |
 | 4 | Signal fresh? (within timeframe's window) | REJECT |
 | 5 | Static size cap? (per-strategy per-instrument) | TRUNCATE + WARNING |
-| 6 | Portfolio concentration? (30% single-name) | REJECT |
-| 7 | Capital reservation? (sufficient allocated capital) | REJECT |
-| 8 | Price cap? (entry limit within 0.5% of market) | REJECT |
+| 6 | Portfolio concentration? The symbol's positions, working entries and this order against account equity (30%). Unknown equity rejects | REJECT |
+| 7 | Capital reservation? (sufficient allocated capital, counting working entries as used) | REJECT |
+| 8 | Price cap? Entry limit within `price_cap_pct` (0.5%) of market. Orders for the open: at most `entry_collar_pct` (2%) worse than the last close, any better price allowed | REJECT |
 | 9 | Bracket attached? (SL+TP in metadata) | REJECT |
 | 10 | Rate limiter? (token bucket has capacity) | QUEUE (wait, don't reject) |
 
 - Gate 5 is the ONLY gate that truncates rather than rejects.
 - Gate 10 is the ONLY gate that queues rather than rejects.
 - Log every rejection with gate number, reason, strategy, symbol.
+- Orders that only reduce or close a position skip the daily halt and Gates 3, 5, 6, 7, 8 and 9, because those limit new risk. They still pass Gates 1, 2, 4 and 10.
+- The daily halt lasts for the rest of its day in New York and survives a restart. The loss is measured from the first equity check after 09:30 ET.
 
 ### Universe Strategy Gate Modifications (Phase 8)
 - Gate 3 (No-fly zone): Universe strategies use scheduled rebalance times — no-fly zone applies to the rebalance window, not per-bar.
 - Gate 4 (Signal freshness): SKIPPED for universe strategies. Rebalance signals are generated at wake time and executed immediately.
 - Gate 5 (Static size cap): Applies per-instrument within the universe portfolio (max position weight).
 - Gate 6 (Portfolio concentration): Applies — universe strategies must respect the 30% single-name cap.
-- Gate 8 (Price cap): Applies — limit orders for rebalance must be within 0.5% of market.
+- Gate 8 (Price cap): Applies — as in the table above.
 - Gate 9 (Bracket attached): SKIPPED for universe strategies (bracket exemption per §5 above).
 - Gates 1, 2, 7, 10: Apply unchanged to universe strategy orders.
 

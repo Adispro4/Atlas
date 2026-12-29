@@ -20,7 +20,7 @@ from zoneinfo import ZoneInfo
 import pytest
 
 from src.core.config import SystemConfig
-from src.execution.orders.execution import VirtualLedger
+from src.execution.orders.execution import AuditedOrder, VirtualLedger
 from src.execution.orders.risk import BracketPolicy, RiskGate
 
 
@@ -42,7 +42,7 @@ def _make_config(**overrides: Any) -> SystemConfig:
     return SystemConfig(risk=risk)
 
 
-def _make_gate(
+def _make_gate(  # noqa: PLR0913
     *,
     config: SystemConfig | None = None,
     kill_switch_set: bool = False,
@@ -51,6 +51,8 @@ def _make_gate(
     rate_limiter: Any = None,
     rate_limiter_queue_depth_threshold: int = 25,
     price_provider: Any = None,
+    equity: Decimal | None | str = "not wired",
+    halted: bool = False,
     **config_overrides: Any,
 ) -> RiskGate:
     """Create a RiskGate with sensible defaults for testing."""
@@ -67,6 +69,8 @@ def _make_gate(
         rate_limiter=rate_limiter,
         rate_limiter_queue_depth_threshold=rate_limiter_queue_depth_threshold,
         price_provider=price_provider,
+        equity_provider=None if isinstance(equity, str) else lambda: equity,
+        halt_checker=lambda: halted,
     )
 
 
@@ -83,6 +87,7 @@ def _base_kwargs(  # noqa: PLR0913
     is_exit_order: bool = False,
     allow_outside_rth: bool = False,
     virtual_ledger: VirtualLedger | None = None,
+    **extra: Any,
 ) -> dict[str, Any]:
     """Build kwargs dict for evaluate() with defaults that pass all gates."""
     if now_utc is None:
@@ -104,6 +109,7 @@ def _base_kwargs(  # noqa: PLR0913
         "allow_outside_rth": allow_outside_rth,
         "virtual_ledger": virtual_ledger,
         "now_utc": now_utc,
+        **extra,
     }
 
 
@@ -399,93 +405,158 @@ class TestGate5StaticSizeCap:
 # ══════════════════════════════════════════════════════════════════════════════
 
 
-class _MockPriceProvider:
-    """Mock price provider for Gate 6 concentration tests (C-18)."""
+def _ledger(**quantities: int) -> VirtualLedger:
+    """Positions of strategy ``s1`` bought at $150."""
+    ledger = VirtualLedger()
+    for perm_id, (symbol, quantity) in enumerate(quantities.items(), start=1):
+        ledger.on_fill(
+            strategy_name="s1",
+            symbol=symbol,
+            fill_qty=Decimal(quantity),
+            fill_price=Decimal("150"),
+            perm_id=perm_id,
+            timestamp=datetime(2024, 6, 15, 14, 0, tzinfo=UTC),
+        )
+    return ledger
 
-    def __init__(self, prices: dict[str, Decimal]) -> None:
-        self._prices = prices
 
-    def get_last_price(self, symbol: str) -> Decimal | None:
-        return self._prices.get(symbol)
+def _working(
+    action: str,
+    quantity: float,
+    *,
+    symbol: str = "AAPL",
+    strategy: str = "test_strat",
+    filled: float = 0,
+    parent: int | None = 0,
+    price: float = 150.0,
+) -> AuditedOrder:
+    return AuditedOrder(
+        order_id=1,
+        perm_id=None,
+        strategy_name=strategy,
+        symbol=symbol,
+        action=action,
+        quantity=quantity,
+        filled_qty=filled,
+        status="SUBMITTED",
+        parent_id=parent,
+        limit_price=price,
+        aux_price=None,
+        order_type="LMT",
+        timeframe="1 day",
+    )
 
 
 class TestGate6Concentration:
-    """Gate 6: single-symbol concentration limit."""
+    """Gate 6: one symbol's exposure compared with account equity."""
 
     def test_within_concentration_limit_passes(self) -> None:
-        """Order within concentration limit → pass."""
-        ledger = VirtualLedger()
-        # Existing: 100 AAPL, 200 MSFT (at same price, diversified)
-        ledger.on_fill(
-            strategy_name="s1",
-            symbol="AAPL",
-            fill_qty=Decimal("100"),
-            fill_price=Decimal("150"),
-            perm_id=1,
-            timestamp=datetime(2024, 6, 15, 14, 0, tzinfo=UTC),
-        )
-        ledger.on_fill(
-            strategy_name="s1",
-            symbol="MSFT",
-            fill_qty=Decimal("200"),
-            fill_price=Decimal("150"),
-            perm_id=2,
-            timestamp=datetime(2024, 6, 15, 14, 0, tzinfo=UTC),
-        )
-        pp = _MockPriceProvider({"AAPL": Decimal("150"), "MSFT": Decimal("150")})
-        gate = _make_gate(price_provider=pp)
-        # New order: 10 AAPL at $150 = $1500 notional
-        # Total: (100+200+10)*150 = 46500, AAPL = (100+10)*150 = 16500
-        # Concentration = 16500/46500 * 100 = 35.48% > 30% → reject
-        result = gate.evaluate(
-            **_base_kwargs(
-                quantity=Decimal("10"),
-                last_price=Decimal("150"),
-                virtual_ledger=ledger,
-            )
-        )
-        assert result.outcome == "rejected"
-        assert result.gate_number == 6
+        """(90 + 10) * 150 = 15,000 is exactly 30% of 50,000."""
+        gate = _make_gate(equity=Decimal("50000"))
+        result = gate.evaluate(**_base_kwargs(virtual_ledger=_ledger(AAPL=90, MSFT=200)))
+        assert result.outcome == "accepted"
+
+    def test_above_concentration_limit_rejected(self) -> None:
+        """(91 + 10) * 150 = 15,150 is above 30% of 50,000."""
+        gate = _make_gate(equity=Decimal("50000"))
+        result = gate.evaluate(**_base_kwargs(virtual_ledger=_ledger(AAPL=91, MSFT=200)))
+        assert (result.outcome, result.gate_number) == ("rejected", 6)
         assert result.rejection_reason == "concentration_limit"
 
-    def test_below_concentration_passes(self) -> None:
-        """Order keeping concentration below limit → pass."""
-        ledger = VirtualLedger()
-        # Existing: 10 AAPL, 100 MSFT
-        ledger.on_fill(
-            strategy_name="s1",
-            symbol="AAPL",
-            fill_qty=Decimal("10"),
-            fill_price=Decimal("150"),
-            perm_id=1,
-            timestamp=datetime(2024, 6, 15, 14, 0, tzinfo=UTC),
-        )
-        ledger.on_fill(
-            strategy_name="s1",
-            symbol="MSFT",
-            fill_qty=Decimal("100"),
-            fill_price=Decimal("150"),
-            perm_id=2,
-            timestamp=datetime(2024, 6, 15, 14, 0, tzinfo=UTC),
-        )
-        pp = _MockPriceProvider({"AAPL": Decimal("150"), "MSFT": Decimal("150")})
-        gate = _make_gate(price_provider=pp)
-        # New order: 5 AAPL → total = (10+100+5)*150 = 17250
-        # AAPL = (10+5)*150 = 2250, concentration = 2250/17250 = 13.0% < 30%
+    def test_the_first_position_is_allowed(self) -> None:
+        """It used to count as 100% of the portfolio."""
+        gate = _make_gate(equity=Decimal("50000"))
+        assert gate.evaluate(**_base_kwargs(virtual_ledger=VirtualLedger())).outcome == "accepted"
+
+    def test_a_short_position_counts_as_exposure(self) -> None:
+        gate = _make_gate(equity=Decimal("50000"))
+        result = gate.evaluate(**_base_kwargs(virtual_ledger=_ledger(AAPL=-95)))
+        assert result.rejection_reason == "concentration_limit"
+
+    @pytest.mark.parametrize("equity", [None, Decimal("0"), Decimal("-5")])
+    def test_unknown_equity_rejects_opening(self, equity: Decimal | None) -> None:
+        result = _make_gate(equity=equity).evaluate(**_base_kwargs())
+        assert (result.gate_number, result.rejection_reason) == (6, "equity_unknown")
+
+    def test_working_entries_of_every_strategy_count(self) -> None:
+        gate = _make_gate(equity=Decimal("50000"))
+        orders = [_working("BUY", 60), _working("BUY", 60, strategy="other", filled=20)]
+        result = gate.evaluate(**_base_kwargs(working_orders=orders))
+        assert result.rejection_reason == "concentration_limit"
+
+    @pytest.mark.parametrize(
+        "order",
+        [
+            _working("BUY", 100, symbol="MSFT"),
+            _working("SELL", 80, strategy="s1"),
+            _working("BUY", 100, filled=100),
+            _working("BUY", 100, parent=7),
+        ],
+        ids=["another symbol", "an exit", "already filled", "a stop or target"],
+    )
+    def test_orders_that_add_no_exposure_do_not_count(self, order: AuditedOrder) -> None:
+        gate = _make_gate(equity=Decimal("50000"))
+        result = gate.evaluate(**_base_kwargs(virtual_ledger=_ledger(AAPL=80), working_orders=[order]))
+        assert result.outcome == "accepted"
+
+    def test_no_equity_provider_passes(self) -> None:
+        """Like the other optional sources, a gate without one is off."""
+        assert _make_gate().evaluate(**_base_kwargs(virtual_ledger=_ledger(AAPL=10_000))).outcome == "accepted"
+
+
+class TestExitsAndHalt:
+    """Reducing and closing must stay possible, whatever stops new risk."""
+
+    def test_exit_skips_the_gates_that_limit_new_risk(self) -> None:
+        gate = _make_gate(equity=None, halted=True, capital_checker=_MockCapitalChecker(has_capital=False))
         result = gate.evaluate(
             **_base_kwargs(
-                quantity=Decimal("5"),
-                last_price=Decimal("150"),
-                virtual_ledger=ledger,
+                now_utc=datetime(2024, 6, 14, 19, 57, tzinfo=UTC),  # 15:57 in New York
+                quantity=Decimal("5000"),
+                limit_price=Decimal("100"),
+                stop_loss_price=None,
+                take_profit_price=None,
+                is_exit_order=True,
             )
         )
         assert result.outcome == "accepted"
+        assert result.final_quantity == Decimal("5000")
 
-    def test_no_ledger_skips_gate(self) -> None:
-        """No virtual ledger provided → Gate 6 skipped."""
-        gate = _make_gate()
-        result = gate.evaluate(**_base_kwargs(virtual_ledger=None))
-        assert result.outcome == "accepted"
+    def test_exit_still_obeys_kill_switch_and_hours(self) -> None:
+        exit_order = _base_kwargs(is_exit_order=True)
+        assert _make_gate(kill_switch_set=True).evaluate(**exit_order).gate_number == 1
+        assert _make_gate(rth_checker=_MockRTHChecker(within_rth=False)).evaluate(**exit_order).gate_number == 2
+
+    def test_halt_rejects_opening(self) -> None:
+        result = _make_gate(halted=True).evaluate(**_base_kwargs())
+        assert (result.gate_number, result.rejection_reason) == (1, "daily_halt_active")
+
+
+class TestOrdersBeforeTheOpen:
+    """Gate 2 and Gate 8 for orders sent before 09:30."""
+
+    @pytest.mark.parametrize(("trading_day", "outcome"), [(True, "accepted"), (False, "rejected")])
+    def test_allowed_only_on_a_trading_day(self, trading_day: bool, outcome: str) -> None:
+        checker = _MockRTHChecker(within_rth=False)
+        checker.opens_later_today = lambda _symbol, _now: trading_day  # type: ignore[attr-defined]
+        gate = _make_gate(rth_checker=checker)
+        assert gate.evaluate(**_base_kwargs(for_todays_open=True)).outcome == outcome
+        assert gate.evaluate(**_base_kwargs()).outcome == "rejected", "other orders wait for the open"
+
+    @pytest.mark.parametrize(
+        ("action", "limit", "outcome"),
+        [
+            ("BUY", "153", "accepted"),
+            ("BUY", "153.01", "rejected"),
+            ("BUY", "100", "accepted"),
+            ("SELL", "147", "accepted"),
+            ("SELL", "146.99", "rejected"),
+            ("SELL", "200", "accepted"),
+        ],
+    )
+    def test_only_a_worse_price_is_limited(self, action: str, limit: str, outcome: str) -> None:
+        kwargs = _base_kwargs(limit_price=Decimal(limit), for_todays_open=True) | {"action": action}
+        assert _make_gate(entry_collar_pct=2.0).evaluate(**kwargs).outcome == outcome
 
 
 # ══════════════════════════════════════════════════════════════════════════════
@@ -532,6 +603,13 @@ class TestGate7CapitalReservation:
         assert result.outcome == "rejected"
         assert result.gate_number == 7
         assert result.rejection_reason == "insufficient_capital"
+
+    def test_working_entries_use_capital(self) -> None:
+        """Only this strategy's entries count, for what is still unfilled."""
+        checker = _MockCapitalChecker(has_capital=True)
+        orders = [_working("BUY", 30, filled=10, symbol="MSFT", price=200), _working("BUY", 50, strategy="other")]
+        _make_gate(capital_checker=checker).evaluate(**_base_kwargs(working_orders=orders))
+        assert checker.last_notional == Decimal("10") * 150 + Decimal("20") * 200
 
 
 # ══════════════════════════════════════════════════════════════════════════════

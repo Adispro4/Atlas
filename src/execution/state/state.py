@@ -34,7 +34,8 @@ import os
 import shutil
 import sqlite3
 import sys
-from datetime import UTC, datetime
+from dataclasses import dataclass
+from datetime import UTC, date, datetime
 from decimal import Decimal
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -54,7 +55,13 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
-__all__: list[str] = ["CURRENT_AUDIT_SCHEMA_VERSION", "CURRENT_SCHEMA_VERSION", "VALID_TRANSITIONS", "StatePersistence"]
+__all__: list[str] = [
+    "CURRENT_AUDIT_SCHEMA_VERSION",
+    "CURRENT_SCHEMA_VERSION",
+    "VALID_TRANSITIONS",
+    "DailySession",
+    "StatePersistence",
+]
 
 _DOMAIN: dict[str, str] = {"domain": "[ORDER.MGMT]"}
 """Logging domain tag for state persistence operations (product_requirements.md §3)."""
@@ -367,6 +374,15 @@ _AUDIT_DB_MIGRATIONS: dict[int, object] = {
 
 
 # ── StatePersistence ─────────────────────────────────────────────────────────
+
+
+@dataclass(frozen=True)
+class DailySession:
+    """The daily loss limit's day, which starts at 09:30 in New York."""
+
+    session_date: date
+    start_equity: Decimal
+    halt_date: date | None
 
 
 class StatePersistence:
@@ -992,6 +1008,35 @@ class StatePersistence:
         if self._conn is not None:
             self._conn.close()
             self._conn = None
+
+    # ── Daily loss limit ──────────────────────────────────────────────
+
+    def load_daily_session(self) -> DailySession | None:
+        """The daily loss session that was last saved, or ``None``."""
+        row = (
+            self._check_conn()
+            .execute(
+                "SELECT daily_session_date, daily_session_start_equity, daily_halt_date FROM session_state WHERE id = 1"
+            )
+            .fetchone()
+        )
+        if row is None or row[0] is None or row[1] is None:
+            return None
+        return DailySession(
+            session_date=date.fromisoformat(row[0]),
+            start_equity=Decimal(row[1]),
+            halt_date=date.fromisoformat(row[2]) if row[2] else None,
+        )
+
+    def save_daily_session(self, *, session_date: date, start_equity: Decimal, halt_date: date | None) -> None:
+        """Replace the saved daily loss session."""
+        conn = self._check_conn()
+        conn.execute(
+            "UPDATE session_state SET daily_session_date = ?, daily_session_start_equity = ?, daily_halt_date = ? "
+            "WHERE id = 1",
+            (session_date.isoformat(), str(start_equity), halt_date.isoformat() if halt_date else None),
+        )
+        conn.commit()
 
     # ── Session state tracking (Layer 7) ──────────────────────────────
 

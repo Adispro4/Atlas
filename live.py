@@ -248,6 +248,15 @@ async def _run_gateway(config: SystemConfig, config_path: Path) -> None:  # noqa
             shutdown_event = asyncio.Event()
             gateway.set_kill_switch_event(kill_switch_event)
 
+            daily_breaker = DailyCircuitBreaker(
+                config=config,
+                gateway=gateway,
+                state_persistence=state_persistence,
+                notifier=context.notifier,
+            )
+            daily_breaker.restore()
+            prices = PriceBook(gateway=gateway)
+
             # ── Feature 5.2: Capital Allocator ──────────────────────
             capital_allocator = CapitalAllocator(
                 config=config,
@@ -261,6 +270,9 @@ async def _run_gateway(config: SystemConfig, config_path: Path) -> None:  # noqa
                 kill_switch_event=kill_switch_event,
                 rate_limiter=rate_limiter,
                 capital_checker=capital_allocator,
+                price_provider=prices,
+                equity_provider=lambda: capital_allocator.account_equity,
+                halt_checker=lambda: daily_breaker.is_halted,
             )
 
             # ── Feature 9.2: Shared symbol adjustment locks ────────────
@@ -282,7 +294,6 @@ async def _run_gateway(config: SystemConfig, config_path: Path) -> None:  # noqa
             order_events = BrokerEventProcessor(gateway=gateway, execution_manager=execution_manager)
             order_events_task = asyncio.create_task(order_events.run(), name="order_events")
 
-            prices = PriceBook(gateway=gateway)
             prices_task = asyncio.create_task(prices.run(), name="prices")
 
             reconciler = BootReconciler(
@@ -324,14 +335,6 @@ async def _run_gateway(config: SystemConfig, config_path: Path) -> None:  # noqa
             # Create lockfile trigger for this trading mode
             lockfile_trigger = LockfileTrigger(
                 lockfile_path=Path(KILL_SWITCH_DIR) / f"KILLSWITCH_{config.ibkr.trading_mode.upper()}",
-            )
-
-            # Create daily circuit breaker (independent state machine)
-            daily_breaker = DailyCircuitBreaker(
-                config=config,
-                gateway=gateway,
-                state_persistence=state_persistence,
-                notifier=context.notifier,
             )
 
             # Create and start KillSwitchMonitor
