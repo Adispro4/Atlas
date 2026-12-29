@@ -1,6 +1,6 @@
 # Live path repair
 
-Status: **approved by Adam on 29 December 2026**, with choice D changed: daily and weekly strategies first, on delayed data. Intraday strategies are deferred. One question is open: the entry order type at the open (choice F).
+Status: **approved by Adam on 29 December 2026**, with choice D changed: daily and weekly strategies first, on delayed data. Intraday strategies are deferred.
 Critical work: Opus plans, implements and reviews. Written against commit `83ea55a`.
 
 ## 1. Goal and scope
@@ -190,7 +190,7 @@ A lock per strategy and symbol covers the whole change.
 
 **At the open.** For a run before the open the same procedure applies, with these differences:
 
-- Entries are limit orders for the opening auction (`LMT`, `tif=OPG`) at the last close plus or minus `entry_collar_pct`. They fill at the opening price if it is inside the limit. **Pending Adam's choice F.**
+- Entries are limit orders for the opening auction (`LMT`, `tif=OPG`) at the last close plus or minus `entry_collar_pct`. They fill at the opening price if it is inside the limit.
 - Exits are market orders for the auction (`MKT`, `tif=OPG`), so a large gap cannot trap a position. The rule against plain market orders covers emergencies only.
 - The stop and target are cancelled before the auction. They cannot trigger before 09:30, so the position loses no protection. If the exit has not filled by 09:35 it becomes a normal exit, below.
 - An entry that has to wait for a sell (reversals, and universe buys short of capital) is a day limit order with the same collar, sent as soon as the sell fills.
@@ -224,7 +224,7 @@ The gateway gains `request_account_updates()` and `portfolio_update` and `accoun
 - `RiskGate` gains `equity_provider: Callable[[], Decimal | None]`, `halt_checker: Callable[[], bool]` and the change kind. Missing equity rejects opening orders.
 - The halt check sits beside Gate 1. Gate numbers do not change.
 - The hours checker parses `liquidHours`, refreshed daily. SPY's hours give the market calendar, and SPY's last daily bar gives the date of the last completed session. No calendar library is needed.
-- Gate 8 uses `entry_collar_pct` against the last close for opening entries, and keeps `price_cap_pct` otherwise. **Pending choice F.**
+- Gate 8 uses `entry_collar_pct` against the last close for opening entries, and keeps `price_cap_pct` otherwise.
 
 ### 4.7 Emergency order type
 
@@ -270,7 +270,7 @@ Timeouts in this spec are constants in `src/core/const.py`.
 - Every order, including restored stops and exits, is written to `order_audit` before it is sent, and is blocked by the kill switch.
 - Money stays `Decimal`. New timestamps are UTC.
 - `src/backtest` is untouched.
-- Rule changes Adam approved: the Gate 6 formula, the exit exemptions, and "ledger updates only from `orderStatus`" becoming "only from `execDetails`", and daily runs moving from 15:50 to before the open. Gate 8 for opening entries waits for choice F. `.claude/rules/` is updated in the same commits.
+- Rule changes Adam approved: the Gate 6 formula, the exit exemptions, and "ledger updates only from `orderStatus`" becoming "only from `execDetails`", and daily runs moving from 15:50 to before the open. Gate 8 uses the wider collar for opening entries only. `.claude/rules/` is updated in the same commits.
 - Existing tests expected to change because they assert the old behaviour: Gate 6 formula, equity including position value, and `test_phase5_live.py` creating its own `order_audit` table. Each will be listed with its reason. No other test will be altered to pass.
 
 ## 7. Tests
@@ -331,7 +331,7 @@ Orders stay impossible until task 9 supplies instruments, so the dangerous fault
 | C | Where a strategy's symbol is set | Approved: in `config.yaml` |
 | D | Market data | Adam's change: delayed data is fine for daily and weekly strategies. Intraday is deferred until there is a subscription |
 | E | Products | Approved: US stocks and ETFs only for now |
-| F | Entry order at the open | **Open.** Recommended: a limit 2% from the last close. Exits use a market order at the open |
+| F | Entry order at the open | Approved: a limit 2% from the last close, as a setting. Exits use a market order at the open |
 
 Adam allows the run either after the close or before the next open. This plan uses before the open: the closing bar is final, overnight splits are already in it, and no order has to survive the nightly TWS restart.
 
