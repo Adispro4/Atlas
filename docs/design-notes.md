@@ -2,7 +2,7 @@
 
 Architectural decisions and open design questions that a future feature still depends on.
 Numbers are kept from the original list, so older references such as "#13" still resolve.
-Entries for features that are built were dropped; the full original is `docs/archive/kiro/spec_phase_issues.md`.
+Entries for features that are built were dropped; the full original is in git history: `git show 4352f44:.kiro/steering/spec_phase_issues.md`.
 
 | # | Topic | Needed by |
 |---|---|---|

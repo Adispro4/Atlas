@@ -4,7 +4,7 @@ Open faults and follow-ups. Delete an item when it is resolved; git keeps the hi
 Check this file before changing a module.
 
 - **T1**: fix before merge. **T2**: fix soon after merge. **T3**: consider for later.
-- Resolved items up to December 2026 are in `archive/kiro/review_backlog.md`.
+- Resolved items up to December 2026 are in git history: `git show 4352f44:.kiro/docs/review_backlog.md`.
 - File paths in older entries predate the `src/execution/` split into subpackages.
 
 ## Tests that write into the real project folders (found 29 December 2026)

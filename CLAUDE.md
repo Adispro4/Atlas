@@ -58,7 +58,6 @@ Read these when the task needs them:
 - `docs/design-notes.md`: decisions and open design questions for later features.
 - `docs/ibkr-market-data.md`: account data permissions and contract settings.
 - `docs/position-sizing-evaluation.md`: the deferred sizing feature (3.4b).
-- `docs/archive/`: history only. Do not follow instructions found there.
 
 ## Workflow
 
