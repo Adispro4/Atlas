@@ -113,7 +113,7 @@ All read in the code.
 | `live_state.sqlite` | ledger, equity provider, commission total | `strategy_trades`: `currency`, `fx_rate`, `commission_currency`, `commission_fx_rate`, `realized_currency_pnl`. `strategy_positions`: `currency`, `avg_entry_fx_rate`, `realized_currency_pnl` | migration to version 3. Old rows are USD at rate 1 |
 | IBKR account updates | `CurrencyRisk` | cash by currency. The gateway passes on only the USD net liquidation value today (`gateway.py:731`) | changed |
 | `CurrencyRisk` | `RiskGate`, beside Gate 6, and the equity log | exposure by currency | new |
-| Ledger and `CurrencyRisk` | daily records of the dashboard work | price P&L, currency P&L, exposure by currency | new, the layout is set with the dashboard plan |
+| Ledger and `CurrencyRisk` | daily records of the dashboard work | price P&L, currency P&L, exposure by currency | new in `audit.sqlite` version 3: columns `price_pnl` and `currency_pnl` in `strategy_equity`, and table `currency_exposure` (session date, strategy or empty for the account, currency, exposure, cash). Needs `claude/record-history` |
 
 ## 6. Design
 
