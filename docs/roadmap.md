@@ -16,7 +16,7 @@ Also required by the rules but not built: named pipe or socket kill switch trigg
 
 ## Recommended order from here
 
-1. Fix the live path faults and add the end-to-end tests listed with them.
+1. Repair the live path for daily and weekly strategies, with end-to-end tests: `docs/specs/live-path-wiring/spec.md` (approved 29 December 2026).
 2. 6.1 notifications. It implements the existing `NotifierProtocol` in `src/core/types.py`.
 3. 6.2 dashboard, then 6.2a to 6.2e.
 

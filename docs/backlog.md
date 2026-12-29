@@ -14,10 +14,11 @@ Check this file before changing a module.
 
 ## Live path faults (29 December 2026)
 
-27 faults, with evidence, requirements and tasks, are in `docs/specs/live-path-wiring/spec.md`. As built, no strategy can place an order. Fix before the dashboard.
+The faults, with evidence, requirements and tasks, are in `docs/specs/live-path-wiring/spec.md`. As built, no strategy can place an order. Fix before the dashboard.
 
 Left out of that work:
 
+- [ ] **Intraday strategies, deferred by Adam (29 December 2026).** They need a paid IBKR API data subscription, which Adam will arrange. Then: call `reqMarketDataType` in `live.py`, read delayed tick types on paper, route historical-wake replies per request, prefill warm-up bars in tick mode, and run the end-to-end tests for both dispatch modes. Until then they are refused at activation.
 - [ ] **Drift is never evaluated**, and `DriftMonitor._execute_flatten()` empties the ledger without sending an order. Send a real exit before connecting it.
 - [ ] **Futures, options and forex** need a contract multiplier and currency in the ledger before they can trade live.
 - [ ] **Built-in strategies cannot trade live.** `sma_crossover` and `rsi_mean_reversion` return a fixed 0 from `generate_signals()`.
