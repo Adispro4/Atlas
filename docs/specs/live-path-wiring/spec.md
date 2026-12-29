@@ -201,7 +201,7 @@ A lock per strategy and symbol covers the whole change.
 - **Entries without a price** are limit orders for the opening auction (`LMT`, `tif=OPG`) at the last close plus or minus `entry_collar_pct`. They fill at the opening price if it is inside the limit.
 - The stop and target must lie on either side of the entry price, not the last close.
 - `PortfolioTarget` gains an optional `limit_prices: dict[str, float]`, so universe strategies can give entry prices too. Buy-stop entries come next as their own feature (roadmap 9.10). The entry order type is decided in one function, so they can be added there.
-- Exits are market orders for the auction (`MKT`, `tif=OPG`), so a large gap cannot trap a position. The rule against plain market orders covers emergencies only.
+- Exits are market orders for the auction (`MKT`, `tif=OPG`), so a large gap cannot trap a position. The rule against plain market orders covers emergencies only. Nothing is sent or cancelled in the last 5 minutes before the open, because exchanges stop taking changes for the auction.
 - The stop and target are cancelled before the auction. They cannot trigger before 09:30, so the position loses no protection. If the exit has not filled by 09:35 it becomes a normal exit, below.
 - An entry that has to wait for a sell (reversals, and universe buys short of capital) is a day limit order with the same collar, sent as soon as the sell fills.
 - Stops and targets stay attached to the entry. If paper TWS refuses that with an opening order, they are sent on the first fill, by the routine that restores them (R11).
@@ -324,7 +324,7 @@ All are `[opus]`, because all of them can change what is traded. Each task write
 - [x] 7. `[opus]` Position changes and exit procedure, operator commands. R8 to R13, R15, R16. E4, E5, E12
 - [x] 8. `[opus]` Reconciliation, reconnection and protection check. R26. E2, E3, E9
 - [x] 9. `[opus]` Instruments, per-request replies, refusal of intraday strategies. R5 to R7, R36. E11. Also `live.py resume --strategy NAME`, because nothing could bring back a strategy that Atlas had paused
-- [ ] 10. `[opus]` Daily and weekly schedule, opening orders. R29 to R34. `dispatcher.py`, `execution.py`. E1, E13
+- [x] 10. `[opus]` Daily and weekly schedule, opening orders. R29 to R34. `dispatcher.py`, `execution.py`. E1, E13
 - [ ] 11. `[opus]` Universe schedule, targets, and sells before buys. R14. E6
 - [ ] 12. `[opus]` Kill switch liquidation with the proven order type. R28. E8
 - [ ] 13. `[opus]` Rules, roadmap and backlog updated. Full offline suite, then the `review-feature` skill

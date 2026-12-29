@@ -40,7 +40,7 @@ class TradingHours:
         """Replace the hours of *symbol* with those from its contract details.
 
         TWS sends ``20261223:0930-20261223:1600;20261225:CLOSED``. Anything
-        else leaves the hours unknown.
+        else leaves the hours unknown, so those of ``MARKET_SYMBOL`` count.
         """
         sessions: dict[date, Session] = {}
         known: set[date] = set()
@@ -63,7 +63,7 @@ class TradingHours:
                     sessions[day] = (start, end)
         except (ValueError, ZoneInfoNotFoundError):
             logger.exception(
-                "Cannot read the trading hours of %s, so it cannot trade: %r in %r",
+                "Cannot read the trading hours of %s: %r in %r",
                 symbol,
                 liquid_hours,
                 time_zone,
@@ -87,10 +87,14 @@ class TradingHours:
         session = self.session(symbol, now_utc.astimezone(_ET).date())
         return session is not None and session[0] <= now_utc < session[1]
 
+    def next_open_today(self, symbol: str, now_utc: datetime) -> datetime | None:
+        """When today's opening auction will be, if it is still to come."""
+        session = self.session(symbol, now_utc.astimezone(_ET).date())
+        return session[0] if session is not None and now_utc < session[0] else None
+
     def opens_later_today(self, symbol: str, now_utc: datetime) -> bool:
         """Whether today's opening auction is still to come."""
-        session = self.session(symbol, now_utc.astimezone(_ET).date())
-        return session is not None and now_utc < session[0]
+        return self.next_open_today(symbol, now_utc) is not None
 
 
 def _parse(text: str, zone: ZoneInfo) -> datetime:

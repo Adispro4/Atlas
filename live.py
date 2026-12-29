@@ -321,6 +321,7 @@ async def _run_gateway(config: SystemConfig, config_path: Path) -> None:  # noqa
                 shutdown_event=shutdown_event,
                 symbol_adjustment_locks=symbol_adjustment_locks,
                 price_provider=prices,
+                trading_hours=trading_hours,
             )
             execution_manager.initialize_audit_db()
             order_events = BrokerEventProcessor(gateway=gateway, execution_manager=execution_manager)

@@ -10,8 +10,9 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import math
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from decimal import ROUND_DOWN, Decimal
 from typing import TYPE_CHECKING, Any
 
@@ -36,6 +37,10 @@ _ZERO = Decimal("0")
 CANCEL_TIMEOUT_SECONDS: float = 5.0
 EXIT_FILL_TIMEOUT_SECONDS: float = 10.0
 EXIT_ATTEMPTS: int = 3
+OPENING_CUTOFF = timedelta(minutes=5)
+"""From this long before the open nothing is sent, because exchanges stop taking and cancelling orders for it."""
+OPENING_EXIT_GRACE = timedelta(minutes=5)
+"""How long after the open an exit in the opening auction may take before it becomes a normal exit."""
 EXIT_THROUGH: Decimal = Decimal("0.01")
 """How far beyond the latest price an exit limit is set, as a fraction."""
 
@@ -58,6 +63,8 @@ class PositionChange:
     rebalance_id: str | None = None
     strategy_type: str = "single_symbol"
     only_reduce: bool = False
+    before_open: bool = False
+    """Decided before the open: *last_price* is the last close, and orders go into the opening auction."""
 
     @property
     def symbol(self) -> str:
@@ -98,13 +105,16 @@ class PositionChanger:
         self._locks: dict[tuple[str, str], asyncio.Lock] = {}
         self._exits: dict[tuple[str, str], asyncio.Task[None]] = {}
 
-    async def change(self, change: PositionChange) -> OrderResult:
+    async def change(self, change: PositionChange) -> OrderResult:  # noqa: PLR0911 — each refusal has its reason
         """Start the change and return the outcome of its first order.
 
         An exit goes on in the background after that: it chases the fill,
         restores the stop and target, and opens the other side of a reversal.
         """
         async with self._locks.setdefault(change.key, asyncio.Lock()):
+            opens = self._manager.next_open(change.symbol)
+            if opens is not None and opens - datetime.now(UTC) < OPENING_CUTOFF:
+                return _rejected(change, "too_close_to_the_open")
             if change.key in self._exits:
                 return _rejected(change, "position_change_in_progress")
             if not await self._manager.wait_until_symbol_unlocked(*change.key):
@@ -214,7 +224,7 @@ class PositionChanger:
     async def _open(self, change: PositionChange) -> OrderResult:
         delta = change.target - self._held(change)
         action = _action(delta)
-        limit_price = to_tick(change.limit_price if change.limit_price is not None else change.last_price)
+        limit_price = self._manager.entry_price(change, action)
         gate_result = self._manager.check_risk(
             change, action=action, quantity=abs(delta), limit_price=limit_price, is_exit=False
         )
@@ -264,15 +274,19 @@ class PositionChanger:
             return False
 
         try:
-            for _attempt in range(EXIT_ATTEMPTS):
+            opens = self._manager.next_open(change.symbol)
+            for _attempt in range(EXIT_ATTEMPTS if opens is None else EXIT_ATTEMPTS + 1):
                 quantity = goal - self._held(change)
                 if self._must_stop() or not self._still_exiting(change, goal):
                     break
-                result = await self._send_exit(change, quantity)
+                result = await self._send_exit(change, quantity, in_auction=opens is not None)
                 if not first_order.done():
                     first_order.set_result(result)
-                if result.status != "submitted" or not await self._filled_or_cancelled(result.order_id or 0):
+                if result.status != "submitted":
                     break
+                if not await self._filled_or_cancelled(result.order_id or 0, opens):
+                    break
+                opens = None
             if not first_order.done():
                 # The stop or target filled while it was being cancelled.
                 first_order.set_result(OrderResult(status="no_delta"))
@@ -293,22 +307,32 @@ class PositionChanger:
         await self.protect(change, protection)
         return not self._still_exiting(change, goal)
 
-    async def _send_exit(self, change: PositionChange, quantity: Decimal) -> OrderResult:
-        price = self._price(change)
-        through = price * (1 + EXIT_THROUGH if quantity > _ZERO else 1 - EXIT_THROUGH)
+    async def _send_exit(self, change: PositionChange, quantity: Decimal, *, in_auction: bool) -> OrderResult:
+        limit_price = None
+        if not in_auction:
+            limit_price = to_tick(self._price(change) * (1 + EXIT_THROUGH if quantity > _ZERO else 1 - EXIT_THROUGH))
         action = _action(quantity)
         gate_result = self._manager.check_risk(
-            change, action=action, quantity=abs(quantity), limit_price=to_tick(through), is_exit=True
+            change, action=action, quantity=abs(quantity), limit_price=limit_price, is_exit=True
         )
         refused = self._manager.refusal(gate_result)
         if refused is not None:
             return refused
-        return await self._manager.submit_exit(change, action, abs(quantity), to_tick(through), gate_result)
+        return await self._manager.submit_exit(change, action, abs(quantity), limit_price, gate_result)
 
-    async def _filled_or_cancelled(self, order_id: int) -> bool:
-        """Wait for the exit to fill, else cancel it. ``False`` if a new exit must not be sent."""
+    async def _filled_or_cancelled(self, order_id: int, opens: datetime | None) -> bool:
+        """Wait for the exit to fill, else cancel it. ``False`` if a new exit must not be sent.
+
+        *opens* is the time of the auction that the exit waits for, if any.
+        """
+        give_up_at = opens + OPENING_EXIT_GRACE if opens is not None else None
         await self._manager.wait_for_orders(
-            lambda: self._must_stop() or self._manager.is_settled(order_id), EXIT_FILL_TIMEOUT_SECONDS
+            lambda: (
+                self._must_stop()
+                or self._manager.is_settled(order_id)
+                or (give_up_at is not None and datetime.now(UTC) >= give_up_at)
+            ),
+            EXIT_FILL_TIMEOUT_SECONDS if give_up_at is None else math.inf,
         )
         order = self._manager.find_order(order_id=order_id)
         if order is None or order.status == "REJECTED":

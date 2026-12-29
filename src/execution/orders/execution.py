@@ -25,7 +25,7 @@ import sqlite3
 from collections import deque
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
-from decimal import ROUND_HALF_UP, Decimal
+from decimal import ROUND_DOWN, ROUND_HALF_UP, ROUND_UP, Decimal
 from typing import TYPE_CHECKING, Any
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
@@ -45,6 +45,7 @@ if TYPE_CHECKING:
     from src.core.types import SymbolPriceProvider
     from src.execution.orders.position_changes import PositionChange, Protection
     from src.execution.orders.risk import GateResult, RiskGate
+    from src.execution.orders.trading_hours import TradingHours
 
 
 logger = logging.getLogger(__name__)
@@ -638,9 +639,9 @@ _OCA_REDUCE_WITH_BLOCK: int = 2
 """IBKR's one-cancels-all type in which a partial fill of one order reduces the others."""
 
 
-def to_tick(price: Decimal) -> Decimal:
+def to_tick(price: Decimal, rounding: str = ROUND_HALF_UP) -> Decimal:
     """Round a US stock price to what IBKR accepts: cents, or hundredths of a cent below $1."""
-    return price.quantize(Decimal("0.01") if price >= 1 else Decimal("0.0001"), rounding=ROUND_HALF_UP)
+    return price.quantize(Decimal("0.01") if price >= 1 else Decimal("0.0001"), rounding=rounding)
 
 
 @dataclass(frozen=True)
@@ -726,6 +727,7 @@ class ExecutionManager:
         theoretical_monitor: Any | None = None,
         symbol_adjustment_locks: dict[str, asyncio.Event] | None = None,
         price_provider: SymbolPriceProvider | None = None,
+        trading_hours: TradingHours | None = None,
     ) -> None:
         from src.execution.orders.position_changes import PositionChanger
 
@@ -791,6 +793,7 @@ class ExecutionManager:
         self._audit_conn: sqlite3.Connection | None = None
 
         self._changer = PositionChanger(self, price_provider)
+        self._trading_hours = trading_hours
         self._order_waiters: set[asyncio.Event] = set()
 
         # Strategy registry for on_fill callbacks (populated externally)
@@ -1155,6 +1158,7 @@ class ExecutionManager:
             rebalance_id=rebalance_id,
             strategy_type=strategy_type,
             only_reduce=is_exit_order,
+            before_open=self.next_open(symbol) is not None,
         )
         try:
             return await self._changer.change(change)
@@ -1207,6 +1211,12 @@ class ExecutionManager:
         """Whether fills are simulated and no order reaches the broker."""
         return self._is_dry_run
 
+    def next_open(self, symbol: str) -> datetime | None:
+        """When today's opening auction will be, if it is still to come."""
+        if self._trading_hours is None:
+            return None
+        return self._trading_hours.next_open_today(symbol, datetime.now(UTC))
+
     async def wait_until_symbol_unlocked(self, strategy_name: str, symbol: str) -> bool:
         """Wait while the position monitor adjusts this symbol. ``False`` if that takes over 5 s."""
         lock_event = self._symbol_adjustment_locks.get(symbol)
@@ -1254,6 +1264,7 @@ class ExecutionManager:
             now_utc=None,
             strategy_type=change.strategy_type,
             working_orders=self.working_orders(),
+            for_todays_open=change.before_open,
         )
         if gate_result.outcome == "rejected":
             logger.warning(
@@ -1280,6 +1291,27 @@ class ExecutionManager:
             return None
         return OrderResult(status="rejected", rejection_reason=gate_result.rejection_reason, gate_result=gate_result)
 
+    def entry_price(self, change: PositionChange, action: str) -> Decimal:
+        """Limit of an entry: the strategy's own price, else one derived from the latest price.
+
+        An entry decided before the open may pay up to ``entry_collar_pct``
+        more than the last close (docs/design-notes.md #30).
+        """
+        if change.limit_price is not None:
+            return to_tick(change.limit_price)
+        if not change.before_open:
+            return to_tick(change.last_price)
+        collar = change.last_price * to_execution_decimal(self._config.risk.entry_collar_pct) / 100
+        if action == "BUY":
+            return to_tick(change.last_price + collar, ROUND_DOWN)
+        return to_tick(change.last_price - collar, ROUND_UP)
+
+    def _entry_tif(self, change: PositionChange) -> str:
+        """How long an entry stays good. Without a strategy price it is only for the opening auction."""
+        if change.limit_price is None and self.next_open(change.symbol) is not None:
+            return "OPG"
+        return "DAY" if change.timeframe == "1 day" else self._get_tif_for_parent()
+
     async def submit_entry(
         self, change: PositionChange, action: str, quantity: Decimal, limit_price: Decimal, gate_result: GateResult
     ) -> OrderResult:
@@ -1301,9 +1333,11 @@ class ExecutionManager:
             )
         if construction_error is not None:
             return construction_error
+        orders[0][2].tif = self._entry_tif(change)
         result = await self._submit(change, orders, gate_result)
         if (
             self._config.execution.lifecycle_policy == "time_bound"
+            and change.timeframe != "1 day"
             and result.status == "submitted"
             and result.order_id is not None
             and not self._is_dry_run
@@ -1312,13 +1346,22 @@ class ExecutionManager:
         return result
 
     async def submit_exit(
-        self, change: PositionChange, action: str, quantity: Decimal, limit_price: Decimal, gate_result: GateResult
+        self,
+        change: PositionChange,
+        action: str,
+        quantity: Decimal,
+        limit_price: Decimal | None,
+        gate_result: GateResult,
     ) -> OrderResult:
-        """Send an order that reduces or closes a position."""
+        """Send an order that reduces or closes a position. Without a price it trades in the opening auction."""
         if self.is_killed:
             return self._aborted_by_kill_switch(change, gate_result)
         orders, _ = self._construct_single_order(action=action, quantity=quantity, limit_price=limit_price)
-        orders[0][2].tif = "DAY"
+        order = orders[0][2]
+        if limit_price is None:
+            order.orderType, order.tif = "MKT", "OPG"
+        else:
+            order.tif = "DAY"
         return await self._submit(change, orders, gate_result)
 
     async def submit_protection(
@@ -1453,7 +1496,7 @@ class ExecutionManager:
                         order_obj.action,
                         order_obj.orderType,
                         order_obj.totalQuantity,
-                        getattr(order_obj, "lmtPrice", None),
+                        order_obj.lmtPrice if order_obj.orderType == "LMT" else None,
                         getattr(order_obj, "auxPrice", None),
                         "PENDING_SUBMIT",
                         order_obj.totalQuantity,
@@ -1484,7 +1527,9 @@ class ExecutionManager:
                 symbol=symbol,
                 action=action,
                 final_qty=final_qty,
-                limit_price=to_execution_decimal(first.lmtPrice),
+                limit_price=change.last_price
+                if first.orderType != "LMT" or (change.before_open and change.limit_price is None)
+                else to_execution_decimal(first.lmtPrice),
                 last_price=change.last_price,
                 gate_result=gate_result,
                 timeframe=timeframe,

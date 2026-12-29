@@ -118,6 +118,8 @@ class Faults:
     reject_orders: tuple[int, str] | None = None
     refuse_connections: bool = False
     ignore_history: bool = False
+    auction_cancels: bool = False
+    auction_ignores: bool = False
 
 
 @dataclass
@@ -451,6 +453,11 @@ class SimBroker:
         with self._lock:
             self.prices.update(prices)
             for order in [o for o in self.orders.values() if o.working and o.is_opening]:
+                if self.faults.auction_ignores:
+                    continue
+                if self.faults.auction_cancels:
+                    self._cancel(order)
+                    continue
                 price = self.prices[order.symbol]
                 if order.order.orderType == "MKT" or self._limit_ok(order, price):
                     self._fill(order, order.remaining, price)

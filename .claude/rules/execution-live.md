@@ -139,6 +139,7 @@ Only the lockfile is built today. The pipe and socket triggers are still planned
 
 ### Price Cap Guard (entries only)
 - Entry limit orders must be within a configurable threshold of current market (ask for BUY, bid for SELL). Default: 0.5% (`config.yaml → risk.price_cap_pct`, range 0.1–5.0%).
+- Orders sent before the open have their own cap: the price may be at most `risk.entry_collar_pct` (default 2%) worse than the last close, and any amount better (`docs/design-notes.md` #30).
 - Exempt: stop-loss, take-profit, market orders.
 - Refresh quote immediately before check.
 
@@ -171,6 +172,14 @@ Only the lockfile is built today. The pipe and socket triggers are still planned
 - The execution layer MUST determine bracket policy based on strategy type: `BaseStrategy` → brackets mandatory, `BaseUniverseStrategy` → brackets exempted.
 - Universe strategy orders use `DAY` TIF by default (rebalance orders should not persist overnight if unfilled).
 - Kill switch and account-level circuit breakers still apply universally to both strategy types.
+
+### Orders Before the Open (daily, weekly and universe strategies)
+- An entry with the strategy's own price (`metadata.limit_price`): `LMT`, `tif=DAY`, at that price.
+- An entry without one: `LMT`, `tif=OPG`, at the last close plus or minus `risk.entry_collar_pct`. If it does not fill in the auction, it lapses.
+- `entry_price()` and `_entry_tif()` in `execution.py` decide this, and nothing else does. Every entry of a `1 day` strategy is good for one day, whatever the lifecycle policy.
+- An exit: `MKT`, `tif=OPG`, so a gap cannot trap the position. The stop and target are cancelled first; they cannot trigger before 09:30. An exit that has not filled by 09:35 becomes a normal exit.
+- A reversal closes in the auction. The new side follows after that fill as a `DAY` limit, still priced from the last close.
+- Between 09:25 and 09:30 nothing is sent or cancelled (`too_close_to_the_open`).
 
 ### Emergency Liquidation — Tiered Slippage Collar
 1. **Market-with-Protection** (`MKT PRT`) if exchange supports it.
