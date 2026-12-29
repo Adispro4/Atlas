@@ -288,12 +288,9 @@ def test_real_bracket_order_atomic_submission(tmp_path: Path) -> None:
 
 @pytest.mark.requires_tws
 def test_real_ibkr_error_code_handling(tmp_path: Path) -> None:
-    """Submit an invalid order to provoke a rejection error from TWS.
+    """Submit an order type that IBKR refuses for stocks, and receive the error for that order.
 
-    IBKR may respond via an error event (code 201 "order rejected") or
-    an order_status with status "Cancelled"/"Inactive". The error event
-    may arrive with req_id matching the order_id OR with req_id=-1 for
-    global errors. The test accepts any rejection signal.
+    ``MKT PRT`` gives error 387 on a stock. No order status follows it.
     """
     config = _load_config()
     ctx, gw, oid, q, rl = _build_infra(config, tmp_path)
@@ -316,54 +313,30 @@ def test_real_ibkr_error_code_handling(tmp_path: Path) -> None:
             order_id = order_ids[0]
             contract = _make_aapl_contract()
 
-            # Submit a deliberately invalid order: negative quantity triggers rejection
+            # A market order with protection exists for futures only
             from ibapi.order import Order
 
             bad_order = Order()
             bad_order.action = "BUY"
-            bad_order.orderType = "LMT"
+            bad_order.orderType = "MKT PRT"
             bad_order.totalQuantity = 1
-            bad_order.lmtPrice = 0.01  # Absurdly low limit — will be rejected
             bad_order.tif = "DAY"
             bad_order.transmit = True
 
             await gw.place_order(order_id, contract, bad_order)
 
-            # Wait for any rejection signal — error event OR cancelled status
-            # TWS may send: error code 201 (rejected), or Cancelled/Inactive status,
-            # or it may silently reject with no response for invalid parameters.
-            rejection_event = None
+            error = None
             deadline = time.monotonic() + 15.0
-            while time.monotonic() < deadline:
-                try:
-                    ev = await asyncio.wait_for(consumer_q.get(), timeout=1.0)
-                    ev_type = ev.get("type", "")
-                    if ev_type == "error" and ev.get("error_code", 0) > 0:
-                        # Any non-zero error code is proof of rejection round-trip
-                        rejection_event = ev
-                        break
-                    if ev_type == "order_status" and ev.get("status") in (
-                        "Cancelled",
-                        "Inactive",
-                        "ApiCancelled",
-                    ):
-                        rejection_event = ev
-                        break
-                except TimeoutError:
-                    continue
+            while error is None and time.monotonic() < deadline:
+                with contextlib.suppress(TimeoutError):
+                    event = await asyncio.wait_for(consumer_q.get(), timeout=1.0)
+                    if event["type"] == "error" and event["req_id"] == order_id:
+                        error = event
 
-            if rejection_event is None:
-                # TWS should always respond to an invalid order — either error or status change.
-                # If nothing arrives in 15s, something is wrong with event delivery.
-                assert rejection_event is not None, (
-                    "No error or rejection received within 15s — "
-                    "verify dispatcher is running and consumer is registered for 'error' events"
-                )
-            ev_type = rejection_event.get("type", "")
-            if ev_type == "error":
-                print(f"  Error code: {rejection_event['error_code']} — {rejection_event.get('error_string', '')}")
-            else:
-                print(f"  Rejected via order_status: {rejection_event.get('status')}")
+            # The order is only refused, not cancelled, so take it back.
+            await gw.cancel_order(order_id)
+            assert error is not None, f"no error for order {order_id} within 15 s"
+            assert error["error_code"] == 387, error
 
             gw.deregister_consumer("test_err")
             await _cancel_dispatcher(dispatcher_task)

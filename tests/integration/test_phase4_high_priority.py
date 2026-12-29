@@ -393,7 +393,7 @@ def test_execution_manager_submit_signal_full_path(tmp_path: Path) -> None:
             gw.register_consumer(
                 "test_submit",
                 status_q,
-                frozenset({"order_status", "open_order", "open_order_end", "error"}),
+                frozenset({"order_status", "open_order", "open_order_end", "error", "tick_price"}),
             )
 
             # Build the full execution stack

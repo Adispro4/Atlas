@@ -31,7 +31,7 @@ import asyncio
 import contextlib
 import sqlite3
 import time
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from typing import TYPE_CHECKING, Any
 
@@ -42,6 +42,7 @@ from src.core.context import LiveContext
 from src.core.precision import to_execution_decimal
 from src.core.request_ids import RequestIdDispenser
 from src.execution.orders.execution import ExecutionManager, VirtualLedger
+from src.execution.orders.prices import PriceBook
 from src.execution.orders.risk import (
     DailyCircuitBreaker,
     KillSwitchMonitor,
@@ -159,7 +160,7 @@ def _make_bracket_orders(
 
 
 def _write_audit_order(  # noqa: PLR0913
-    conn: sqlite3.Connection,
+    audit_db_path: Path,
     order_id: int,
     *,
     strategy_name: str = "test_strategy",
@@ -172,29 +173,29 @@ def _write_audit_order(  # noqa: PLR0913
 ) -> None:
     """Insert a row into order_audit for testing."""
     now = datetime.now(UTC).isoformat()
-    conn.execute(
-        "INSERT INTO order_audit "
-        "(order_id, strategy_name, symbol, action, order_type, "
-        "quantity, limit_price, status, remaining_qty, timeframe, "
-        "parent_id, created_at, last_updated_at) "
-        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-        (
-            order_id,
-            strategy_name,
-            symbol,
-            action,
-            order_type,
-            quantity,
-            limit_price,
-            "SUBMITTED",
-            quantity,
-            "5 mins",
-            parent_id,
-            now,
-            now,
-        ),
-    )
-    conn.commit()
+    with contextlib.closing(sqlite3.connect(audit_db_path)) as conn, conn:
+        conn.execute(
+            "INSERT INTO order_audit "
+            "(order_id, strategy_name, symbol, action, order_type, "
+            "quantity, limit_price, status, remaining_qty, timeframe, "
+            "parent_id, created_at, last_updated_at) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (
+                order_id,
+                strategy_name,
+                symbol,
+                action,
+                order_type,
+                quantity,
+                limit_price,
+                "SUBMITTED",
+                quantity,
+                "5 mins",
+                parent_id,
+                now,
+                now,
+            ),
+        )
 
 
 async def _build_shutdown_manager(
@@ -290,99 +291,39 @@ async def _collect_order_events(
 
 
 # ══════════════════════════════════════════════════════════════════════════════
-# Feature 5.1: Strategy Dispatcher — Mode B historical bar fetch
+# Feature 5.1: Strategy Dispatcher — daily bars
 # ══════════════════════════════════════════════════════════════════════════════
 
 
 @pytest.mark.requires_tws
-def test_mode_b_historical_bar_fetch(tmp_path: Path) -> None:
-    """Mode B: reqHistoricalData for AAPL 5-min bars returns valid OHLCV data.
-
-    Verifies:
-      - _HistoricalBarFetcher.fetch_bars() completes without error.
-      - Returns a non-empty list of bar dicts.
-      - Each bar has valid OHLCV fields and a UTC-aware timestamp.
-      - Bars are in chronological order.
-      - 11-second pacing is enforced (measured wall clock).
-
-    Feature 5.1 Requirement: Mode B dispatcher fetches bars via
-    reqHistoricalData and feeds them to strategies.
-    """
-    from src.execution.orchestration.dispatcher import _HistoricalBarFetcher
+def test_daily_bar_fetch(tmp_path: Path) -> None:
+    """``daily_bars()`` returns valid AAPL bars in order, up to a recent session."""
+    from src.execution.orchestration.broker_requests import BrokerRequests
 
     config = _load_config()
 
     async def _run() -> None:
-        ctx, gw, _oid, q, rl = _build_infra(config, tmp_path)
+        ctx, gw, _oid, _q, rl = _build_infra(config, tmp_path)
 
         async with gw:
             dispatcher_task = asyncio.create_task(gw.run_dispatcher())
-
-            consumer_q: asyncio.Queue[dict[str, Any]] = asyncio.Queue()
-            gw.register_consumer(
-                "test_mode_b",
-                consumer_q,
-                frozenset({"historical_data", "historical_data_end", "error"}),
-            )
-
-            fetcher = _HistoricalBarFetcher(
-                gateway=gw,
-                request_id_dispenser=ctx.request_id_dispenser,
-                consumer_queue=consumer_q,
-            )
-
-            contract = _make_aapl_contract()
-
-            start_time = time.monotonic()
-            bars = await fetcher.fetch_bars(
-                contract=contract,
-                bar_size_setting="5 mins",
-                duration_str="1 D",
-                end_date_time="",
-                use_rth=1,
-                timeout_seconds=30.0,
-            )
-            elapsed = time.monotonic() - start_time
-
-            # Verify bars returned
-            assert len(bars) > 0, "No bars returned from reqHistoricalData"
-            print(f"  Received {len(bars)} bars in {elapsed:.1f}s")
-
-            # Verify OHLCV structure
-            for bar in bars:
-                assert "timestamp" in bar
-                assert "open" in bar and isinstance(bar["open"], float)
-                assert "high" in bar and isinstance(bar["high"], float)
-                assert "low" in bar and isinstance(bar["low"], float)
-                assert "close" in bar and isinstance(bar["close"], float)
-                assert "volume" in bar and isinstance(bar["volume"], float)
-                assert bar["high"] >= bar["low"], f"high < low: {bar}"
-                assert bar["high"] >= bar["open"], f"high < open: {bar}"
-                assert bar["high"] >= bar["close"], f"high < close: {bar}"
-                assert bar["low"] <= bar["open"], f"low > open: {bar}"
-                assert bar["low"] <= bar["close"], f"low > close: {bar}"
-                assert bar["volume"] >= 0, f"negative volume: {bar}"
-
-            # Verify chronological order
-            timestamps = [bar["timestamp"] for bar in bars]
-            assert timestamps == sorted(timestamps), "Bars not in chronological order"
-
-            # Verify 11-second pacing was enforced
-            assert elapsed >= 11.0, f"Pacing violation: fetch completed in {elapsed:.1f}s (expected >= 11s)"
-
-            # Print a sample bar for manual inspection
-            sample = bars[-1]
-            print(
-                f"  Last bar: ts={sample['timestamp']} O={sample['open']:.2f} "
-                f"H={sample['high']:.2f} L={sample['low']:.2f} C={sample['close']:.2f} V={sample['volume']:.0f}"
-            )
-
-            gw.deregister_consumer("test_mode_b")
-            dispatcher_task.cancel()
-            with contextlib.suppress(asyncio.CancelledError):
-                await dispatcher_task
+            try:
+                bars = await BrokerRequests(gw, ctx.request_id_dispenser).daily_bars(_make_aapl_contract(), 20)
+            finally:
+                dispatcher_task.cancel()
+                with contextlib.suppress(asyncio.CancelledError):
+                    await dispatcher_task
 
         rl.close()
+
+        assert len(bars) >= 20
+        timestamps = [bar["timestamp"] for bar in bars]
+        assert timestamps == sorted(set(timestamps))
+        assert datetime.now(UTC) - timestamps[-1] < timedelta(days=6), "the longest closure is a holiday weekend"
+        for bar in bars:
+            assert 0 < bar["low"] <= min(bar["open"], bar["close"])
+            assert max(bar["open"], bar["close"]) <= bar["high"]
+            assert bar["volume"] > 0
 
     asyncio.run(_run())
 
@@ -623,14 +564,10 @@ def test_lockfile_trigger_detection(tmp_path: Path) -> None:
 
 @pytest.mark.requires_tws
 def test_equity_provider_with_real_position(tmp_path: Path) -> None:
-    """Buy 1 share, inject the fill into VirtualLedger, verify
-    TickBasedEquityProvider returns a different equity than initial.
+    """Buy 1 share and value it at the price that IBKR reports for the position.
 
-    Then sell 1 share to flatten.
-
-    Feature 5.4 Requirement: TickBasedEquityProvider computes equity
-    from VirtualLedger positions. This test verifies the full chain:
-    TWS fill → VirtualLedger.on_fill() → TickBasedEquityProvider.get_equity().
+    Equity must be the starting equity plus the profit on the share, and not
+    change by the value of the share. The test sells the share afterwards.
     """
 
     async def _run() -> None:
@@ -639,7 +576,8 @@ def test_equity_provider_with_real_position(tmp_path: Path) -> None:
         initial_equity = to_execution_decimal(config.risk.initial_equity_usd)
 
         ledger = VirtualLedger()
-        provider = TickBasedEquityProvider(ledger=ledger, initial_equity=initial_equity)
+        prices = PriceBook(gateway=gw)
+        provider = TickBasedEquityProvider(ledger=ledger, initial_equity=initial_equity, prices=prices)
 
         async with gw:
             oid.seed(gw._next_valid_order_id)
@@ -682,24 +620,29 @@ def test_equity_provider_with_real_position(tmp_path: Path) -> None:
                 fill_price = fill_event.get("avg_fill_price", 0.0)
                 print(f"  Filled at {fill_price}")
 
-                # Inject fill into VirtualLedger
                 ledger.on_fill(
                     strategy_name="test_equity_strat",
                     symbol="AAPL",
-                    side="BUY",
-                    quantity=Decimal("1"),
-                    fill_price=Decimal(str(fill_price)),
-                    perm_id=fill_event.get("perm_id", 0),
-                    sec_type="STK",
+                    fill_qty=Decimal("1"),
+                    fill_price=to_execution_decimal(fill_price),
+                    perm_id=fill_event["perm_id"],
+                    timestamp=datetime.now(UTC),
                 )
 
-                # Equity should now differ from baseline (position adds notional)
-                updated_equity = await provider.get_equity()
-                assert updated_equity != initial_equity, (
-                    f"Equity unchanged after fill: {updated_equity} == {initial_equity}"
-                )
-                assert isinstance(updated_equity, Decimal)
-                print(f"  Updated equity: {updated_equity} (delta: {updated_equity - initial_equity})")
+                prices_task = asyncio.create_task(prices.run())
+                try:
+                    # IBKR sends position prices when asked and then every three minutes.
+                    assert not await prices.wait_for(ledger.open_symbols, 30.0), "no position price from IBKR"
+                    updated_equity = await provider.get_equity()
+                    price = prices.get_last_price("AAPL")
+                finally:
+                    prices_task.cancel()
+                    with contextlib.suppress(asyncio.CancelledError):
+                        await prices_task
+
+                assert price is not None
+                assert updated_equity == initial_equity + price - to_execution_decimal(fill_price)
+                print(f"  Updated equity: {updated_equity} at a price of {price}")
 
                 # Flatten: SELL 1 share
                 sell_id = oid.allocate(count=1)[0]
@@ -804,12 +747,22 @@ def test_pause_preserves_bracket_children(tmp_path: Path) -> None:
                 )
 
                 # Write audit records — parent (no parent_id) and children (with parent_id)
-                _write_audit_order(sp._conn, parent_id, parent_id=None)
+                _write_audit_order(tmp_path / "audit.sqlite", parent_id, parent_id=None)
                 _write_audit_order(
-                    sp._conn, tp_id, parent_id=parent_id, action="SELL", order_type="LMT", limit_price=999.00
+                    tmp_path / "audit.sqlite",
+                    tp_id,
+                    parent_id=parent_id,
+                    action="SELL",
+                    order_type="LMT",
+                    limit_price=999.00,
                 )
                 _write_audit_order(
-                    sp._conn, sl_id, parent_id=parent_id, action="SELL", order_type="STP", limit_price=0.50
+                    tmp_path / "audit.sqlite",
+                    sl_id,
+                    parent_id=parent_id,
+                    action="SELL",
+                    order_type="STP",
+                    limit_price=0.50,
                 )
 
                 # Pause — should cancel parent only
@@ -952,12 +905,9 @@ def test_daily_breaker_bracket_preserving_cancel(tmp_path: Path) -> None:
         config = _load_config()
         ctx, gw, oid, q, rl = _build_infra(config, tmp_path)
 
-        ledger = VirtualLedger()
-        sp = StatePersistence(ctx, ledger)
-        await sp.__aenter__()
-
         async with gw:
             oid.seed(gw._next_valid_order_id)
+            _sm, sp, _ledger, _sd_event, _ks_event = await _build_shutdown_manager(config, ctx, gw, tmp_path)
             dispatcher_task = asyncio.create_task(gw.run_dispatcher())
 
             consumer_q: asyncio.Queue[dict[str, Any]] = asyncio.Queue()
@@ -987,13 +937,23 @@ def test_daily_breaker_bracket_preserving_cancel(tmp_path: Path) -> None:
                 await asyncio.sleep(2)
 
                 # Write audit records — only parents (no parent_id) are cancellable
-                _write_audit_order(sp._conn, standalone_id, parent_id=None)
-                _write_audit_order(sp._conn, parent_id, parent_id=None)
+                _write_audit_order(tmp_path / "audit.sqlite", standalone_id, parent_id=None)
+                _write_audit_order(tmp_path / "audit.sqlite", parent_id, parent_id=None)
                 _write_audit_order(
-                    sp._conn, tp_id, parent_id=parent_id, action="SELL", order_type="LMT", limit_price=999.00
+                    tmp_path / "audit.sqlite",
+                    tp_id,
+                    parent_id=parent_id,
+                    action="SELL",
+                    order_type="LMT",
+                    limit_price=999.00,
                 )
                 _write_audit_order(
-                    sp._conn, sl_id, parent_id=parent_id, action="SELL", order_type="STP", limit_price=0.50
+                    tmp_path / "audit.sqlite",
+                    sl_id,
+                    parent_id=parent_id,
+                    action="SELL",
+                    order_type="STP",
+                    limit_price=0.50,
                 )
 
                 # Trigger daily circuit breaker

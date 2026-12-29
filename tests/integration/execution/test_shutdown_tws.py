@@ -231,33 +231,33 @@ def test_real_cancel_order_during_pause(tmp_path: Path) -> None:
 
             try:
                 # Submit a far-from-market limit order
-                order_id = oid.allocate()
+                order_id = oid.allocate(count=1)[0]
                 contract = _make_aapl_contract()
                 order = _make_limit_order("BUY", 1, 1.00)
 
                 # Write audit record first (write-ahead)
-                sp._conn.execute(
-                    "INSERT INTO order_audit "
-                    "(order_id, strategy_name, symbol, action, order_type, "
-                    "quantity, limit_price, status, remaining_qty, timeframe, "
-                    "created_at, last_updated_at) "
-                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                    (
-                        order_id,
-                        "test_strategy",
-                        "AAPL",
-                        "BUY",
-                        "LMT",
-                        1,
-                        1.00,
-                        "SUBMITTED",
-                        1,
-                        "5 mins",
-                        datetime.now(UTC).isoformat(),
-                        datetime.now(UTC).isoformat(),
-                    ),
-                )
-                sp._conn.commit()
+                with contextlib.closing(sqlite3.connect(tmp_path / "audit.sqlite")) as conn, conn:
+                    conn.execute(
+                        "INSERT INTO order_audit "
+                        "(order_id, strategy_name, symbol, action, order_type, "
+                        "quantity, limit_price, status, remaining_qty, timeframe, "
+                        "created_at, last_updated_at) "
+                        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                        (
+                            order_id,
+                            "test_strategy",
+                            "AAPL",
+                            "BUY",
+                            "LMT",
+                            1,
+                            1.00,
+                            "SUBMITTED",
+                            1,
+                            "5 mins",
+                            datetime.now(UTC).isoformat(),
+                            datetime.now(UTC).isoformat(),
+                        ),
+                    )
 
                 await gw.place_order(order_id, contract, order)
                 # Brief wait for TWS acknowledgement
@@ -323,32 +323,32 @@ def test_real_global_cancel_during_full_shutdown(tmp_path: Path) -> None:
             try:
                 # Submit 2 far-from-market limit orders
                 for _i in range(2):
-                    order_id = oid.allocate()
+                    order_id = oid.allocate(count=1)[0]
                     contract = _make_aapl_contract()
                     order = _make_limit_order("BUY", 1, 1.00)
 
-                    sp._conn.execute(
-                        "INSERT INTO order_audit "
-                        "(order_id, strategy_name, symbol, action, order_type, "
-                        "quantity, limit_price, status, remaining_qty, timeframe, "
-                        "created_at, last_updated_at) "
-                        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                        (
-                            order_id,
-                            "test_strategy",
-                            "AAPL",
-                            "BUY",
-                            "LMT",
-                            1,
-                            1.00,
-                            "SUBMITTED",
-                            1,
-                            "5 mins",
-                            datetime.now(UTC).isoformat(),
-                            datetime.now(UTC).isoformat(),
-                        ),
-                    )
-                    sp._conn.commit()
+                    with contextlib.closing(sqlite3.connect(tmp_path / "audit.sqlite")) as conn, conn:
+                        conn.execute(
+                            "INSERT INTO order_audit "
+                            "(order_id, strategy_name, symbol, action, order_type, "
+                            "quantity, limit_price, status, remaining_qty, timeframe, "
+                            "created_at, last_updated_at) "
+                            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                            (
+                                order_id,
+                                "test_strategy",
+                                "AAPL",
+                                "BUY",
+                                "LMT",
+                                1,
+                                1.00,
+                                "SUBMITTED",
+                                1,
+                                "5 mins",
+                                datetime.now(UTC).isoformat(),
+                                datetime.now(UTC).isoformat(),
+                            ),
+                        )
 
                     await gw.place_order(order_id, contract, order)
 
