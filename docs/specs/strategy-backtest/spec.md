@@ -27,7 +27,7 @@ All read in the code. B1 to B3: existing backtests differ from live. B4 to B8: w
 | B3 | The universe backtest decides on the close of the first day of the week and trades a day later. Live decides on the last close of the week before and trades on the first day. It also buys fractions of shares and ignores entry prices | `universe_adapter.py:151, 545` |
 | B4 | Parameter sweeps test the rules in `parameter_space`. Live calls `generate_signals()`. Nothing checks that they agree | `parameter_sweep.py`, `dispatcher.py:836` |
 | B5 | A strategy promoted from the ad-hoc builder returns 0 from `generate_signals()`, so it never trades. So do both built-in strategies | `adhoc_builder.py:1266` |
-| B6 | Live creates strategies without parameters. Optimised parameters never reach live trading | `dispatcher.py:1147`, `universe_scheduler.py:1228` |
+| B6 | Live creates strategies without parameters. Optimised parameters never reach live trading | `dispatcher.py:1163`, `universe_scheduler.py:1228` |
 | B7 | Sizes are a fixed number of shares. A strategy does not know its capital, so its size cannot follow the account | `SignalOutput`, `contracts.md` section 4 |
 | B8 | A strategy does not know whether it holds a position or since when. "Sell after 10 days", which both built-in strategies and the ad-hoc builder use, cannot be expressed | `BaseStrategy` |
 
