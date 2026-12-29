@@ -1,6 +1,6 @@
 # London-listed ETFs
 
-Status: **approved by Adam on 29 December 2026**, with one change: currency conversion for returns and risk, currency risk and currency P&L are part of this work and not a later step. The new parts are R19 to R25.
+Status: **approved by Adam on 29 December 2026**, with one change: currency conversion for returns and risk, currency risk and currency P&L are part of this work and not a later step. The new parts are R19 to R25. **Open again:** the reporting currency (choice B) and the currency limit (R23), because Adam said afterwards that the account's base currency is GBP. Tasks 7 to 12 wait for the answer.
 Critical work: Opus plans, implements and reviews. Written against commit `d43fac2` on `claude/fix-live-path`.
 
 ## 1. Goal and scope
@@ -84,11 +84,11 @@ All read in the code.
 **Currency P&L and currency risk** (added by Adam)
 
 - R19. Each fill SHALL be stored with its currency and the exchange rate at that time. A position SHALL keep its average entry rate, weighted by cost.
-- R20. P&L SHALL be reported in USD and split into two parts that add up to it exactly: price, `quantity x (price now - entry price) x entry rate`, and currency, `quantity x price now x (rate now - entry rate)`. For a closed position the rate of the closing fill counts, and the result stays fixed.
+- R20. P&L SHALL be reported in the reporting currency (`risk.reporting_currency`, choice B) and split into two parts that add up to it exactly: price, `quantity x (price now - entry price) x entry rate`, and currency, `quantity x price now x (rate now - entry rate)`. For a closed position the rate of the closing fill counts, and the result stays fixed.
 - R21. The daily loss limit, the kill switch, capital, drawdown and all returns SHALL use the full P&L, currency included.
-- R22. Atlas SHALL report its exposure to each currency, in USD and as a share of equity, and what a move of 1% and 5% in the rate would cost or bring. Exposure follows what a fund holds, not what it is priced in: `exposure` in the listing says so, and is the listing's currency if left out.
-- R23. An entry that takes the exposure to one currency other than USD above `risk.max_currency_exposure_pct` of equity SHALL be refused, with a reason of its own. Exits always pass.
-- R24. The cash of each currency SHALL be read from IBKR. IF it is negative, THEN Atlas SHALL log a warning, because IBKR charges interest on it. Atlas does not convert cash itself.
+- R22. Atlas SHALL report its exposure to each currency, in the reporting currency and as a share of equity, and what a move of 1% and 5% in the rate would cost or bring. Exposure follows what a fund holds, not what it is priced in: `exposure` in the listing says so, and is the listing's currency if left out.
+- R23. An entry that takes the exposure to one currency other than the reporting currency above `risk.max_currency_exposure_pct` of equity SHALL be refused, with a reason of its own. Exits always pass. The setting can be off, and is off if the reporting currency is GBP: nearly everything Atlas trades then counts as dollar risk, and a cap would block normal trading.
+- R24. The net liquidation value SHALL be read in the account's own currency. Today only a value in USD is passed on, so with a GBP account the comparison between Atlas and IBKR stays silently empty. The cash of each currency SHALL be read from IBKR. IF it is negative, THEN Atlas SHALL log a warning, because IBKR charges interest on it. Atlas does not convert cash itself.
 - R25. Backtests SHALL use the daily rate of each day, downloaded from IBKR, and report the same split. IF a rate is missing for a day, THEN the last one before it counts.
 
 **Loss limit**
@@ -98,7 +98,7 @@ All read in the code.
 **Research**
 
 - R17. `research.py download` SHALL use the configured listing, so `--symbols CSPX` is enough.
-- R18. Backtests SHALL use a cost model per market and report in USD.
+- R18. Backtests SHALL use a cost model per market and report in the reporting currency.
 
 ## 5. Connections
 
@@ -146,6 +146,8 @@ risk:
 
 **Currency risk of an S&P 500 fund.** VUAG is priced in pounds but owns US shares. When the pound falls against the dollar, its price in pounds rises by about as much, so its value in dollars hardly changes. The split of R20 will show a currency loss with a price gain of about the same size. Measured in dollars, VUAG therefore carries no real pound risk, and `exposure: USD` says so. A fund of UK shares would carry it. The reverse holds for a view in pounds: then CSPX, VUAG and every US share carry dollar risk.
 
+**If the reporting currency is GBP**, every US stock needs conversion too, not only VUAG and VUSA. The formulas stay the same with GBP and USD exchanged. CSPX then needs conversion as well, so tasks 7 to 11 come before the first London trade. `risk.initial_equity_usd` and the limits in USD get names without a currency, and their amounts have to be set again by Adam. Buying in USD without USD cash creates a loan in USD at IBKR, which R24 reports.
+
 **Order of the work.** CSPX first, because it needs no conversion, then currencies with VUAG and VUSA. All of it is one change that is finished together. The check L1 is loosened for USD after task 6 and for GBP after task 11.
 
 ## 7. Safety
@@ -176,7 +178,7 @@ risk:
 
 - [ ] 7. `[opus]` Exchange rates, live and as daily history. R13, R14
 - [ ] 8. `[opus]` Ledger with currencies, migration, commissions, P&L split. R12, R15, R19, R20
-- [ ] 9. `[opus]` Equity, gates, capital, sizes and loss limits in USD. R12, R21. L7
+- [ ] 9. `[opus]` Equity, gates, capital, sizes and loss limits in the reporting currency. R12, R21. L7
 - [ ] 10. `[opus]` Currency exposure, its limit, cash by currency. R22 to R24
 - [ ] 11. `[opus]` E7 to E10
 
@@ -194,7 +196,7 @@ Approved by Adam on 29 December 2026 as recommended.
 | # | Choice | Decision |
 |---|---|---|
 | A | Which fund first | CSPX, then VUAG and VUSA within the same change |
-| B | The currency of equity and of the limits | USD |
+| B | The currency of equity and of the limits | **Open.** USD was approved before it was known that the account is in GBP. Recommendation: GBP, so that Atlas shows the same profit and loss as the account |
 | C | When the day of the daily loss limit starts | At the first open of the day, 08:00 London once a London strategy is active |
 | D | PC and TWS on and logged in by 07:15 London on trading days | Yes |
 | E | Currency conversion, currency risk and currency P&L | Part of this change (added by Adam) |
@@ -209,4 +211,4 @@ Set by me, easy to change: `risk.max_currency_exposure_pct` starts at 50% of equ
 - VUSA drops by each dividend, so its traded prices show small falls that are not losses. Atlas does not record dividends. CSPX and VUAG reinvest them, so they do not have this problem.
 - One CSPX share costs about 800 USD, which makes sizes coarse for a small strategy. VUAG costs about 112 GBP.
 - London plans a separate [overnight venue for ETFs in 2027](https://www.lseg.com/en/media-centre/press-releases/2026/london-stock-exchange-to-launch-lse-24). Atlas only uses the regular session, so extra hours in IBKR's data must keep being cut off.
-- P&L in USD treats a GBP purchase as if dollars were changed into pounds on that day and back at the sale. If the account pays from pounds it already holds, those pounds carry currency risk of their own, which IBKR's account value shows and Atlas's strategy results do not.
+- P&L treats a purchase in another currency as if money were changed on that day and changed back at the sale. If the account pays from foreign cash it already holds, that cash carries currency risk of their own, which IBKR's account value shows and Atlas's strategy results do not.
