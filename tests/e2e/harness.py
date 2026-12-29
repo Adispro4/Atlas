@@ -1,4 +1,4 @@
-"""Runs the real ``live._run_gateway`` against a ``SimBroker`` with a controlled clock.
+"""Runs the real ``live._run_gateway``, against a ``SimBroker`` with a controlled clock or against paper TWS.
 
 One ``Harness`` is one trading PC: a working folder with its databases, a broker
 and a clock. ``run()`` is one Atlas process. Call it again to restart Atlas.
@@ -212,22 +212,18 @@ class _CrashError(BaseException):
     """Ends the process without giving Atlas a chance to clean up."""
 
 
-class Harness:
-    """A working folder, a simulated broker and a clock."""
+class Workspace:
+    """A working folder in which Atlas can run, with the broker that the config names."""
 
     def __init__(
         self,
         folder: Path,
         monkeypatch: pytest.MonkeyPatch,
-        clock: time_machine.Coordinates,
         repo_root: Path,
     ) -> None:
         self.folder = folder
-        self.broker = SimBroker()
-        self.broker.install(monkeypatch)
         self.plans: dict[str, Callable[..., dict[str, Any]]] = {}
         self.atlas = Atlas()
-        self._clock = clock
         self.config: dict[str, Any] = yaml.safe_load((repo_root / REPO_CONFIG).read_text(encoding="utf-8"))
         self.config["storage"]["historical_data_path"] = str(folder / "historical")
         self.config["capital"]["strategy_weights"] = {}
@@ -273,10 +269,6 @@ class Harness:
         path = self.folder / "src/strategy/implementations" / f"{name}.py"
         path.write_text(textwrap.dedent(source), encoding="utf-8")
 
-    def set_time(self, text: str) -> None:
-        """Move the clock to *text*, an ISO date and time in New York."""
-        self._clock.move_to(datetime.fromisoformat(text).replace(tzinfo=ET).astimezone(UTC))
-
     # ── Running ──────────────────────────────────────────────────────────
 
     def run(self, script: Callable[[Atlas], Awaitable[None]], *, timeout: float = 20.0) -> int:
@@ -312,13 +304,6 @@ class Harness:
             return -1
         return 0
 
-    def crash(self) -> None:
-        """Kill Atlas from a script: files stay exactly as they are now."""
-        shutil.copytree(self.folder / "data", self.folder / "data_at_crash")
-        for client, _events in list(self.broker._clients.values()):
-            self.broker._disconnect(client)
-        raise _CrashError
-
     def _restore_after_crash(self) -> None:
         shutil.rmtree(self.folder / "data")
         (self.folder / "data_at_crash").rename(self.folder / "data")
@@ -347,13 +332,6 @@ class Harness:
             setattr(strategy, method, self.plans[name])
             original_register(instance, name, strategy)
 
-        # The test moves the clock, so look at it often. The simulated broker has no request limit.
-        monkeypatch.setattr(waiting, "MAX_NAP_SECONDS", 0.05)
-        monkeypatch.setattr(broker_requests, "HISTORY_PACING_SECONDS", 0.0)
-        monkeypatch.setattr(schedule, "RETRY_SECONDS", 0.2)
-
-        # Nothing arrives late from the simulated broker, so do not wait for it.
-        monkeypatch.setitem(BootReconciler.__init__.__kwdefaults__, "position_grace_period_sec", 0.1)
         monkeypatch.setattr(ShutdownManager, "__init__", shutdown_init)
         monkeypatch.setattr(ShutdownManager, "register_signal_handlers", lambda _self, _loop: None)
         monkeypatch.setattr(ExecutionManager, "__init__", execution_init)
@@ -369,6 +347,41 @@ class Harness:
             return connection.execute(query, args).fetchall()
         finally:
             connection.close()
+
+
+class Harness(Workspace):
+    """A workspace with a simulated broker and a clock that the test moves."""
+
+    def __init__(
+        self,
+        folder: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        clock: time_machine.Coordinates,
+        repo_root: Path,
+    ) -> None:
+        super().__init__(folder, monkeypatch, repo_root)
+        self.broker = SimBroker()
+        self.broker.install(monkeypatch)
+        self._clock = clock
+
+        # The test moves the clock, so look at it often. The simulated broker has no request limit.
+        monkeypatch.setattr(waiting, "MAX_NAP_SECONDS", 0.05)
+        monkeypatch.setattr(broker_requests, "HISTORY_PACING_SECONDS", 0.0)
+        monkeypatch.setattr(schedule, "RETRY_SECONDS", 0.2)
+
+        # Nothing arrives late from the simulated broker, so do not wait for it.
+        monkeypatch.setitem(BootReconciler.__init__.__kwdefaults__, "position_grace_period_sec", 0.1)
+
+    def set_time(self, text: str) -> None:
+        """Move the clock to *text*, an ISO date and time in New York."""
+        self._clock.move_to(datetime.fromisoformat(text).replace(tzinfo=ET).astimezone(UTC))
+
+    def crash(self) -> None:
+        """Kill Atlas from a script: files stay exactly as they are now."""
+        shutil.copytree(self.folder / "data", self.folder / "data_at_crash")
+        for client, _events in list(self.broker._clients.values()):
+            self.broker._disconnect(client)
+        raise _CrashError
 
     def assert_consistent(self) -> None:
         """Atlas and the broker agree, and no working order could open an unwanted position."""

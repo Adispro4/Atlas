@@ -336,7 +336,7 @@ All are `[opus]`, because all of them can change what is traded. Each task write
 - [x] 10. `[opus]` Daily and weekly schedule, opening orders. R29 to R34. `dispatcher.py`, `execution.py`. E1, E13
 - [x] 11. `[opus]` Universe schedule, targets, and sells before buys. R14. E6
 - [x] 12. `[opus]` Kill switch liquidation with the proven order type. R28. E8
-- [ ] 13. `[opus]` Rules, roadmap and backlog updated. Full offline suite, then the `review-feature` skill
+- [x] 13. `[opus]` Rules, roadmap and backlog updated. Full offline suite, then the `review-feature` skill
 - [ ] 14. `[opus]` Paper TWS tests L1 to L7
 
 Orders stay impossible until task 9 supplies instruments, so the dangerous faults are fixed before anything can trade.
