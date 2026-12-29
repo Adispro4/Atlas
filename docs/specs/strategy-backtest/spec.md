@@ -1,6 +1,6 @@
 # Backtest that runs a strategy as it trades live
 
-Status: **approved by Adam on 29 December 2026** with two changes: positions close by the strategy's own closing rules and not by a zero signal (C), and nothing trades that has not been tested in exactly the same form (D, R28 to R36). Walk-forward is required after a sweep, and paper trading always comes before live (F). Open: the details in choice F. No code is written yet.
+Status: **approved by Adam on 29 December 2026** with two changes: positions close by the strategy's own closing rules and not by a zero signal (C), and nothing trades that has not been tested in exactly the same form (D, R28 to R36). Walk-forward is required after a sweep, and paper trading always comes before live (F). Open: what paper trading has to show before live (F). No code is written yet.
 Written against commit `d43fac2` on `claude/fix-live-path`. The parts that change live trading are critical: Opus plans, implements and reviews them.
 
 ## 1. Goal and scope
@@ -93,6 +93,7 @@ All read in the code. B1 to B3: existing backtests differ from live. B4 to B8: w
 - R33. Editing a strategy file SHALL not change what trades. The release keeps trading until a new version is tested and promoted, or the old one is retired.
 - R34. A new release SHALL take effect at the next start. Orders, signals and trades SHALL be stored with the release they came from.
 - R35. There SHALL be no setting, mode or option that skips these checks. A release SHALL trade on paper first. Adam promotes that same release to live by a separate command that asks for confirmation and refuses a release that has not traded on paper (choice F).
+- R39. The marks of choice F SHALL be settings, so that Adam can change them. Each release SHALL keep the marks that applied, the values it reached, and whether it passed. A stage itself cannot be switched off.
 - R36. WHEN Atlas starts, it SHALL log each strategy's release, date, fingerprint and backtest run, and the dashboard can show the same.
 
 ## 4. Connections
@@ -224,7 +225,7 @@ Tasks 2 to 4 go to Opus although they are research code, because their purpose i
 | C | What closes a position | The stop-loss, target or closing rule of the strategy. A zero signal does not, unless there is no closing logic at all (Adam) |
 | D | What may trade | Only what was tested in exactly the same form, with no way around it (Adam) |
 | E | Capital weights | Not part of the tested form, because adding a strategy changes all of them. Set by me |
-| F | Stages before a strategy trades | This backtest, always. Walk-forward, if the parameters come from a sweep. Then paper trading, before live (Adam). **Open:** how long on paper, and what walk-forward and paper results have to show. The dashboard work is looking these up in the older documents that Adam pointed to |
+| F | Stages before a strategy trades | Order (Adam): this backtest, always; walk-forward, if the parameters come from a sweep; then paper trading, before live. **For paper**, `promote` requires at least one trade, and the marks that the project already uses: on the last 30% of the period a Sharpe above 0 after costs, at most 35% below that of the first 70%, and a drawdown at most 1.5 times as deep; walk-forward efficiency of at least 0.5. Whether a sweep was run is read from the saved runs. **For live, open with Adam in the dashboard plan (its R69 to R74):** proposed are 30 trading days and 10 closed trades on paper, no open incident, and drift below 2.0. The older documents name no paper stage |
 
 A and B were recommended and not changed by Adam.
 
