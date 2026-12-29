@@ -47,8 +47,8 @@ All read in the code. B1 to B3: existing backtests differ from live. B4 to B8: w
 
 **Fills on daily bars**
 
-- R8. Orders at the open fill at the open. A limit buy fills at the open if that is at or below the limit, else at the limit if the low reaches it.
-- R9. A stop-loss fills at its price, or at the open if the bar opens beyond it. A target likewise, at the better price.
+- R8. Orders at the open fill at the open. A limit buy fills at the open if that is at or below the limit, else at the limit if the low goes below it by the slippage setting. A touch is not enough.
+- R9. A stop-loss fills at its price, or at the open if the bar opens beyond it. A target fills at the open if that is better, else when the price goes beyond it, as in R8.
 - R10. IF one bar reaches both the stop-loss and the target, or an entry and its stop-loss, THEN the worse outcome SHALL be assumed.
 - R11. Slippage SHALL be added to fills at the open and at stop-losses. Commission SHALL follow the cost settings.
 
@@ -126,7 +126,7 @@ class StrategyBacktester:
 | `backtest_trades` | strategy, symbol, side, quantity, entry day and price, exit day, price and reason, P&L, commission |
 | `backtest_signals` | day, strategy, symbol, signal, wanted size, order type and price, outcome, reason, filled quantity and price |
 
-Results are written in one transaction at the end. `metrics` come from the existing `MetricsCalculator`. The word used for each outcome is the one live writes to its audit, so one page can show both.
+Results are written in one transaction at the end. `metrics` come from the existing `MetricsCalculator`. The word used for each outcome is the one live writes to `strategy_signals` in `audit.sqlite` (branch `claude/record-history`), so one page can show both.
 
 **Contract changes for strategies**
 
