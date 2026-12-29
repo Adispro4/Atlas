@@ -15,7 +15,7 @@ One application on Adam's PC from which to build a strategy from components, res
 
 - Placing orders for a contract by hand. Adam does that in TWS.
 - Approving orders. They go out automatically.
-- Use from a phone. Section 7 keeps the way open.
+- Use from a phone. Section 8 keeps the way open.
 - Building components in the application. What the builder cannot express is added to Atlas as a new component (R61).
 - AI-generated strategies and their review queue (roadmap 7.1).
 - Intraday strategies, futures and options. Pages must not assume daily bars, one currency or a fixed number of strategies, so these can follow.
@@ -47,19 +47,19 @@ One application on Adam's PC from which to build a strategy from components, res
 | 1 | Paper test of 30 December, then merge of the live repair and of `claude/record-history` | the live repair |
 | 2 | Backtest that runs a strategy as it trades live, stages 1 and 2: the backtest, parameters, sizes as a share of capital, closing rules | `docs/specs/strategy-backtest/spec.md` |
 | 3 | The same plan, stage 3: releases, the only form in which a strategy can trade | same. Needed for promotion, not for the research pages |
-| 4 | London ETFs and currencies | `docs/specs/london-etfs/spec.md`. Not needed first. Its columns appear on the pages when it is built |
+| 4 | London ETFs and currencies | `docs/specs/london-etfs/spec.md`. Needed before stage 2, so that limits are set in GBP from the first strategy that trades, and for the USD switch |
 
 Tasks 1 and 2 of this plan need only step 1. Task 4 can be built beside step 2.
 
 ## 4. Pages
 
-A bar on top of every page shows each account with a coloured PAPER or LIVE label, its state (running, stopped, halted, not responding), today's P&L, the time of the next run, and its kill switch button.
+A bar on top of every page shows each account with a coloured PAPER or LIVE label, its state (running, stopped, halted, not responding), today's P&L, the time of the next run, and its kill switch button. Next to them is the switch between GBP and USD.
 
 **Research**
 
 | Page | What it shows and does |
 |---|---|
-| Strategies | Every strategy: description, versions, last test, stages passed, and where it trades. Changed since its last test is marked |
+| Strategies | Every strategy: description, versions, last test, its step on the path of section 7, and where it trades. Changed since its last test is marked |
 | Builder | Section 6 |
 | Data | Symbols with their period, gaps and age. Download, update, upload a CSV file, view the price chart |
 | New backtest | Strategy, symbols, dates, its numbers, several strategies with weights. All assumptions are visible and editable: costs, slippage, starting equity |
@@ -78,7 +78,7 @@ A bar on top of every page shows each account with a coloured PAPER or LIVE labe
 | Strategy | One strategy: its curve against its backtest, positions with stop and target, trades on the price chart, signals, incidents |
 | Signals and orders | Each signal, the order that came of it, the fill, or the reason why not. Filter by day, strategy, symbol, outcome. Each row opens its log lines |
 | Risk and capital | Distance to every limit, cash and margin, exposure by strategy, symbol and currency |
-| Incidents | Reports of section 8, alerts and risk events |
+| Incidents | Reports of section 9, alerts and risk events |
 | Settings | Weights, limits, schedule, alerts. Every change with date, old and new value, and undo |
 
 **System:** logs with search, a read-only database viewer, database sizes, last backup, clean-up, and the state of every process.
@@ -139,7 +139,54 @@ Adam builds strategies by putting components together, not by writing code, beca
 - R63. IF a value is not available on a day, THEN a condition that uses it SHALL be false, also inside "not", and the position SHALL stay as it is.
 - R64. Any number in a strategy can be marked to be tried over a range. The tries, and walk-forward, SHALL run on the backtest that follows the live rules, on several processor cores. The page SHALL show the number of combinations and the expected time before starting, and beside the result how many were tried, because the best of many looks better than it is.
 
-## 7. Requirements
+## 7. From idea to live
+
+Atlas already has two flow charts for this: the backtesting pipeline in `docs/requirements.md` section 5 (from the old Kiro framework), and the research pipeline in `docs/specs/research-pipeline-orchestrator/design.md`. This is the same path with Adam's decisions of 29 December added. Every strategy shows where it stands on it.
+
+```mermaid
+flowchart TD
+    A["1. Build<br/>components, plain-English text, preview"] --> B["2. Backtest on the live rules<br/>first 70% of the period to develop, last 30% kept aside"]
+    B --> C{"Ranges of<br/>numbers tried?"}
+    C -- "yes" --> D["3. Walk-forward<br/>efficiency at least 0.5"]
+    C -- "no" --> E
+    D -- "passed" --> E["4. Checks on the last 30%<br/>Sharpe above 0 after costs<br/>Sharpe lost at most 35%<br/>drawdown at most 1.5 x"]
+    E -- "passed" --> F["5. Robustness, for information<br/>stress periods, sensitivity, Monte Carlo,<br/>likeness to other strategies"]
+    F --> G["6. Promote to paper<br/>release locked, weight set"]
+    G --> H["7. Paper trading<br/>30 trading days, 10 closed trades,<br/>no open incident, drift below 2.0"]
+    H -- "passed" --> I["8. Promote to live<br/>same release, confirmed by Adam"]
+    I --> J["9. Drift watch, on paper and live<br/>1.5 warn, 2.0 pause, 3.0 close"]
+    D -- "failed" --> X["Set aside with its results"]
+    E -- "failed" --> X
+    H -- "failed" --> X
+    J -- "paused or closed" --> X
+    X -- "changed: new version, starts again" --> A
+```
+
+| Step | Pass criteria | From |
+|---|---|---|
+| 2. Backtest | Finished on the live rules, with at least one trade | Adam, strategy-backtest plan |
+| 3. Walk-forward | Required if numbers were tried over ranges. The search and walk-forward use the first 70% only, so that the last 30% stays unseen. Average result on unseen data at least 0.5 of the result on the data used for choosing | required: Adam. 0.5: feature 9.4 |
+| 4. Unseen 30% | Sharpe above 0 after costs. Sharpe at most 35% lower than in the first 70%. Largest drawdown at most 1.5 times that of the first 70%. Universe strategies also: turnover at most 12 times a year | `config.yaml` `backtest`, feature 3.4 |
+| 5. Robustness | Shown, not required. A stress period can be marked as required: then drawdown no worse than 80%, equity never below 30%, at least one trade. Correlation above 0.70 with a trading strategy gives a warning | features 3.5b, 3.6, 3.9, 9.3 |
+| 7. Paper | At least 30 trading days and 10 closed trades, no open incident, no drift of 2.0 or more | required: Adam. **Numbers: proposal**, no document sets any |
+| 9. Drift | Warning at 1.5 standard deviations from the backtest, pause at 2.0, close at 3.0 | `config.yaml` `drift`, feature 5.3 |
+
+**What the older charts say differently, and what this plan does**
+
+- They go from the backtest straight to live trading. Paper trading is now a required step between.
+- They use the sweep engine and Zipline. Neither follows the live rules, so both steps move to the backtest that does. The criteria stay.
+- They do not contain walk-forward, which was built later. It is now required after a search over ranges.
+- The research pipeline puts stress tests before the portfolio backtest and can drop a candidate there. Here they come after, because they run on the same engine and save nothing by coming first.
+- The drift watch exists as code but was never connected, and its "close" step empties the books without sending an order. It must be corrected first (task 25).
+
+- R69. Each strategy SHALL show its step, the criteria with the values reached, and what is missing. The criteria are read from the config. A change of them SHALL be recorded and SHALL NOT alter releases that exist.
+- R70. The last 30% SHALL be hidden while a strategy is being developed: result pages show the first 70%, until Adam asks for the check of step 4. The page SHALL show how many versions of the strategy have already been checked on it, because a period that is looked at often is no longer unseen.
+- R71. Whether ranges were tried SHALL come from the saved runs, not from an answer by the user. A version with numbers taken from a search needs walk-forward also if they were typed in by hand and the search was run for that strategy before.
+- R72. The step from paper to live SHALL be refused by the command itself, not only by the page, while a criterion of step 7 is missing.
+- R73. **Drift:** after each close, `live.py` SHALL compare every trading release with the backtest behind it, as `DriftMonitor` was designed to: over 30 days and since the start. Pause stops new positions. Close sends real exits through the risk gate. With fewer than 20 trading days or 10 trades it SHALL only show the values. Each action SHALL send an alert.
+- R74. A strategy that fails or is retired SHALL be kept with all its results and the reason, and can be copied into a new version.
+
+## 8. Requirements
 
 **The application**
 
@@ -165,7 +212,7 @@ Adam builds strategies by putting components together, not by writing code, beca
 
 Adam decided on 29 December that a strategy may trade only in exactly the form that was tested, with no way around it. The strategy-backtest plan builds this (its R28 to R36): a **release** is a fixed copy of code, parameters, symbols, schedule and trading settings, with a fingerprint and the backtest it comes from. `live.py` trades releases only and checks the fingerprint itself. The dashboard adds the pages and no second mechanism.
 
-- R15. The promote button SHALL run `research.py promote` for a finished run and show its answer. The page SHALL show which required stages the run has passed and which are missing. Neither the page nor a config file SHALL offer to skip one. Which stages are required is still open with Adam.
+- R15. The promote button SHALL run `research.py promote` for a finished run and show its answer. The page SHALL show which required stages the run has passed and which are missing. Neither the page nor a config file SHALL offer to skip one. Section 7 lists them.
 - R16. Before the button is active, the page SHALL show what will trade: the strategy in plain English with all its numbers, symbols, schedule, settings, key figures, the weight, and the difference from the release it replaces.
 - R17. The Strategies page SHALL show for each strategy whether its newest version is untested, tested, or the same as a release, so that a change after promotion is visible at once.
 - R18. WHEN shared code or a setting has changed, the dashboard SHALL show which releases would open no new positions, before the next start, with a button for `research.py recheck`. It SHALL show the differences if the result is not identical.
@@ -201,8 +248,9 @@ Adam decided on 29 December that a strategy may trade only in exactly the form t
 
 **Currency**
 
-- R67. Adam's account is in GBP. Every amount SHALL be shown with its currency, prices in the currency of the listing. Totals and limits SHALL be in one reporting currency per account, taken from the config and not written into any page. Atlas SHALL read the account value in the account's own currency and compare it with its own figure.
-- R68. IF the reporting currency is changed, THEN past figures SHALL be converted with the rate of their day.
+- R67. Totals and limits SHALL be in GBP, the currency of Adam's account. Prices are shown in the currency of the listing. Every amount carries its currency.
+- R68. A switch in the top bar SHALL show everything in USD instead: totals, P&L, curves, returns and drawdowns. Atlas stores both views of each day (strategy-backtest and London plans), so the page picks one and converts nothing itself: multiplying a GBP total by today's rate would give wrong returns. The switch changes the display only. Limits and sizes stay in GBP and are edited in GBP.
+- R75. Atlas SHALL read the account value in GBP from IBKR and compare it with its own figure.
 
 **Paper and live at the same time**
 
@@ -229,14 +277,14 @@ IBKR allows both logins at the same time. Live quotes reach the paper login only
 - R46. The dashboard process SHALL send an alert when a trading process that should run stops answering, because a crashed process cannot report itself. If both are down there is no message, so a missing daily summary is itself a sign.
 - R47. The same event SHALL be sent at most once a minute, except the kill switch and fatal errors. Which events are sent can be set on the settings page. Adam creates the bot and puts its token in `.env`.
 
-**Incident reports:** section 8. **Measures**
+**Incident reports:** section 9. **Measures**
 
 - R48. Running Sharpe SHALL use daily returns, annualised, over the last 60 sessions and since start. With fewer than 20 sessions the page SHALL say "not enough days". A strategy's return is its P&L on its allocated capital, the portfolio's on its equity.
 - R49. Running drawdown SHALL be measured from the highest close so far, for the portfolio and each strategy, and show the kill switch level.
-- R50. After each close, the dashboard SHALL run the backtest of every trading release from its promotion date to that day, and compare it with what happened: signals, orders, fills and P&L. A different signal for the same day is an incident, because both ran the same code on what should be the same data.
+- R50. After each close, the dashboard SHALL run the backtest of every trading release from its promotion date to that day, and compare it with what happened: signals, orders, fills and P&L. A different signal for the same day is an incident, because both ran the same code on what should be the same data. This finds faults. Whether a strategy still works is judged by the drift watch alone (R73).
 - R51. The expected range (section 5) SHALL come from resampled daily returns of the backtest behind the release, with a fixed random seed.
 
-## 8. Incident reports
+## 9. Incident reports
 
 After each run, after each close, and on request, the dashboard compares what should have happened with what did. A report is a list of findings. Each says **what was expected, what happened, why, the evidence, and what to do**.
 
@@ -256,7 +304,7 @@ After each run, after each close, and on request, the dashboard compares what sh
 - R53. A report SHALL be kept, open to a note by Adam, markable as solved, and saved as a text file that can be handed to Claude for investigation.
 - R54. A day without findings SHALL give one line, so that silence and success cannot be confused.
 
-## 9. Connections
+## 10. Connections
 
 | From | To | What | Status |
 |---|---|---|---|
@@ -266,6 +314,9 @@ After each run, after each close, and on request, the dashboard compares what sh
 | `research.py components` | Builder form | list of components with their fields, limits and help, as JSON | new |
 | Builder | `research.py check`, `preview`, `strategy-backtest` | the definition as a file | new |
 | Definition (JSON) | `RuleStrategy`, `RuleUniverseStrategy` in `src/strategy/`, as their parameters | one format for backtest, release and `live.py` | new. Uses parameters, share of capital, position view and `exit_reason()` of the strategy-backtest plan |
+| `EvaluationPipeline` (`src/backtest/evaluation.py`) | results of the live-rules backtest | first 70% and last 30% | exists, input is new |
+| `strategy_equity`, `strategy_trades`, incidents of a release | `research.py promote --level live` | days, trades, open findings, drift | new, critical |
+| `DriftMonitor.evaluate` | end of the session in `live.py`, baseline from the release | tier per strategy | exists, not connected, close step is wrong |
 | `research.py optimise`, `walk-forward` | `StrategyBacktester` | definitions with ranges | new, on the live rules |
 | `ParquetStore`, `metadata.sqlite` | Data and price pages | bars, periods, gaps | exists |
 | Promote and recheck buttons | `research.py promote`, `recheck`, `retire` | run ID, name, level; answer as text and exit code | planned, strategy-backtest, stage 3 |
@@ -274,13 +325,13 @@ After each run, after each close, and on request, the dashboard compares what sh
 | Portfolio file | `load_and_validate_config()` in `live.py` | becomes `execution.strategies`, `capital.strategy_weights`, `risk` | new, critical |
 | `audit.sqlite`: `strategy_signals`, `order_audit`, `portfolio_equity`, `strategy_equity` | trading pages, incidents | | exists on `claude/record-history` |
 | `live_state.sqlite`: positions, trades, `strategy_state`, `session_state`, `risk_events` | trading pages, incidents | | exists |
-| Currency columns and `currency_exposure` | Risk page | | planned, London ETFs |
+| Column `currency` (GBP and USD rows), `price_pnl`, `currency_pnl`, and `currency_exposure` | all pages with money | | planned, London ETFs and strategy-backtest |
 | `src/dashboard/live_client.py` | API in `live.py`, port per account | state, pause, resume, stop, flatten, reduce | flatten and reduce exist, the rest is new and critical |
 | Kill switch button | `data/KILLSWITCH_{MODE}` | file read by `LockfileTrigger` | reader exists |
 | IBKR `ExcessLiquidity`, cash by currency | state API, Risk page | `Decimal` | cash planned with London, margin new |
 | `src/notifications/telegram.py` | `LiveContext.notifier`, dashboard process | `send_alert()` | new |
 
-## 10. Design
+## 11. Design
 
 **Processes.** Three designs were compared.
 
@@ -305,7 +356,7 @@ src/dashboard/
   actions.py                      one function for every action (R43)
   definitions.py                  versions of built strategies, plain-English text
   measures.py                     Sharpe, drawdown, expected range, correlation
-  incidents.py                    the checks of section 8
+  incidents.py                    the checks of section 9
   research_routes.py  trading_routes.py  system_routes.py
   templates/  static/
 src/strategy/components.py        every component: its fields, its limits, its calculation
@@ -339,7 +390,7 @@ A component is one entry in `components.py` with its fields, limits, help text a
 strategies:
   trend_ko:                               # name of a release
     weight: 0.10                          # everything else about it is in its release
-risk: {daily_loss_limit_usd: 2000}         # name and currency follow Adam's choice, see section 14
+risk: {daily_loss_limit: 2000}             # in GBP. Today daily_loss_limit_usd, renamed with the London work
 ```
 
 It is merged into `SystemConfig` at load, so the code behind it keeps reading `execution.*`, `capital.*` and `risk.*`.
@@ -348,7 +399,7 @@ It is merged into `SystemConfig` at load, so the code behind it keeps reading `e
 
 **Clean-up (6.2e):** orders, fills, signals, equity, risk events, promotions and incidents are kept for good. Old logs, stopped jobs and database backups follow a set age. Runs behind a promotion or a reference are never removed.
 
-## 11. Safety
+## 12. Safety
 
 - The dashboard has no way to send an order. Close and reduce go through the API into `PositionCommandHandler` and the risk gate, as today.
 - The rule that only tested strategies trade is enforced by `live.py`, not by the dashboard. A fault in the dashboard or a file edited by hand cannot get around it.
@@ -356,10 +407,10 @@ It is merged into `SystemConfig` at load, so the code behind it keeps reading `e
 - Amounts are read and shown as stored. Settings are read as `Decimal` and checked by `SystemConfig`.
 - Live mode stays off in two places until Adam changes the config by hand (R23, R33). During the paper phase Claude never sets either.
 
-## 12. Tests
+## 13. Tests
 
 - **Builder:** every component against values worked out by hand, and against the same formula in pandas; no component changes its past values when later bars are added; random definitions give the same trades twice, and the same trades in the backtest and through `live.py` with the simulated broker; the text describes every part of the definition.
-- **Unit:** every check of section 8 with a prepared database; measures against figures worked out by hand; portfolio file with bad, doubled and foreign entries; each security rule, including a request from another site.
+- **Unit:** every check of section 9 with a prepared database; measures against figures worked out by hand; portfolio file with bad, doubled and foreign entries; each security rule, including a request from another site.
 - **End to end with the simulated broker:** through `dashboard.py` in a real browser (Playwright): build a strategy, backtest, promote, start paper, run a morning, see signal, order and fill, pause, change a weight, restart, kill switch.
 - **Cannot be bypassed:** a run with a missing stage, and a portfolio file with an unknown release or with parameters written in by hand. `live.py` itself must refuse each. The strategy-backtest plan tests the rest.
 - **Two accounts:** two trading processes with two simulated brokers at once. One kill switch must not touch the other. A paper config connected to a live account must stop.
@@ -367,7 +418,7 @@ It is merged into `SystemConfig` at load, so the code behind it keeps reading `e
 - **Paper TWS** (`requires_tws`): start from the dashboard, one share in and out, pause, stop, kill switch.
 - **Speed:** a page with 20 strategies and three years of history in under a second.
 
-## 13. Tasks
+## 14. Tasks
 
 **Stage 0: ground work**
 
@@ -382,38 +433,40 @@ It is merged into `SystemConfig` at load, so the code behind it keeps reading `e
 - [ ] 6. `[sonnet]` Jobs: queue, progress, stop, recovery. R7, R8
 - [ ] 7. `[sonnet]` Builder: form, checks, text, versions, templates, wishes. R56, R57, R59, R61
 - [ ] 8. `[sonnet]` Data and Strategies pages, preview on the chart. R9, R14, R58
-- [ ] 9. `[sonnet]` New backtest and Result pages. R10, R11, R67
+- [ ] 9. `[sonnet]` New backtest and Result pages. R10, R11, R67, R68
 - [ ] 10. `[sonnet]` Compare and reference runs. R12
-- [ ] 11. `[sonnet]` Ranges and walk-forward on the live rules, their pages, and pages for the older tools. R13, R64
-- [ ] 12. `[opus]` End to end in a browser, review. **Adam can build, test and compare strategies from here on**
+- [ ] 11. `[sonnet]` Ranges, walk-forward and the check on unseen data on the live rules, with their pages, and pages for the older tools. R13, R64, R70, R71
+- [ ] 12. `[sonnet]` The path of section 7 on the Strategies page, criteria from the config, strategies set aside. R69, R74
+- [ ] 13. `[opus]` End to end in a browser, review. **Adam can build, test and compare strategies from here on**
 
 **Stage 2: promotion to paper** (after the strategy backtest, stage 3)
 
-- [ ] 13. `[opus]` Portfolio file, its merge into the config, and the check at start for changes without a pause. R30, R55, R66
-- [ ] 14. `[opus]` API of `live.py`: token, state, pause, resume, stop. R28, R29, R41, R65
-- [ ] 15. `[opus]` Promote page, recheck, start and stop of paper trading, kill switch button. R15 to R27, R33
-- [ ] 16. `[opus]` Telegram in `live.py` and the 11 calls. R44, R47
-- [ ] 17. `[sonnet]` Summaries and the alert for a dead process. R45, R46
-- [ ] 18. `[opus]` End to end, then paper TWS. **A strategy goes from research to paper trading**
+- [ ] 14. `[opus]` Portfolio file, its merge into the config, and the check at start for changes without a pause. R30, R55, R66
+- [ ] 15. `[opus]` API of `live.py`: token, state, pause, resume, stop. R28, R29, R41, R65
+- [ ] 16. `[opus]` Promote page, recheck, start and stop of paper trading, kill switch button. R15 to R27, R33
+- [ ] 17. `[opus]` Telegram in `live.py` and the 11 calls. R44, R47
+- [ ] 18. `[sonnet]` Summaries and the alert for a dead process. R45, R46
+- [ ] 19. `[opus]` End to end, then paper TWS. **A strategy goes from research to paper trading**
 
 **Stage 3: trading pages**
 
-- [ ] 19. `[sonnet]` Measures, Overview, Strategies and Strategy pages. R48, R49
-- [ ] 20. `[sonnet]` Signals and orders, with log lines. R36
-- [ ] 21. `[opus]` Margin and cash from IBKR in the state API
-- [ ] 22. `[sonnet]` Risk and capital page
-- [ ] 23. `[sonnet]` Nightly backtest, live against expectation, correlation. R50, R51
-- [ ] 24. `[sonnet]` Incident reports. R52 to R54
-- [ ] 25. `[opus]` Settings: weights and limits only while paused, apply, undo. R31, R32, R66, R68
-- [ ] 26. `[sonnet]` Logs, database viewer, clean-up
-- [ ] 27. `[opus]` End to end, review, rules, roadmap and requirements updated
+- [ ] 20. `[sonnet]` Measures, Overview, Strategies and Strategy pages, switch to USD. R48, R49, R68
+- [ ] 21. `[sonnet]` Signals and orders, with log lines. R36
+- [ ] 22. `[opus]` Margin, cash and account value from IBKR in the state API. R75
+- [ ] 23. `[sonnet]` Risk and capital page
+- [ ] 24. `[sonnet]` Nightly backtest, live against expectation, correlation. R50, R51
+- [ ] 25. `[opus]` Drift watch connected, with a close step that sends real exits. R73
+- [ ] 26. `[sonnet]` Incident reports. R52 to R54
+- [ ] 27. `[opus]` Settings: weights and limits only while paused, apply, undo. R31, R32, R66
+- [ ] 28. `[sonnet]` Logs, database viewer, clean-up
+- [ ] 29. `[opus]` End to end, review, rules, roadmap and requirements updated
 
 **Stage 4: paper and live together**
 
-- [ ] 28. `[opus]` Two accounts at once, promotion from paper to live, both switched off by default. R23, R33, R38
-- [ ] 29. `[opus]` End to end with two simulated brokers, full review. Only Adam decides about live
+- [ ] 30. `[opus]` Two accounts at once, promotion from paper to live with the criteria of the paper step, both switched off by default. R23, R33, R38, R72
+- [ ] 31. `[opus]` End to end with two simulated brokers, full review. Only Adam decides about live
 
-## 14. Choices for Adam
+## 15. Choices for Adam
 
 | # | Choice | Recommendation |
 |---|---|---|
@@ -422,12 +475,11 @@ It is merged into `SystemConfig` at load, so the code behind it keeps reading `e
 | C | Regression test | Reference runs (R12): mark good runs once, and one button repeats them all and lists every difference |
 | D | Where Telegram comes | In stage 2, together with the first unattended paper trading |
 | E | Extra charts | Both: live against expectation, and how alike the strategies are |
+| F | How long a strategy trades on paper before it may go live | 30 trading days and 10 closed trades, no open incident, drift below 2.0. The older documents set no number. 30 days is the window of the drift watch |
 
-**Decided by Adam:** strategies are built from components; weights and limits change only while the affected strategies are paused; the account is in GBP; only what was tested may trade.
+**Decided by Adam:** strategies are built from components; weights and limits change only while the affected strategies are paused; only what was tested may trade; walk-forward is required after a search over ranges; paper trading is always required before live; totals and limits in GBP, with a switch to USD.
 
-**Asked separately by the coordinator:** whether totals and limits are kept in GBP instead of USD, and which research stages are required before promotion. Neither changes the build order.
-
-## 15. Risks
+## 16. Risks
 
 - **The rule for releases is strict.** After a correction to shared code, no release opens positions until it is checked again. R18 warns beforehand, and one button repeats the tests.
 - **The fingerprint does not cover all of Atlas.** A change to order handling in `live.py` can change trading as well. Reference runs (R12) and the nightly comparison (R50) are there to show it. Before live trading, a separate copy of Atlas for trading should be considered, so that work on the code cannot reach the live account.
