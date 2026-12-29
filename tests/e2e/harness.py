@@ -16,10 +16,12 @@ from typing import TYPE_CHECKING, Any
 
 import live
 import yaml
+from ibapi.order import Order
 
 from src.core.config import load_and_validate_config
 from src.execution.orders.execution import ExecutionManager
 from src.execution.shutdown import ShutdownManager
+from src.execution.state.reconciliation import BootReconciler
 from tests.e2e.sim_broker import ET, SimBroker
 
 
@@ -141,6 +143,35 @@ class Atlas:
         """Shut down the way the operator does."""
         assert self.shutdown_manager is not None
         await self.shutdown_manager.initiate("full")
+
+    async def place(self, broker: SimBroker, action: str, quantity: int, symbol: str, price: float) -> int:
+        """Record a limit order the way ``submit_signal`` does, then send it."""
+        manager = self.execution_manager
+        assert manager is not None
+        (order_id,) = manager._order_id_dispenser.allocate(1)
+        now = datetime.now(UTC).isoformat()
+        conn = manager._get_audit_conn()
+        conn.execute(
+            "INSERT INTO order_audit (order_id, strategy_name, symbol, action, order_type, quantity, limit_price, "
+            "status, remaining_qty, parent_id, timeframe, created_at, last_updated_at) "
+            "VALUES (?, 'trend', ?, ?, 'LMT', ?, ?, 'SUBMITTED', ?, 0, '1 day', ?, ?)",
+            (order_id, symbol, action, quantity, price, quantity, now, now),
+        )
+        conn.commit()
+        order = Order()
+        order.action, order.orderType, order.totalQuantity, order.lmtPrice = action, "LMT", quantity, price
+        order.tif, order.transmit = "DAY", True
+        await self.gateway.place_order(order_id, broker.contract(symbol), order)
+        return order_id
+
+    async def place_buy(self, broker: SimBroker) -> int:
+        """Send a buy order for 10 AAPL at 100."""
+        return await self.place(broker, "BUY", 10, "AAPL", 100.0)
+
+    async def equity(self) -> float:
+        """Account equity as the risk checks see it."""
+        assert self.shutdown_manager is not None
+        return float(await self.shutdown_manager._equity_provider.get_equity())
 
     def held(self, strategy: str, symbol: str) -> float:
         """Position in Atlas's own ledger."""
@@ -275,6 +306,8 @@ class Harness:
             setattr(strategy, method, self.plans[name])
             original_register(instance, name, strategy)
 
+        # Nothing arrives late from the simulated broker, so do not wait for it.
+        monkeypatch.setitem(BootReconciler.__init__.__kwdefaults__, "position_grace_period_sec", 0.1)
         monkeypatch.setattr(ShutdownManager, "__init__", shutdown_init)
         monkeypatch.setattr(ShutdownManager, "register_signal_handlers", lambda _self, _loop: None)
         monkeypatch.setattr(ExecutionManager, "__init__", execution_init)

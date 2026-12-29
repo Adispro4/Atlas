@@ -33,6 +33,7 @@ from ibapi.wrapper import EWrapper
 from src.core.const import MIN_SUPPORTED_SERVER_VERSION
 from src.core.errors import IBKR_ERROR_POLICIES, IBKRConnectionError
 from src.core.events import (
+    AccountValueEvent,
     BaseGatewayEvent,
     CommissionReportEvent,
     ConnectionEvent,
@@ -48,6 +49,7 @@ from src.core.events import (
     KillSwitchEvent,
     OpenOrderEvent,
     OrderStatusEvent,
+    PortfolioUpdateEvent,
     PositionEvent,
     ReconnectionEvent,
     TickPriceEvent,
@@ -173,7 +175,9 @@ KNOWN_EVENT_TYPES: frozenset[str] = frozenset(
         "position",
         "position_end",
         # Account events
+        "account_value",
         "current_time",
+        "portfolio_update",
         # Contract events
         "contract_details",
         "contract_details_end",
@@ -246,6 +250,8 @@ _EVENT_TYPE_TO_MODEL: dict[str, type[BaseGatewayEvent]] = {
     "exec_details": ExecDetailsEvent,
     "exec_details_end": ExecDetailsEndEvent,
     "commission_report": CommissionReportEvent,
+    "portfolio_update": PortfolioUpdateEvent,
+    "account_value": AccountValueEvent,
 }
 
 
@@ -661,6 +667,46 @@ class IBKRGateway(EWrapper, EClient):  # type: ignore[misc]
             logger.exception("positionEnd callback failed", extra=_DOMAIN)
 
     # ── 6.6: EWrapper overrides -- execution reports (Feature 4.6) ────────
+
+    def updatePortfolio(  # noqa: N802 — ibapi signature
+        self,
+        contract: Any,
+        position: Any,
+        marketPrice: float,  # noqa: N803
+        marketValue: float,  # noqa: N803, ARG002
+        averageCost: float,  # noqa: N803, ARG002
+        unrealizedPNL: float,  # noqa: N803, ARG002
+        realizedPNL: float,  # noqa: N803, ARG002
+        accountName: str,  # noqa: N803, ARG002
+    ) -> None:
+        """A held position and the broker's current price for it."""
+        try:
+            self._push_event(
+                {
+                    "type": "portfolio_update",
+                    "timestamp": self._now_utc(),
+                    "contract": {"conId": contract.conId, "symbol": contract.symbol, "secType": contract.secType},
+                    "position": float(position),
+                    "market_price": float(marketPrice),
+                }
+            )
+        except Exception:
+            logger.exception("updatePortfolio callback failed", extra=_DOMAIN)
+
+    def updateAccountValue(  # noqa: N802
+        self,
+        key: str,
+        val: str,
+        currency: str,
+        accountName: str,  # noqa: N803, ARG002
+    ) -> None:
+        """An account figure. Only the net liquidation value in USD is passed on."""
+        if key != "NetLiquidation" or currency != "USD":
+            return
+        try:
+            self._push_event({"type": "account_value", "timestamp": self._now_utc(), "key": key, "value": float(val)})
+        except Exception:
+            logger.exception("updateAccountValue callback failed", extra=_DOMAIN)
 
     def execDetails(  # noqa: N802
         self,
@@ -1310,6 +1356,17 @@ class IBKRGateway(EWrapper, EClient):  # type: ignore[misc]
         self._check_outbound_preconditions("request_positions")
         await self._acquire_rate_limit()
         EClient.reqPositions(self)
+
+    async def request_account_updates(self) -> None:
+        """Subscribe to position prices and account values.
+
+        TWS sends them when a position changes and otherwise about every three
+        minutes, without a market data subscription. They stop when the
+        connection drops, so ask again after each reconnection.
+        """
+        self._check_outbound_preconditions("request_account_updates")
+        await self._acquire_rate_limit()
+        EClient.reqAccountUpdates(self, True, "")
 
     async def request_open_orders(self) -> None:
         """Request all open orders via EClient.reqAllOpenOrders()."""

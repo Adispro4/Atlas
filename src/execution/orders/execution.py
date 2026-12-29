@@ -22,7 +22,7 @@ import logging
 import math
 import sqlite3
 from collections import deque
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from decimal import Decimal
 from typing import TYPE_CHECKING, Any
@@ -36,6 +36,7 @@ from src.core.precision import to_execution_decimal
 
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
     from pathlib import Path
 
     from src.core.context import LiveContext
@@ -297,9 +298,34 @@ class VirtualLedger:
         # Create a single synthetic FIFO lot from the persisted average
         # entry price so subsequent on_fill() calls compute correct
         # realized PnL against the rehydrated cost basis.
-        self._fill_lots[strategy][symbol] = deque(
-            [_FillLot(price=position.avg_entry_price, remaining=abs(position.quantity))]
+        self._fill_lots[strategy][symbol] = (
+            deque([_FillLot(price=position.avg_entry_price, remaining=abs(position.quantity))])
+            if position.quantity != _ZERO
+            else deque()
         )
+
+    # ── Valuation ────────────────────────────────────────────────────────
+
+    def open_symbols(self) -> set[str]:
+        """Symbols with an open position in any strategy."""
+        return {
+            symbol
+            for positions in self._positions.values()
+            for symbol, position in positions.items()
+            if position.quantity != _ZERO
+        }
+
+    def mark_to_market(self, get_price: Callable[[str], Decimal | None]) -> None:
+        """Set the unrealised profit of every open position from current prices.
+
+        A position whose price is unknown keeps the value it has.
+        """
+        for positions in self._positions.values():
+            for symbol, position in positions.items():
+                price = get_price(symbol) if position.quantity != _ZERO else None
+                if price is not None:
+                    profit = (price - position.avg_entry_price) * position.quantity
+                    positions[symbol] = replace(position, unrealized_pnl=profit)
 
     # ── Fill processing ──────────────────────────────────────────────────
 

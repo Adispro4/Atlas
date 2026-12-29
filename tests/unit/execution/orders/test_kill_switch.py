@@ -306,7 +306,7 @@ class TestTickBasedEquityProvider:
         assert isinstance(result, Decimal)
 
     def test_one_long_position(self) -> None:
-        """Equity includes notional + unrealized + realized + initial."""
+        """Equity is initial + realized + unrealized. The position's cost is not profit."""
         ledger = VirtualLedger()
         # Buy 100 shares at $150, unrealized +$200, realized +$50
         pos = _make_position(
@@ -319,8 +319,8 @@ class TestTickBasedEquityProvider:
 
         provider = TickBasedEquityProvider(ledger=ledger, initial_equity=Decimal("100000"))
         result = asyncio.run(provider.get_equity())
-        # 100000 + (100 * 150 + 200) + 50 = 100000 + 15200 + 50 = 115250
-        assert result == Decimal("115250")
+        # 100000 + 200 + 50
+        assert result == Decimal("100250")
 
     def test_one_short_position(self) -> None:
         """Short position has negative quantity — arithmetic is correct."""
@@ -337,8 +337,8 @@ class TestTickBasedEquityProvider:
 
         provider = TickBasedEquityProvider(ledger=ledger, initial_equity=Decimal("100000"))
         result = asyncio.run(provider.get_equity())
-        # 100000 + (-50 * 200 + (-100)) + 0 = 100000 + (-10000 - 100) = 89900
-        assert result == Decimal("89900")
+        # 100000 - 100
+        assert result == Decimal("99900")
 
     def test_multiple_positions_across_strategies(self) -> None:
         """Equity is sum across all strategies and symbols."""
@@ -365,10 +365,8 @@ class TestTickBasedEquityProvider:
 
         provider = TickBasedEquityProvider(ledger=ledger, initial_equity=Decimal("100000"))
         result = asyncio.run(provider.get_equity())
-        # strat_a: notional = 100*150 + 500 = 15500, realized = 100
-        # strat_b: notional = 50*300 + (-200) = 14800, realized = 75
-        # total = 100000 + 15500 + 14800 + 100 + 75 = 130475
-        assert result == Decimal("130475")
+        # strat_a: 500 + 100; strat_b: -200 + 75
+        assert result == Decimal("100475")
 
     def test_return_type_is_decimal(self) -> None:
         """Verify no float or numpy.float64 appears — return is always Decimal."""

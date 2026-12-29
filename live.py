@@ -150,7 +150,7 @@ async def _run_cli_command(config: SystemConfig, command: str, args: argparse.Na
     return 1
 
 
-async def _run_gateway(config: SystemConfig, config_path: Path) -> None:  # noqa: PLR0915 — boot sequence grows with each feature phase
+async def _run_gateway(config: SystemConfig, config_path: Path) -> None:  # noqa: PLR0912, PLR0915 — boot sequence grows with each feature phase
     """Create LiveContext + IBKRGateway and run the async lifecycle.
 
     This is the coroutine passed to asyncio.run(). Feature 5.x will
@@ -180,6 +180,7 @@ async def _run_gateway(config: SystemConfig, config_path: Path) -> None:  # noqa
     from src.execution.orchestration.drift import DriftMonitor
     from src.execution.orders.broker_events import BrokerEventProcessor
     from src.execution.orders.execution import ExecutionManager, VirtualLedger
+    from src.execution.orders.prices import PriceBook
     from src.execution.orders.risk import (
         DailyCircuitBreaker,
         KillSwitchMonitor,
@@ -281,6 +282,9 @@ async def _run_gateway(config: SystemConfig, config_path: Path) -> None:  # noqa
             order_events = BrokerEventProcessor(gateway=gateway, execution_manager=execution_manager)
             order_events_task = asyncio.create_task(order_events.run(), name="order_events")
 
+            prices = PriceBook(gateway=gateway)
+            prices_task = asyncio.create_task(prices.run(), name="prices")
+
             reconciler = BootReconciler(
                 context=context,
                 gateway=gateway,
@@ -304,13 +308,17 @@ async def _run_gateway(config: SystemConfig, config_path: Path) -> None:  # noqa
 
             # ── Feature 5.4: Kill Switch & Circuit Breakers ──────────
             # Load persisted HWM from previous session (if available)
+            starting_equity = to_execution_decimal(config.risk.initial_equity_usd)
+            state_persistence.align_hwm_with_capital(starting_equity)
             persisted_hwm = state_persistence.load_hwm()
             initial_hwm = persisted_hwm if persisted_hwm is not None and persisted_hwm > 0 else None
 
             # Create equity provider (reads initial equity from config)
             equity_provider = TickBasedEquityProvider(
                 ledger=ledger,
-                initial_equity=to_execution_decimal(config.risk.initial_equity_usd),
+                initial_equity=starting_equity,
+                prices=prices,
+                total_commission=state_persistence.get_total_commission,
             )
 
             # Create lockfile trigger for this trading mode
@@ -338,6 +346,11 @@ async def _run_gateway(config: SystemConfig, config_path: Path) -> None:  # noqa
                 daily_circuit_breaker=daily_breaker,
                 notifier=context.notifier,
                 initial_hwm=initial_hwm,
+                # In dry run IBKR holds none of the positions, so it sends no prices for them.
+                before_first_evaluation=(
+                    None if config.ibkr.trading_mode == "dry_run" else equity_provider.wait_for_prices
+                ),
+                on_equity=capital_allocator.update_account_equity,
             )
             monitor_task = asyncio.create_task(kill_switch_monitor.run())
             logger.info("Kill switch monitor started", extra=_DOMAIN)
@@ -455,6 +468,15 @@ async def _run_gateway(config: SystemConfig, config_path: Path) -> None:  # noqa
             # Start heartbeat timer (Feature 4.5)
             await state_persistence.start_heartbeat()
 
+            # Strategies need to know the account's equity before they activate.
+            waits = {
+                asyncio.create_task(event.wait())
+                for event in (kill_switch_monitor.equity_known, kill_switch_event, shutdown_event)
+            }
+            await asyncio.wait(waits, return_when=asyncio.FIRST_COMPLETED)
+            for wait in waits:
+                wait.cancel()
+
             logger.info("Live system running. Press Ctrl+C to shut down.", extra=_DOMAIN)
 
             # ── TaskGroup: host all background tasks (tech_constraints.md §2) ──
@@ -539,7 +561,8 @@ async def _run_gateway(config: SystemConfig, config_path: Path) -> None:  # noqa
             broker_events_task.cancel()
             await order_events.drain()
             order_events_task.cancel()
-            await asyncio.wait({broker_events_task, order_events_task})
+            prices_task.cancel()
+            await asyncio.wait({broker_events_task, order_events_task, prices_task})
 
     rate_limiter.close()
     janus_queue.close()

@@ -1177,6 +1177,31 @@ class StatePersistence:
             )
             return None
 
+    def align_hwm_with_capital(self, starting_equity: Decimal) -> None:
+        """Move the equity peak by any change to ``risk.initial_equity_usd``.
+
+        The peak includes the starting equity from the config. Without this,
+        lowering that setting would look like a loss and could liquidate the
+        account, and raising it would hide one.
+        """
+        conn = self._check_conn()
+        row = conn.execute(
+            "SELECT high_water_mark_equity, hwm_initial_capital FROM session_state WHERE id = 1"
+        ).fetchone()
+        if row is not None and row[0] and row[1] and Decimal(row[1]) != starting_equity:
+            moved = Decimal(row[0]) + starting_equity - Decimal(row[1])
+            logger.warning(
+                "Starting equity changed from %s to %s, so the equity peak moves from %s to %s",
+                row[1],
+                starting_equity,
+                row[0],
+                moved,
+                extra=_DOMAIN,
+            )
+            conn.execute("UPDATE session_state SET high_water_mark_equity = ? WHERE id = 1", (str(moved),))
+        conn.execute("UPDATE session_state SET hwm_initial_capital = ? WHERE id = 1", (str(starting_equity),))
+        conn.commit()
+
     # ── Heartbeat timer (Layer 9) ────────────────────────────────────────
 
     _MAX_CONSECUTIVE_HEARTBEAT_FAILURES: int = 3
@@ -1410,8 +1435,7 @@ class StatePersistence:
     def rehydrate_positions(self, ledger: VirtualLedger) -> int:
         """Restore persisted positions into the in-memory ledger.
 
-        Reads all rows from ``strategy_positions`` with non-zero
-        quantity, converts monetary ``REAL`` columns back to
+        Reads all rows from ``strategy_positions``, converts monetary ``REAL`` columns back to
         ``Decimal`` via ``to_execution_decimal()``, resets
         ``unrealized_pnl`` to zero (mark-to-market requires live
         prices), and calls ``ledger.restore_position()`` for each.
@@ -1424,7 +1448,7 @@ class StatePersistence:
         Returns
         -------
         int
-            Number of positions successfully loaded.
+            Number of open positions loaded.
 
         Raises
         ------
@@ -1439,7 +1463,7 @@ class StatePersistence:
                 "SELECT strategy_name, symbol, side, quantity, avg_entry_price, "
                 "entry_time, last_update_time, perm_id, unrealized_pnl, realized_pnl, "
                 "close_reason, sec_type "
-                "FROM strategy_positions WHERE ABS(quantity) > 0"
+                "FROM strategy_positions"
             ).fetchall()
         except sqlite3.Error as exc:
             msg = f"Failed to read strategy_positions for rehydration: {exc}"
@@ -1491,7 +1515,7 @@ class StatePersistence:
             position = VirtualPosition(
                 strategy_name=strategy_name,
                 symbol=symbol,
-                side=side,
+                side=side if quantity != Decimal("0") else "FLAT",
                 quantity=quantity,
                 avg_entry_price=avg_entry_price,
                 entry_time=entry_time,
@@ -1503,9 +1527,12 @@ class StatePersistence:
                 sec_type=raw_sec_type if raw_sec_type else "STK",
             )
 
+            # A closed position is restored too, because its realised profit
+            # is part of the account's equity.
             ledger.restore_position(position)
-            loaded += 1
-            strategies_seen.add(strategy_name)
+            if quantity != Decimal("0"):
+                loaded += 1
+                strategies_seen.add(strategy_name)
 
         logger.info(
             "Rehydrated %d positions across %d strategies",

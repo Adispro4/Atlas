@@ -28,6 +28,7 @@ from pydantic import BaseModel, Field
 
 
 __all__: list[str] = [
+    "AccountValueEvent",
     "BaseGatewayEvent",
     "CommissionReportEvent",
     "ConnectionEvent",
@@ -43,6 +44,7 @@ __all__: list[str] = [
     "KillSwitchEvent",
     "OpenOrderEvent",
     "OrderStatusEvent",
+    "PortfolioUpdateEvent",
     "PositionEvent",
     "ReconnectionEvent",
     "TickPriceEvent",
@@ -318,3 +320,20 @@ class CommissionReportEvent(BaseGatewayEvent):
     commission: float
     currency: str
     realized_pnl: float
+
+
+class PortfolioUpdateEvent(BaseGatewayEvent):
+    """updatePortfolio callback — a held position and the broker's price for it."""
+
+    type: str = "portfolio_update"
+    contract: dict[str, Any]
+    position: float
+    market_price: float
+
+
+class AccountValueEvent(BaseGatewayEvent):
+    """updateAccountValue callback — one figure for the whole account."""
+
+    type: str = "account_value"
+    key: str
+    value: float

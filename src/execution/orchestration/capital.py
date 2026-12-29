@@ -209,12 +209,13 @@ class CapitalAllocator:
             )
             return
 
-        logger.info(
-            "Account equity updated: %s -> %s",
-            self._account_equity,
-            equity,
-            extra=_SYSTEM_DOMAIN,
-        )
+        if equity != self._account_equity:
+            logger.info(
+                "Account equity updated: %s -> %s",
+                self._account_equity,
+                equity,
+                extra=_SYSTEM_DOMAIN,
+            )
         self._account_equity = equity
 
     # ── Activation gate ───────────────────────────────────────────────────────

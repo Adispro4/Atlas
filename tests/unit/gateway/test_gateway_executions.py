@@ -139,8 +139,8 @@ class TestKnownEventTypesExecInclusion:
     def test_commission_report_in_known_types(self) -> None:
         assert "commission_report" in KNOWN_EVENT_TYPES
 
-    def test_total_count_is_23(self) -> None:
-        assert len(KNOWN_EVENT_TYPES) == 23
+    def test_total_count_is_25(self) -> None:
+        assert len(KNOWN_EVENT_TYPES) == 25
 
 
 # ══════════════════════════════════════════════════════════════════════════════

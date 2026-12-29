@@ -1,0 +1,84 @@
+"""Latest known price of each symbol, for valuing positions.
+
+Held positions are priced by the broker, which sends its own marks about every
+three minutes without a market data subscription. Other symbols use the last
+daily close. That is enough here: stops and targets sit at the broker, so
+nothing waits for these prices to protect a position.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+import math
+from typing import TYPE_CHECKING, Any
+
+from src.core.precision import to_execution_decimal
+
+
+if TYPE_CHECKING:
+    from collections.abc import Callable
+    from datetime import datetime
+    from decimal import Decimal
+
+
+logger = logging.getLogger(__name__)
+_DOMAIN: dict[str, str] = {"domain": "[ORDER.MGMT]"}
+
+_CONSUMER_NAME = "prices"
+_EVENT_TYPES: frozenset[str] = frozenset({"portfolio_update", "account_value", "reconnection_complete"})
+
+
+class PriceBook:
+    """Holds the newest price of each symbol. Implements ``SymbolPriceProvider``."""
+
+    def __init__(self, *, gateway: Any) -> None:
+        self._gateway = gateway
+        self._queue: asyncio.Queue[dict[str, Any]] = asyncio.Queue()
+        self._prices: dict[str, tuple[Decimal, datetime]] = {}
+        self._changed = asyncio.Event()
+        self.broker_net_liquidation: Decimal | None = None
+        gateway.register_consumer(_CONSUMER_NAME, self._queue, _EVENT_TYPES)
+
+    async def run(self) -> None:
+        """Subscribe to the broker's marks and record them until cancelled."""
+        await self._subscribe()
+        while True:
+            event = await self._queue.get()
+            if event["type"] == "reconnection_complete":
+                await self._subscribe()
+            elif event["type"] == "account_value":
+                self.broker_net_liquidation = to_execution_decimal(event["value"])
+            elif event["position"] != 0:
+                self.update(event["contract"]["symbol"], event["market_price"], event["timestamp"])
+
+    async def _subscribe(self) -> None:
+        try:
+            await self._gateway.request_account_updates()
+        except Exception:
+            logger.critical("Could not ask IBKR for position prices", exc_info=True, extra=_DOMAIN)
+
+    def update(self, symbol: str, price: float, when: datetime) -> None:
+        """Record a price, unless it is unusable or older than the one held."""
+        if not math.isfinite(price) or price <= 0:
+            return
+        known = self._prices.get(symbol)
+        if known is None or when >= known[1]:
+            self._prices[symbol] = (to_execution_decimal(price), when)
+            self._changed.set()
+
+    def get_last_price(self, symbol: str) -> Decimal | None:
+        """The newest price of *symbol*, or ``None`` if none is known."""
+        known = self._prices.get(symbol)
+        return known[0] if known is not None else None
+
+    async def wait_for(self, symbols: Callable[[], set[str]], timeout: float) -> set[str]:
+        """Wait until every symbol has a price. Returns those still without one."""
+        deadline = asyncio.get_running_loop().time() + timeout
+        while missing := {s for s in symbols() if s not in self._prices}:
+            self._changed.clear()
+            try:
+                await asyncio.wait_for(self._changed.wait(), deadline - asyncio.get_running_loop().time())
+            except TimeoutError:
+                return missing
+        return set()

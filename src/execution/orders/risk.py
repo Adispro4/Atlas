@@ -33,11 +33,13 @@ from src.core.precision import to_execution_decimal
 
 
 if TYPE_CHECKING:
+    from collections.abc import Awaitable, Callable
     from pathlib import Path
 
     from src.core.config import SystemConfig
     from src.core.types import NotifierProtocol, SymbolPriceProvider
     from src.execution.orders.execution import ExecutionManager, VirtualLedger
+    from src.execution.orders.prices import PriceBook
     from src.execution.state.state import StatePersistence
     from src.gateway.gateway import IBKRGateway
 
@@ -287,54 +289,73 @@ class LockfileTrigger:
 
 
 class TickBasedEquityProvider:
-    """Mark-to-market equity provider using VirtualLedger positions.
+    """Account equity from Atlas's own records.
 
-    Computes total account equity by summing the notional value and
-    unrealized PnL of all open positions, plus cumulative realized
-    PnL across all positions, plus the initial account equity.
+    ``starting equity + realised profit - commissions + unrealised profit``
 
-    All intermediate and final values are ``decimal.Decimal`` — no
-    ``float`` or ``numpy.float64`` appears anywhere in the chain
-    (Property P3).
-
-    This is the default ``DrawdownMonitor`` implementation for
-    tick-based mode (Mode A).  Historical-wake mode (Mode B) will
-    supply a different implementation that uses bar close prices.
-
-    See ``requirements.md`` Requirement 3.
+    Without *prices*, the unrealised profit is whatever the ledger holds.
+    IBKR's net liquidation value is logged beside the result as a check. It
+    drives no decision, because deposits and manual trades change it too.
     """
 
-    def __init__(self, ledger: VirtualLedger, initial_equity: Decimal) -> None:
+    _FIRST_PRICES_TIMEOUT_SECONDS: float = 60.0
+    _CROSS_CHECK_INTERVAL = timedelta(minutes=15)
+
+    def __init__(
+        self,
+        ledger: VirtualLedger,
+        initial_equity: Decimal,
+        *,
+        prices: PriceBook | None = None,
+        total_commission: Callable[[], Decimal] | None = None,
+    ) -> None:
         self._ledger = ledger
         self._initial_equity = initial_equity
+        self._prices = prices
+        self._total_commission = total_commission
+        self._last_cross_check: datetime | None = None
 
     async def get_equity(self) -> Decimal:
-        """Return the latest mark-to-market account equity.
+        """Value every position at its newest price and return the equity."""
+        if self._prices is not None:
+            self._ledger.mark_to_market(self._prices.get_last_price)
+        equity = self._initial_equity
+        for symbols in self._ledger.get_all_positions().values():
+            for position in symbols.values():
+                equity += position.realized_pnl
+                if position.quantity != _ZERO:
+                    equity += position.unrealized_pnl
+        if self._total_commission is not None:
+            equity -= self._total_commission()
+        self._log_cross_check(equity)
+        return equity
 
-        Formula::
+    async def wait_for_prices(self) -> None:
+        """Wait until every held position has a price, for up to a minute."""
+        if self._prices is None:
+            return
+        missing = await self._prices.wait_for(self._ledger.open_symbols, self._FIRST_PRICES_TIMEOUT_SECONDS)
+        if missing:
+            logger.critical(
+                "No price from IBKR for held positions %s. They count at their entry price until one arrives, "
+                "so the loss limits cannot see their profit or loss.",
+                sorted(missing),
+                extra=_DOMAIN,
+            )
 
-            equity = initial_equity
-                   + sum(pos.quantity * pos.avg_entry_price + pos.unrealized_pnl)
-                       for all positions with non-zero quantity
-                   + sum(pos.realized_pnl)
-                       for ALL positions (including FLAT)
-
-        Returns
-        -------
-        Decimal
-            Total mark-to-market equity.  Always ``Decimal``.
-        """
-        all_positions = self._ledger.get_all_positions()
-        notional_sum = _ZERO
-        realized_sum = _ZERO
-
-        for symbols in all_positions.values():
-            for pos in symbols.values():
-                realized_sum += pos.realized_pnl
-                if pos.quantity != _ZERO:
-                    notional_sum += pos.quantity * pos.avg_entry_price + pos.unrealized_pnl
-
-        return self._initial_equity + notional_sum + realized_sum
+    def _log_cross_check(self, equity: Decimal) -> None:
+        if self._prices is None or self._prices.broker_net_liquidation is None:
+            return
+        now = datetime.now(UTC)
+        if self._last_cross_check is not None and now - self._last_cross_check < self._CROSS_CHECK_INTERVAL:
+            return
+        self._last_cross_check = now
+        logger.info(
+            "Equity: Atlas %s, IBKR net liquidation %s",
+            equity,
+            self._prices.broker_net_liquidation,
+            extra=_DOMAIN,
+        )
 
 
 class DailyCircuitBreaker:
@@ -661,6 +682,8 @@ class KillSwitchMonitor:
         notifier: NotifierProtocol | None = None,
         initial_hwm: Decimal | None = None,
         evaluation_interval_seconds: float = 10.0,
+        before_first_evaluation: Callable[[], Awaitable[None]] | None = None,
+        on_equity: Callable[[Decimal], None] | None = None,
     ) -> None:
         """Initialize the kill switch monitor with dependency injection.
 
@@ -691,6 +714,11 @@ class KillSwitchMonitor:
             Persisted HWM from previous session, or None for first run.
         evaluation_interval_seconds : float
             Seconds between periodic drawdown evaluations (minimum 1.0).
+        before_first_evaluation : callable or None
+            Awaited before equity is first read, so that positions have
+            prices by then. The triggers work meanwhile.
+        on_equity : callable or None
+            Receives every valid equity, before it is evaluated.
 
         Raises
         ------
@@ -715,6 +743,9 @@ class KillSwitchMonitor:
         self._daily_circuit_breaker = daily_circuit_breaker
         self._notifier = notifier
         self._evaluation_interval_seconds = evaluation_interval_seconds
+        self._before_first_evaluation = before_first_evaluation
+        self._on_equity = on_equity
+        self.equity_known: asyncio.Event = asyncio.Event()
 
         self._max_drawdown_pct: Decimal = to_execution_decimal(config.risk.kill_switch_max_drawdown_pct)
         self._gap_scenario_action: str = config.risk.gap_scenario_action
@@ -1285,6 +1316,8 @@ class KillSwitchMonitor:
           4. If invalid/exception: log WARNING, increment counter, skip.
           5. Sleep for ``_evaluation_interval_seconds``.
         """
+        if self._before_first_evaluation is not None:
+            await self._before_first_evaluation()
         while not self._kill_switch_event.is_set():
             try:
                 equity = await self._equity_provider.get_equity()
@@ -1326,6 +1359,9 @@ class KillSwitchMonitor:
             # Valid equity — evaluate and reset counter
             self._last_valid_equity = equity
             self._consecutive_equity_failures = 0
+            if self._on_equity is not None:
+                self._on_equity(equity)
+            self.equity_known.set()
             await self._evaluate_drawdown(equity)
 
             await asyncio.sleep(self._evaluation_interval_seconds)
