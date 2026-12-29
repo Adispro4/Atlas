@@ -7,7 +7,7 @@ Critical work: Opus plans, implements and reviews. Written against commit `d43fa
 
 Adam's account cannot buy US ETFs such as SPY, because they have no Key Information Document. Atlas trades London-listed funds instead: CSPX, VUAG and VUSA for the S&P 500, and others later.
 
-**Decided by Adam on 29 December 2026:** signals come from the prices of the fund that is traded, not from SPY or the index. Orders go in at the next open of the fund's own exchange, set by configuration.
+**Decided by Adam on 29 December 2026:** signals come from the prices of the fund that is traded, not from SPY or the index. Orders go in at the next open of the fund's own exchange, set by configuration. The account holds both GBP and USD, most trading stays in US shares, and 10 to 20 strategies run at once, with no fixed limit. Futures and options follow later.
 
 **In scope:** daily and weekly strategies, single-symbol and universe, on ETFs and shares listed in London in USD or GBP, beside US stocks. Research downloads and simulator backtests of the same funds.
 
@@ -79,7 +79,7 @@ All read in the code.
 - R12. Prices, orders and positions SHALL stay in the currency of the listing. Equity, capital, limits and sizes SHALL be in the account currency of the config (choice B).
 - R13. Rates SHALL come from IBKR (GBP.USD on IDEALPRO, free of charge), at startup, before each run and every hour.
 - R14. IF there is no rate newer than four days, THEN no entry in that currency SHALL be sent. Exits SHALL go through, and equity SHALL use the last rate and log CRITICAL.
-- R15. Commissions SHALL be stored with their currency and converted in the total.
+- R15. Conversion SHALL be by currency, not by market or product, so that futures and options can use it later. Commissions SHALL be stored with their currency and converted in the total.
 
 **Loss limit**
 
@@ -175,6 +175,7 @@ Nothing here goes on `claude/fix-live-path` before its paper tests have passed.
 
 ## 11. Risks
 
+- Atlas counts capital in one currency, but the account holds cash in two. A GBP purchase larger than the GBP cash makes IBKR lend the difference or refuse the order, depending on the account type. Atlas will log a warning when purchases in a currency exceed its cash there, and will not convert cash itself.
 - The first minutes after 08:00 can have wide prices, because the US market that the funds follow is closed. Entries are limited to 2% from the last close, but exits at the open are not. P2 will show real fills.
 - The fund's last close is from 16:30 London, and New York trades on until 21:00. The fund therefore often opens away from its last close. Atlas's backtests of the fund itself include that.
 - VUSA drops by each dividend, so its traded prices show small falls that are not losses. Atlas does not record dividends. CSPX and VUAG reinvest them, so they do not have this problem.
