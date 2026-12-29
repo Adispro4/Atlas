@@ -107,6 +107,8 @@ All read in the code. B1 to B3: existing backtests differ from live. B4 to B8: w
 - R31. WHEN the shared code or a setting has changed since the release, the strategy SHALL not open positions. Its stop-losses and targets stay in the market and its closing rule still runs. Atlas SHALL alert with the reason.
 - R32. `research.py recheck` SHALL run the test of each release again with the current code. IF all trades and daily equity are identical, THEN the release SHALL be confirmed for the new code, with a record of it. Otherwise the strategy has to be promoted again. With `--dry-run --json` it SHALL only list which releases would open no positions with the current code and settings, and why, without running or saving anything.
 - R33. Editing a strategy file SHALL not change what trades. The release keeps trading until a new version is tested and promoted, or the old one is retired.
+- R47. `research.py retire` SHALL refuse a release that holds a position or has working orders in an account, read from that account's state database without changing it. IF the database cannot be read, THEN it SHALL refuse too.
+- R48. IF capital or a limit is enough for only some orders of a morning, THEN the order of the strategies in the configuration decides, live and in the backtest.
 - R34. A new release SHALL take effect at the next start. Orders, signals and trades SHALL be stored with the release they came from.
 - R35. There SHALL be no setting, mode or option that skips these checks. A release SHALL trade on paper first. Adam promotes that same release to live by a separate command that asks for confirmation and refuses a release that has not traded on paper (choice F).
 - R39. All marks SHALL be checked in one function, `src/backtest/promotion.py`, which returns for each stage its name, value, mark and result. The marks are settings, so that Adam can change them. Each release SHALL keep the marks that applied, the values it reached, and whether it passed. A stage itself cannot be switched off.
@@ -217,7 +219,7 @@ Capital weights are not part of a release. They change how large the trades are,
 - [ ] 1. `[opus]` Shared rules moved to `src/core/order_rules.py`. R3, R4, R6
 - [ ] 1b. `[opus]` `src/core/currency.py`: rates, conversion, P&L split, shared with live. Download of the daily rate GBP.USD. R37
 - [ ] 2. `[opus]` Daily loop for single-symbol strategies. R1 to R6, R8 to R11, R15 to R17
-- [ ] 3. `[opus]` Universe strategies and several strategies at once. R7
+- [ ] 3. `[opus]` Universe strategies and several strategies at once. R7, R48
 - [ ] 4. `[opus]` Same-as-live test through `live.py`
 - [ ] 4b. `[opus]` Checks on daily bars, live and backtest. R40, R41
 - [ ] 5. `[sonnet]` Tables, saving, progress, command. R12 to R14, R44 to R46
@@ -230,7 +232,7 @@ Capital weights are not part of a release. They change how large the trades are,
 **Stage 3: only tested strategies trade**
 
 - [ ] 7b. `[opus]` Run a release over the days it has traded. R42
-- [ ] 8. `[opus]` `ReleaseStore`, fingerprints, tables, commands `promote`, `recheck`, `retire`. R23, R28, R30, R32, R39
+- [ ] 8. `[opus]` `ReleaseStore`, fingerprints, tables, commands `promote`, `recheck`, `retire`. R23, R28, R30, R32, R39, R47
 - [ ] 9. `[opus]` Live side: load releases only, refuse the rest, release ID in the records. R29, R31, R33 to R36
 - [ ] 10. `[opus]` End to end: backtest, promote, trade on the simulated broker, then one share on paper TWS. Full offline suite, rules, roadmap, review
 
