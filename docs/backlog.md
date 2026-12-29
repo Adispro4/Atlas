@@ -16,6 +16,21 @@ Check this file before changing a module.
 
 - [ ] **Daily bars of options cannot be downloaded**, because IBKR has none (error 162). If options are to be researched on daily bars, download hourly ones and combine them.
 - [ ] `parse_trading_hours()` only reads the old TWS hours format (`20261229:0930-1600`). TWS now sends `20261229:0930-20261229:1600`, so gap detection after downloads is always skipped with a warning, and the feed manager's hours check always fails. Fixing it will start inserting placeholder bars into stored history, so check the result on a copy first.
+- [ ] `research.py ingest`: with an `Adj Close` column only the close is adjusted, so bars before a split fail the high/low check and are dropped. A file with several symbols is mixed into one series. Planned in `docs/specs/dashboard/spec.md`, R88 to R90.
+
+## Old research commands (found 29 December 2026)
+
+The dashboard plan replaces them by steps on the live rules (R84 to R86). Until then, do not rely on them one after the other.
+
+- [ ] `research.py pipeline` needs a Zipline bundle (`ibkr_stk`) that no command creates, and `exchange_calendars` and Zipline are missing in `pyproject.toml`.
+- [ ] The pipeline does not save the winner's parameters for the later commands, and picks the winner by figures that include the 30% kept aside.
+- [ ] Sweep and pipeline store a strategy under its class name (`SMACrossover`). Walk-forward, stress test, Monte Carlo, correlation and evaluation accept lower-case names only.
+- [ ] `research.py trade-analysis` calls `VectorbtAdapter.execute_vectorized()` with arguments that do not exist (TypeError).
+- [ ] Walk-forward, sweep and stress windows start without warm-up bars, so indicators are empty at first.
+
+## Tables that are never filled (found 29 December 2026)
+
+- [ ] `rebalance_cycles` (`TheoreticalPerformanceMonitor` is not created in `live.py`), `drift_evaluations` (`DriftMonitor` is never evaluated), `signal_rankings` (`live.py` passes no ranker), `signal_audit` (no writer). Dashboard plan R92.
 
 ## Live path faults (29 December 2026)
 

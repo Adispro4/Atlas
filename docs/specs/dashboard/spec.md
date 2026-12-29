@@ -1,6 +1,6 @@
 # Dashboard
 
-Status: **waiting for Adam's approval**. No dashboard code is written yet.
+Status: **waiting for Adam's approval**. Fifth version, with Adam's comments of 29 December (evening). No dashboard code is written yet.
 Written against `764e866` on `claude/record-history` (the live repair plus saved signals and daily equity). Parts marked `[opus]` are critical: Opus plans, implements and reviews them.
 
 ## 1. Goal and scope
@@ -42,6 +42,12 @@ One application on Adam's PC from which to build a strategy from components, res
 | D13 | Sweeps, walk-forward, Monte Carlo and the ad-hoc builder use engines whose results differ from live | Their pages say so, and they cannot be the last step before promotion (R13) |
 | D14 | Two rule formats exist, in the ad-hoc builder and in the portfolio simulator. They differ, and neither can compare a price with an indicator, use the price of some days ago, or be traded live as it was tested | One format, read by one strategy class (section 6) |
 | D15 | Adam's account is in GBP. IBKR reports its total value in GBP, and `gateway.py:730` passes on USD only. The broker's figure saved with the daily equity may therefore stay empty | Read the account's own currency (R67) |
+| D16 | **The old automatic cycle does not work from start to end.** `research.py pipeline` needs prices in Zipline's own format, which no command creates, and `exchange_calendars` and Zipline are not among the project's dependencies. In a trial run every candidate ended in an error | A new cycle on the backtest that follows the live rules (R85, R86) |
+| D17 | **Its steps do not hand over what they found.** The winner's numbers are not saved for the other commands (`pipeline.py:1321`). A strategy is stored under its class name (`SMACrossover`), and walk-forward, stress test, Monte Carlo, correlation and evaluation refuse that name. `trade-analysis` calls the engine with arguments it does not have | One candidate with a fingerprint goes through all steps (R84) |
+| D18 | The old winner is chosen by its result over the whole period, the unseen 30% included, so that part no longer proves anything. Walk-forward starts each test window without earlier bars, so slow averages have no value at first and trades are missing | Choice on the first 70% only (R70), and windows that begin with enough earlier bars (R86) |
+| D19 | The import command damages some files without stopping. In a trial, half the bars of a file with an `Adj Close` column were dropped, because only the close was adjusted. A file with two symbols was mixed into one. All providers share one price file per symbol | Import by provider with checks (R88 to R90) |
+| D20 | At every start, before any strategy runs, Atlas compares its orders and positions with IBKR (`live.py:330`), and orders again after each reconnection. If positions differ, it takes over IBKR's figures (`reconciliation_policy`, default `auto_adopt`) and the affected strategies go on trading | Take over and pause (R91) |
+| D21 | Paper and live use the same code for ledger, orders and logs, but one `config.yaml` names one set of files. Four tables exist in the code and are never filled in a normal run: `rebalance_cycles`, `drift_evaluations`, `signal_rankings` and `signal_audit` | R34, R92 |
 
 ## 3. Prerequisites
 
@@ -52,6 +58,7 @@ One application on Adam's PC from which to build a strategy from components, res
 | 3 | The same plan, stage 3: releases, the only form in which a strategy can trade | same. Needed for promotion, not for the research pages |
 | 4 | London ETFs and currencies | `docs/specs/london-etfs/spec.md`. Needed before stage 2, so that limits are set in GBP from the first strategy that trades, and for the USD switch |
 | 5 | One fund per index (R78) and checks on daily bars (R79) | Live path, critical. London plan R28 and R29, strategy-backtest plan R40 and R41. Needed before stage 2 |
+| 6 | Bars of another symbol for a strategy (R83), and the provider of the prices in a run (R88) | This plan, tasks 4 and 8, agreed with the strategy-backtest thread, because both reach into its backtest and release |
 
 Tasks 1 and 2 of this plan need only step 1. Task 4 can be built beside step 2.
 
@@ -65,12 +72,13 @@ A bar on top of every page shows each account with a coloured PAPER or LIVE labe
 |---|---|
 | Strategies | Every strategy: description, versions, last test, its step on the path of section 7, and where it trades. Changed since its last test is marked |
 | Builder | Section 6 |
-| Data | Symbols with their period, gaps and age. Download, update, upload a CSV file, view the price chart |
+| Data | Symbols with their provider, period, gaps and age. Download from IBKR, update, import files of other providers, compare two providers, view the price chart |
 | New backtest | Strategy, symbols, dates, its numbers, several strategies with weights. All assumptions are visible and editable: costs, slippage, starting equity |
 | Runs | Running and finished work with progress, output and a stop button |
 | Result | Key figures, equity curve, drawdown, monthly returns, trades on the price chart, and every signal with what became of it |
 | Compare | Two or more runs side by side: settings, figures, curves, trades that differ |
-| Robustness | Try ranges of numbers, sensitivity, walk-forward, Monte Carlo, stress test, correlation |
+| Steps | Run one step, several in a row, or the full cycle (R85, R86), with the result of each step before the next one starts |
+| Robustness | Results of the ranges with their heat map, walk-forward, stress periods, Monte Carlo, correlation, doubled costs |
 | Promote | The stages a run has passed, what is missing, name, weight, account, and what the release would replace |
 
 **Trading**, for each account
@@ -100,7 +108,7 @@ Read from top to bottom, the first screen answers: is it running, how much did I
 
 With 20 strategies there are not 20 colours that can be told apart. Lit strategies carry their name at the end of the line, each keeps its colour for good, and from the ninth on they share a neutral colour.
 
-**Suggested extra charts**
+**Extra charts** (agreed by Adam)
 
 - **Live against expectation**, for each strategy: the real curve inside the range that its backtest makes likely (5% to 95%). It answers whether a losing strategy is unlucky or no longer works. This is the comparison Adam asked for with a yardstick added.
 - **Do the strategies differ?** A grid of the correlation between all strategies, and of the overlap of their drawdowns. Fifteen strategies that lose on the same days are one large bet.
@@ -122,6 +130,7 @@ Adam builds strategies by putting components together, not by writing code, beca
 | Kind | One symbol with entry, stop-loss and target, or a ranked list of symbols with regular rebalancing |
 | Values | Open, high, low, close, volume; SMA, EMA, RSI, MACD, Bollinger Bands, ATR, ADX, stochastic, VWAP, OBV; highest and lowest of N days; change over N days; any of these N days ago; a number; plus, minus and times |
 | Conditions | Above, below, between, crosses above, crosses below, rising or falling for N days, day of the week or month |
+| Other symbol | Every value and condition above can use another stock or fund, such as "only when the close of CSPX is above its SMA(200)", also in a closing rule. That symbol is only read, never traded |
 | Groups | All of, any of, not. Groups can contain groups |
 | Direction | Long, short, or both with separate rules |
 | Entry | At the open; limit at a calculated price; breakout above or below a calculated price (with the buy-stop work) |
@@ -131,7 +140,7 @@ Adam builds strategies by putting components together, not by writing code, beca
 | Closing rule | Any condition, or after N days |
 | Ranked list | Symbols, filter, rank by any value, hold the best N, equal or inverse-volatility weights, daily, weekly or monthly |
 
-**Not in the first set:** a condition on another symbol (such as "only when CSPX is above its 200-day average"), trailing stops, and closing a part of a position. Each needs changes in the live path as well. They are the first candidates for R61.
+**Not in the first set:** trailing stops and closing a part of a position, which need changes in the live path as well, and indices such as VIX, for which IBKR may ask a data subscription. They are the first candidates for R61.
 
 - R56. Adam SHALL be able to build, copy, change, name and delete a strategy without writing code or editing a file. Templates: moving-average cross, RSI pullback, breakout, momentum ranking.
 - R57. The form SHALL offer only combinations that can trade. IF something is missing or contradictory, THEN it SHALL say what, next to the field.
@@ -141,25 +150,26 @@ Adam builds strategies by putting components together, not by writing code, beca
 - R61. **Missing something:** a button SHALL save what Adam wanted to express, with the strategy it was for. A new component is developed in Atlas with its tests, and then appears in the form by itself.
 - R62. Every component SHALL use closed bars only, give the same output for the same input, and count the days it needs before its first value, so that the start of a backtest is right.
 - R63. IF a value is not available on a day, THEN a condition that uses it SHALL be false, also inside "not", and the position SHALL stay as it is.
+- R83. **Another symbol:** a condition SHALL use only bars of that symbol whose session had closed when the strategy decides. The closing times of both markets decide this, not the dates: a London strategy that decides at 07:15 may use yesterday's New York close, and in a backtest it SHALL get the same bar. After a holiday the last closed bar counts, for at most 5 days. IF there is none, THEN R63 applies. The bars pass the same checks (R79), and a finding skips the day. Live and backtest hand them to the strategy in the same way, and the other symbols are part of the fingerprint.
 - R64. Any number in a strategy can be marked to be tried over a range. The tries, and walk-forward, SHALL run on the backtest that follows the live rules, on several processor cores. The page SHALL show the number of combinations and the expected time before starting, and beside the result how many were tried, because the best of many looks better than it is.
 - R76. **Overfitting flag:** a search SHALL compare the best setting with its neighbours, one step away in each range. The flag is raised IF the neighbours reach on average less than 60% of the best Sharpe, or one of them loses money. The search SHALL propose the setting whose neighbourhood is best on average, not the single best one, and walk-forward SHALL choose in the same way. IF the best lies at the edge of a range, THEN the page SHALL suggest a wider one. A range needs at least three values. A flagged setting SHALL NOT be promoted. The page SHALL show the surface as a heat map with the flagged area.
 
 ## 7. From idea to live
 
-Atlas already has two flow charts for this: the backtesting pipeline in `docs/requirements.md` section 5 (from the old Kiro framework), and the research pipeline in `docs/specs/research-pipeline-orchestrator/design.md`. This is the same path with Adam's decisions of 29 December and the recommendations that Adam accepted that day (`recommendations.md`, with the evidence). Every strategy shows where it stands on it.
+The Kiro documents describe this path in three places: the backtesting pipeline (`docs/requirements.md` section 5), the research pipeline (`docs/specs/research-pipeline-orchestrator/`), and the states of a strategy (`contracts.md`, section 13). They define the steps up to the operator's decision and the states of a trading strategy. None says how long paper trading lasts or what must be true before live trading. This is the same path with that gap filled, Adam's decisions, and the recommendations that Adam accepted (`recommendations.md`, with the evidence). Every strategy shows where it stands on it.
 
 ```mermaid
 flowchart TD
-    A["1. Build<br/>components, plain-English text, preview"] --> B["2. Backtest on the live rules<br/>first 70% of the period to develop, last 30% kept aside"]
+    A["1. Build<br/>idea in one sentence, components, preview"] --> B["2. Backtest on the live rules<br/>first 70% of the period to develop,<br/>last 30% kept aside"]
     B --> C{"Ranges of<br/>numbers tried?"}
     C -- "yes" --> D["3. Search and walk-forward<br/>neighbours of the chosen numbers<br/>must work as well"]
     C -- "no" --> E
     D -- "passed" --> E["4. Check on unseen data<br/>95% confidence in a real edge,<br/>stricter with each version tried,<br/>last 30% must make money"]
-    E -- "passed" --> F["5. Robustness, for information<br/>stress periods, Monte Carlo,<br/>likeness to other strategies"]
-    F --> G["6. Promote to paper<br/>release locked, weight set"]
-    G --> H["7. Paper trading, 30 trading days<br/>10 complete trades if daily, 3 if weekly,<br/>same as the backtest of those days"]
+    E -- "passed" --> F["5. Robustness, for information<br/>stress periods, doubled costs, Monte Carlo,<br/>likeness to other strategies"]
+    F --> G["6. Promote to paper<br/>exactly the tested candidate, weight set"]
+    G --> H["7. Paper trading, at least 30 trading days<br/>as many trades as its backtest makes<br/>in 3 months (daily) or 6 months (weekly)"]
     H -- "passed" --> I["8. Promote to live<br/>same release, confirmed by Adam,<br/>small size until enough trades match"]
-    I --> J["9. Drift watch, on paper and live<br/>warns, then pauses"]
+    I --> J["9. Edge watch, on paper and live<br/>halves new positions, then pauses"]
     D -- "failed" --> X["Set aside with its results"]
     E -- "failed" --> X
     H -- "failed" --> X
@@ -173,26 +183,74 @@ flowchart TD
 | 3. Search | Walk-forward is required if numbers were tried over ranges. Search and walk-forward use the first 70% only. No overfitting flag (R76) | Adam |
 | 4. Unseen data | The confidence score of R77 reaches 95%, or more after several versions. The last 30% by itself makes money after costs. At least 30 closed trades in the unseen days. Universe strategies also: turnover at most 12 times a year | recommendation 1, accepted by Adam |
 | 5. Robustness | Shown, not required. A stress period can be marked as required: then drawdown no worse than 80%, equity never below 30%, at least one trade. Correlation above 0.70 with a trading strategy gives a warning. So do the older marks: walk-forward efficiency below 0.5, Sharpe more than 35% lower than in the first 70%, drawdown more than 1.5 times as large | features 3.4, 3.5b, 3.6, 3.9, 9.3, 9.4 |
-| 7. Paper | At least 30 trading days. 10 complete trades for daily strategies, 3 for weekly ones or slower. No open incident, no unexplained difference from the backtest of the same days (R50). Profit is not judged, because 30 days say almost nothing about it | trades: Adam. 30 days: recommendation 2 |
+| 7. Paper | At least 30 trading days, and the number of complete trades of R93, which follows from the strategy's own backtest. Every trade matches the backtest of the same days (R50), no open incident. Number and result of the trades are inside the range that the backtest makes likely | trades from the backtest: Adam. The rest: recommendation 2 |
 | 8. Live | Starts at a share of the full weight until enough live trades match (R81). Both are settings | Adam |
-| 9. Drift | Warning and pause by R73 | recommendation 6 |
+| 9. Edge watch | Half size and pause by R73 | recommendation 4, extended on Adam's request |
+
+**How a strategy moves from one state to the next**
+
+| State here | Kiro's name | Who moves it on | Where it is kept |
+|---|---|---|---|
+| Draft | discovered, validated | Saving, when the form has no errors | `dashboard.sqlite` |
+| Tested | backtested, screened | `research.py`, when the run is finished | `strategy_registry.sqlite` |
+| Ready | evaluated | `src/backtest/promotion.py`, when steps 2 to 4 have passed | same |
+| On paper, live | promoted | Adam, by the Promote button. `research.py promote` checks everything again | `strategy_releases` |
+| Active | active | `live.py` at its start, for releases of its account only | `live_state.sqlite` of the account |
+| Paused | paused, isolated | Adam, the edge watch, the position check, or repeated errors. Only Adam resumes | same |
+| Set aside | discarded, disabled | A failed step, or Adam | registry |
+
+Each move is saved with its time, its reason and who caused it. Atlas never promotes by itself, as in the Kiro documents. Today `live.py` passes over the first four states and makes any strategy named in the config active (`state.py:2010`). Releases end that.
 
 **What the older charts say differently, and what this plan does**
 
 - They go from the backtest straight to live trading. Paper trading is now a required step between.
 - They use the sweep engine and Zipline. Neither follows the live rules, so both steps move to the backtest that does.
 - Their three pass marks rejected most good strategies in a simulation, because they compare with the best result of a search, which luck has inflated. One score replaces them (R77), and they stay visible as warnings.
+- They choose the best of the top five candidates by a result that includes the unseen part (D18). Here the choice is made on the first 70%, and one candidate goes to the check.
 - They do not contain walk-forward, which was built later. It is now required after a search over ranges.
 - The research pipeline puts stress tests before the portfolio backtest and can drop a candidate there. Here they come after, because they run on the same engine and save nothing by coming first.
-- The drift watch exists as code but was never connected. It almost never notices a strategy that stopped working, and its "close" step empties the books without sending an order. It is written anew (R73, task 26).
+- The drift watch exists as code but was never connected. It almost never notices a strategy that stopped working, and its "close" step empties the books without sending an order. It is written anew (R73, task 19a).
 
+**Does this match professional practice?** Compared with the backtesting protocol of [Arnott, Harvey and Markowitz](https://people.duke.edu/~charvey/Research/Published_Papers/P138_A_backtesting_protocol.pdf), as summarised [here](https://alphaarchitect.com/2018/12/protocol-to-prevent-quants-gone-wild), yes:
+
+| Their point | Here |
+|---|---|
+| A reason before the test | The idea in one sentence, asked for before the first backtest (R87). This was missing |
+| Count everything that was tried | R70, R71, R77 |
+| Sound data | R79, R88 to R90. Delisted shares stay open (section 16) |
+| Judge on data not used before; live results are the only real test | The last 30%, then paper, then a small live size |
+| Do not adjust a strategy to its live results | A change is a new version and starts again |
+| Keep it simple | R87 shows how many conditions and numbers a strategy has |
+
+Only four things can stop a strategy before paper: no finished backtest, the overfitting flag, the score, and a loss in the last 30%. Everything else informs. More marks would mostly reject good strategies, as the simulation of the older three showed.
+
+- R84. **One candidate through all steps.** A candidate is the strategy's version with its exact numbers, symbols, costs, schedule and trading settings, and has a fingerprint. Each step SHALL save the fingerprint it tested, with the provider and period of the prices beside it, and take its input from the saved result of the step before, never from typed-in values. The search hands on the numbers it chose, and steps 4 and 5 test exactly those. Only a stress test may change something, such as doubled costs, and its result is marked with that. `research.py promote` SHALL refuse IF any required step was run on another fingerprint. The release then holds the same candidate, and `live.py` checks it again at each start. Numbers are not fitted again on the full period before trading, because that would be a candidate nobody has tested.
+- R85. **Single steps.** Backtest, search, walk-forward, check on unseen data, stress periods, doubled costs, Monte Carlo and correlation SHALL each be a command and a button of their own. A step can start from any saved candidate or run, and more can be added one after the other. IF a required earlier step is missing, THEN a step still runs, and the strategy's page shows what is missing before promotion. The check on unseen data asks for confirmation, because it uses up the unseen part.
+- R86. **Full cycle.** `research.py cycle` and one button SHALL run steps 2 to 5 in order with the same code as the single steps, so both ways give the same results. It stops at the first failed requirement, keeps what is finished, and can go on from there. An option stops it after each step to look at the result. It never promotes. Every part of a period that is tested alone SHALL be given the earlier bars that its averages need.
+- R87. Before the first backtest, the page SHALL ask for the idea in one sentence: why it should make money. It is kept with every version and shown on the Promote page, beside the number of conditions and adjustable numbers. The result page SHALL also show the result with doubled costs.
 - R69. Each strategy SHALL show its step, the criteria with the values reached, and what is missing. The criteria are read from the config. A change of them SHALL be recorded and SHALL NOT alter releases that exist.
 - R70. The last 30% SHALL be hidden while a strategy is being developed: result pages show the first 70%, until Adam asks for the check of step 4. The page SHALL show how many versions of the strategy have been tested, because each of them makes the check stricter (R77).
 - R71. Whether ranges were tried SHALL come from the saved runs, not from an answer by the user. A version with numbers taken from a search needs walk-forward also if they were typed in by hand and the search was run for that strategy before.
 - R77. **Confidence score:** the probability that the Sharpe ratio after costs is really above 0, from the daily returns of all unseen days together: the test windows of walk-forward and the last 30%. Skew and large single days SHALL lower it (probabilistic Sharpe ratio). A strategy without ranges uses the same windows. The mark is 95%, and with N versions tested on the period it is 100% minus 5% divided by N, so 99.5% after ten. Every version with a finished backtest counts, and a copy takes the count with it. In a simulation, choosing the best of ten versions raised the share of worthless strategies that pass from 5% to 17%, and this brings it down to 2%, while 88% of those with a true Sharpe of 1 still pass (10 years). With fewer than 30 closed trades in the unseen days the result SHALL be "not enough evidence", with the advice to use a longer period or more symbols.
 - R80. **Comparison:** every result SHALL stand beside holding the same fund, or for a list of symbols holding all of them equally, over the same days, and beside cash at an interest rate from the config: return, Sharpe, largest drawdown. Always shown, also on the Promote page. A result below holding the fund gets a clear warning.
-- R72. The step from paper to live SHALL be refused by the command itself, not only by the page, while a criterion of step 7 is missing. The page SHALL show how long the trades will probably take, from the backtest, because a daily strategy with rare signals can need far more than 30 days for 10.
-- R73. **Drift:** after each close, `live.py` SHALL compare each trading release with what its backtest makes likely. The daily returns of the backtest, drawn again at random in blocks, give the range for the result and for the largest drawdown since the start and over the last 60 sessions. The limits are set for a whole year of daily looks: of 100 strategies that still work, about 5 get a warning and 1 is paused in a year. Pause stops new positions, and stop-loss, target and closing rule go on. It SHALL NOT close positions: that is for Adam, or for the kill switch. Before 20 sessions it SHALL only show the values. Each step SHALL send an alert, and only Adam resumes.
+- R72. The step from paper to live SHALL be refused by the command itself, not only by the page, while a criterion of step 7 is missing. The page SHALL show how long the trades will probably take, from the backtest, because a strategy with rare signals can need far more than 30 days (R93).
+- R73. **Edge watch:** after each close, `live.py` SHALL compare the fall of each trading release from its highest point of the last 252 sessions with the falls that its backtest makes likely within a year. That range comes from the daily returns of its unseen days, drawn again at random in blocks. It is measured as if every position had its full size, so that half size does not hide a fall. Two limits, both settings:
+  - **Half size:** a fall that 20 of 100 working strategies reach in a year. New positions get half their size, rounded down, until half of the fall is made up. If that leaves nothing to buy, the strategy opens nothing, and the alert says so.
+  - **Pause:** a fall that 1 of 100 working strategies reaches in a year, or a smaller loss limit that Adam sets for the strategy. No new positions. Stop-loss, target and closing rule go on. Alert, and only Adam resumes.
+
+  It SHALL NOT close positions: that is for Adam, or for the kill switch. WHEN Adam resumes it, the measuring starts again from that day. The Promote and Strategy pages SHALL show in GBP what a strategy can lose before it is paused.
+- R94. Two further signs SHALL be shown and sent as an alert, without an action of their own: the number of trades of the last three months is outside the range of the backtest, which shows a change in the signals long before the result does; and, once a quarter, the score of R77 with all days since promotion added is below 80%.
+- R93. **Paper trades needed:** the number that the strategy's backtest makes on average in 3 months, or in 6 months if it decides weekly or less often, but at least 3 and at most 30. For a list of symbols, rebalances with orders count instead of trades. The page SHALL show the number and the likely time before promotion. The periods and bounds are settings. For typical strategies this gives the numbers Adam named before:
+
+  | Decides | Trades a year in the backtest | Paper trades needed | About |
+  |---|---|---|---|
+  | daily | 12 | 3 | 3 months |
+  | daily | 40 | 10 | 3 months |
+  | daily | 80 | 20 | 3 months |
+  | weekly | 6 | 3 | 6 months |
+  | weekly | 25 | 13 | 6 months |
+
+  IF the result of these trades is below what 95 of 100 random draws from the backtest's trades reach, THEN the strategy stays on paper until twice the number is complete, and is set aside if it is still below. Paper trading proves that a strategy trades as tested and finds large differences. It cannot prove the edge: that would take about 150 trades for a typical strategy (`recommendations.md`).
 - R74. A strategy that fails or is retired SHALL be kept with all its results and the reason, and can be copied into a new version.
 - R81. **Size at the start of live trading:** `live_start_share` (default 0.25 of the weight) and `live_matching_trades` (default 10) SHALL be settings per account, and can be changed for a strategy when it is promoted. IF that many live trades are complete and match the backtest, THEN the page SHALL offer the full weight. Adam confirms, and it is applied like any change of weight (R31). A difference without an explanation stops the count until it is solved.
 
@@ -216,6 +274,9 @@ flowchart TD
 - R11. A result page SHALL show everything needed to repeat the run: the strategy as it was, its numbers, data period, costs, and Atlas version. "Run again" fills the form with it.
 - R12. **Reference runs:** Adam can mark a run as a reference. "Check references" SHALL repeat all of them and list every difference in trades and figures. As a backtest gives the same result each time, any difference comes from a change in code or data. This is the regression test Adam asked for.
 - R13. Results of the older engines SHALL carry a note that they do not follow the live rules.
+- R88. **Data of other providers:** files SHALL be imported on the Data page and by `research.py ingest`: CSV, Excel and Parquet, with ready-made settings for Databento and a form to assign the columns of any other provider. Every price series is stored with its provider and never mixed with another one. Before it is saved, the page SHALL show what was understood: symbol, currency, time zone, first and last bar, and the chart.
+- R89. An import SHALL stop, not guess, IF the file holds several symbols and none was chosen, the prices are in another unit (Databento's raw files count in billionths), or bars would be dropped. An adjusted close adjusts open, high and low by the same factor. Prices without adjustment for splits, as Databento sends them, are adjusted by splits that Adam enters or a file of splits, and marked if a jump remains (R79). Daily bars SHALL cover the regular session of the exchange: days that a provider cuts at midnight UTC are only accepted if they are the exchange's official daily bars.
+- R90. **Trading decides on IBKR's prices** (choice H). Backtests and searches can use any provider. The check on unseen data and the backtest behind a release SHALL use the prices that `live.py` will use, so that the last test sees what trading sees. A test on another symbol, such as SPY for its longer history, informs but does not count for CSPX, which is another candidate. The page SHALL compare both providers over the days they share: differences in price, and signals that would have been different. A direct connection to a provider for live trading can be added behind the same interface, and the provider is then part of the release.
 - R14. Downloads keep their present safety check, which refuses them during trading hours while positions are open. It SHALL look at every account, not one.
 
 **Promotion: only what was tested may trade**
@@ -271,6 +332,8 @@ Adam decided on 29 December that a strategy may trade only in exactly the form t
 
 - R34. Each account SHALL have its own config file, state database, audit database, log file, client ID, API port and kill switch file. IF two accounts share one of them, THEN the second SHALL NOT start.
 - R82. **Ready for a server:** all new code SHALL run on Windows and Linux. Paths, ports and the address of each trading process come from the config. Pages read databases only through `store.py` and send commands only through `live_client.py`, so that another source can take their place.
+- R91. **Every start is checked against IBKR**, also one from the dashboard, after a crash, or to apply a change: orders, fills missed meanwhile, positions, then stops and targets, before any strategy runs. The dashboard has no way to start trading without it, and SHALL show the result of the last check. IF positions differ, THEN Atlas SHALL take over IBKR's figures, pause every strategy with that symbol, and send an alert with both figures (choice J). Today it goes on trading (D20).
+- R92. **Every database has one writer and a purpose.** For each account: `live_state.sqlite` holds positions, trades, states and risk events, `audit.sqlite` holds signals, orders, daily equity and state changes, and the log folder holds logs and incident files. Research writes `strategy_registry.sqlite`. An end-to-end test for paper and live settings SHALL run a day with a signal, a refusal, a fill, a close and a restart, and prove that each table got its rows in the files of the right account only. Tables that nothing fills are connected or removed: `rebalance_cycles` (assumed against real prices) and `drift_evaluations` (for R73) are connected, and `signal_audit` is removed, because `strategy_signals` does its work. `signal_rankings` stays empty until the ranking of entries is used in trading, which is not part of this plan.
 - R35. After connecting, `live.py` SHALL compare the account number with the mode, before reconciliation. A paper process connected to a non-paper account, or the reverse, SHALL stop without sending anything. Built on `claude/account-check`, not yet run against TWS.
 - R36. Each process SHALL write its own log file. The dashboard merges them for display.
 - R37. Updates of a price file SHALL be locked between processes.
@@ -297,8 +360,8 @@ IBKR allows both logins at the same time. Live quotes reach the paper login only
 
 - R48. Running Sharpe SHALL use daily returns, annualised, over the last 60 sessions and since start. With fewer than 20 sessions the page SHALL say "not enough days". A strategy's return is its P&L on its allocated capital, the portfolio's on its equity.
 - R49. Running drawdown SHALL be measured from the highest close so far, for the portfolio and each strategy, and show the kill switch level.
-- R50. After each close, the dashboard SHALL run the backtest of every trading release from its promotion date to that day, and compare it with what happened: signals, orders, fills and P&L. A different signal for the same day is an incident, because both ran the same code on what should be the same data. This finds faults. Whether a strategy still works is judged by the drift watch alone (R73). The paper step (R72) and the start of live trading (R81) use the same comparison. Differences in the fill price within the slippage setting count as matching.
-- R51. The expected range (section 5) SHALL come from resampled daily returns of the backtest behind the release, with a fixed random seed, the same ones as the drift watch uses.
+- R50. After each close, the dashboard SHALL run the backtest of every trading release from its promotion date to that day, and compare it with what happened: signals, orders, fills and P&L. A different signal for the same day is an incident, because both ran the same code on what should be the same data. This finds faults. Whether a strategy still works is judged by the edge watch (R73). Half size (R73) and the smaller size at the start (R81) are taken into account and are not a difference. The paper step (R72) and the start of live trading (R81) use the same comparison. Differences in the fill price within the slippage setting count as matching.
+- R51. The expected range (section 5) SHALL come from resampled daily returns of the backtest behind the release, with a fixed random seed, the same ones as the edge watch uses.
 
 ## 9. Incident reports
 
@@ -332,7 +395,12 @@ After each run, after each close, and on request, the dashboard compares what sh
 | Definition (JSON) | `RuleStrategy`, `RuleUniverseStrategy` in `src/strategy/`, as their parameters | one format for backtest, release and `live.py` | new. Uses parameters, share of capital, position view and `exit_reason()` of the strategy-backtest plan |
 | `EvaluationPipeline` (`src/backtest/evaluation.py`) | results of the live-rules backtest | unseen days, number of versions, older marks as warnings | exists, score and input are new |
 | `strategy_equity`, `strategy_trades`, incidents of a release | `research.py promote --level live` | days, complete trades, open findings, differences from the backtest | new, critical |
-| `DriftMonitor.evaluate` | end of the session in `live.py`, baseline from `backtest_equity` of the release | normal, warning, pause | exists, not connected, calculation and close step replaced |
+| `DriftMonitor.evaluate` | end of the session in `live.py`, baseline from `backtest_equity` of the release, answer to the size calculation of `live.py` | normal, half size, pause, saved in `drift_evaluations` | exists, not connected, calculation and close step replaced, critical |
+| Other symbols of a definition | `DailyRunner`, universe scheduler, `StrategyBacktester` | closed bars of each symbol, read only | new, critical, live path |
+| `research.py cycle` and the single steps | runs in `strategy_registry.sqlite` | candidate fingerprint, step, run it came from, result | new, on the live rules |
+| Import (`research.py ingest`) | `ParquetStore`, `metadata.sqlite` | bars with their provider | exists, provider and checks are new |
+| `BootReconciler` result | state API, System page, alert | matched, taken over, failed, with both figures | exists, only logged. Pausing is new and critical |
+| `TheoreticalPerformanceMonitor` | created in `live.py`, `rebalance_cycles` | assumed against real prices of a rebalance | exists, not connected, critical |
 | `research.py optimise`, `walk-forward` | `StrategyBacktester` | definitions with ranges | new, on the live rules |
 | `SensitivityAnalyzer` (`src/backtest/sensitivity.py`) | flag and heat map of a search | surface around the best setting | exists. The comparison by grid steps is new |
 | Score, flag and paper check | `src/backtest/promotion.py`, the one place that checks all stages | name, value, mark and result of each, stored in the release | planned, strategy-backtest R39. This plan fills in the three |
@@ -401,7 +469,7 @@ src/notifications/telegram.py     sending, cooldown, choice of events
 | A. Write a Python file for each strategy, as the ad-hoc builder does | Can be read and changed as code | Every correction to the generator leaves old files behind. Generated code has to be checked before it may trade. Changed files no longer match the form |
 | **B. One class reads the definition (recommended)** | Nothing generated. The form, the test and trading use the same definition. A new component works everywhere at once | A definition can only do what the components offer |
 
-A component is one entry in `components.py` with its fields, limits, help text and calculation. The form is built from that list, so a new component needs no work on the pages. The definition is stored as parameters of the class, so releases and fingerprints need no special case. The files of `RuleStrategy` count as shared code in the fingerprint, so after adding a component every release has to be checked again (R18), which passes when the results are identical. The two older rule formats stay for their old commands and do not appear in the builder. Strategies written in Python can still be tested and promoted by the same commands, for developers.
+A component is one entry in `components.py` with its fields, limits, help text and calculation. The form is built from that list, so a new component needs no work on the pages. The definition is stored as parameters of the class, so releases and fingerprints need no special case. The files of `RuleStrategy` count as shared code in the fingerprint, so after adding a component every release has to be checked again (R18), which passes when the results are identical. The code of strategies and components is in `src/strategy`, and both `research.py` and `live.py` load it from there. The two older rule formats stay for their old commands and do not appear in the builder. Strategies written in Python can still be tested and promoted by the same commands, for developers.
 
 **Trying ranges** runs the full backtest for each combination. A daily strategy over ten years should take well under 30 seconds, so 200 combinations are a matter of minutes to an hour, depending on the PC. This is measured in task 5 before the page is built.
 
@@ -435,7 +503,12 @@ It is merged into `SystemConfig` at load, so the code behind it keeps reading `e
 - **Unit:** every check of section 9 with a prepared database; measures against figures worked out by hand; portfolio file with bad, doubled and foreign entries; each security rule, including a request from another site.
 - **End to end with the simulated broker:** through `dashboard.py` in a real browser (Playwright): build a strategy, backtest, promote, start paper, run a morning, see signal, order and fill, pause, change a weight, restart, kill switch.
 - **Cannot be bypassed:** a run with a missing stage, and a portfolio file with an unknown release or with parameters written in by hand. `live.py` itself must refuse each. The strategy-backtest plan tests the rest.
-- **Score, flag and drift:** simulated strategies with and without an edge pass, fail, are flagged and are paused about as often as `recommendations.md` states. One lone good setting among bad ones is always flagged.
+- **Score, flag and edge watch:** simulated strategies with and without an edge pass, fail, are flagged and are paused about as often as `recommendations.md` states. One lone good setting among bad ones is always flagged.
+- **One candidate:** the full cycle and the same steps run one by one give the same fingerprints and results. A step on other numbers, symbols or costs makes `promote` refuse. The orders of a release in `live.py` with the simulated broker are those of its backtest.
+- **Another symbol:** London and New York with their different closing times, holidays on one side, the clock change, and a missing bar. No decision may see a bar that had not closed.
+- **Import:** real sample files of each provider, and the faults of D19, each of which must stop with a clear message.
+- **Restart:** from the dashboard, after a crash in the middle of an order, and after a trade by hand in TWS: checked against IBKR before any strategy runs, and only the affected strategies paused.
+- **Databases:** R92.
 - **Two accounts:** two trading processes with two simulated brokers at once. One kill switch must not touch the other. A paper config connected to a live account must stop.
 - **Windows:** starting, stopping and finding processes again, and log rotation at midnight, run on Adam's PC, because they behave differently there. The other tests run on Linux as well (R82).
 - **Paper TWS** (`requires_tws`): start from the dashboard, one share in and out, pause, stop, kill switch.
@@ -445,20 +518,21 @@ It is merged into `SystemConfig` at load, so the code behind it keeps reading `e
 
 **Stage 0: ground work**
 
-- [ ] 1. `[opus]` Own files per account, own logs, locked price files. R34, R36, R37
+- [ ] 1. `[opus]` Own files per account, own logs, locked price files, the unused table removed, the test that every table is filled. R34, R36, R37, R92
 - [ ] 2. `[sonnet]` Tests stop writing into the real `research/` and `logs/` folders (backlog), so that pages show no invented results
 
 **Stage 1: build and research** (after the strategy backtest, stages 1 and 2)
 
-- [ ] 3. `[sonnet]` `dashboard.py`, application, layout, own database, security of the pages. R1 to R6, R39, R40, R43, R82
-- [ ] 4. `[opus]` Components, definition, and the two classes that trade it. Critical, because they decide what is traded. R60, R62, R63
+- [ ] 3. `[sonnet]` `dashboard.py`, application, layout, own database, security of the pages. R1 to R6, R39, R40, R42, R43, R82
+- [ ] 4. `[opus]` Components, definition, and the two classes that trade it. Critical, because they decide what is traded. With another symbol in conditions, in the backtest and in `live.py`. R60, R62, R63, R83
 - [ ] 5. `[opus]` Same trades in the backtest and through `live.py`; time of one run measured. R60
 - [ ] 6. `[sonnet]` Jobs: queue, progress, stop, recovery. R7, R8
 - [ ] 7. `[sonnet]` Builder: form, checks, text, versions, templates, wishes. R56, R57, R59, R61
-- [ ] 8. `[sonnet]` Data and Strategies pages, preview on the chart. R9, R14, R58
+- [ ] 8. `[sonnet]` Import by provider, prices kept apart, comparison of providers. R88 to R90. Then the Data and Strategies pages, preview on the chart. R9, R14, R58
 - [ ] 9. `[sonnet]` New backtest and Result pages. R10, R11, R67, R68
 - [ ] 10. `[sonnet]` Compare and reference runs. R12
-- [ ] 11. `[sonnet]` Ranges and walk-forward on the live rules, with their pages, and pages for the older tools. R13, R64, R70, R71
+- [ ] 11. `[opus]` Candidate and fingerprint through all steps, search and walk-forward on the live rules. An error here would falsify every later result. R64, R70, R71, R84
+- [ ] 11a. `[sonnet]` The other single steps, the full cycle, and their pages. R13, R85 to R87
 - [ ] 12. `[opus]` Confidence score, overfitting flag, comparison with holding the fund. They decide what may trade. R76, R77, R80
 - [ ] 13. `[sonnet]` The path of section 7 on the Strategies page, criteria from the config, strategies set aside. R69, R74
 - [ ] 14. `[opus]` End to end in a browser, review. **Adam can build, test and compare strategies from here on**
@@ -467,9 +541,11 @@ It is merged into `SystemConfig` at load, so the code behind it keeps reading `e
 
 - [ ] 15. `[opus]` Portfolio file, its merge into the config, and the check at start for changes without a pause. R30, R55, R66
 - [ ] 16. `[opus]` API of `live.py`: token, state, pause, resume, stop. R28, R29, R41, R65
+- [ ] 16a. `[opus]` Check at each start: pause after a difference, result in the API and on the page. R91
 - [ ] 17. `[opus]` Promote page, recheck, start and stop of paper trading, kill switch button. R15 to R27, R33
 - [ ] 18. `[opus]` Telegram in `live.py` and the 11 calls. R44, R47
 - [ ] 19. `[sonnet]` Summaries and the alert for a dead process. R45, R46
+- [ ] 19a. `[opus]` Edge watch written anew and connected, half size and pause. Moved here from stage 3, so that it runs from the first paper trade. R73, R94
 - [ ] 20. `[opus]` End to end, then paper TWS. **A strategy goes from research to paper trading**
 
 **Stage 3: trading pages**
@@ -478,8 +554,8 @@ It is merged into `SystemConfig` at load, so the code behind it keeps reading `e
 - [ ] 22. `[sonnet]` Signals and orders, with log lines. R36
 - [ ] 23. `[opus]` Margin, cash and account value from IBKR in the state API. R75
 - [ ] 24. `[sonnet]` Risk and capital page
-- [ ] 25. `[sonnet]` Nightly backtest, live against expectation, correlation. R50, R51
-- [ ] 26. `[opus]` Drift watch written anew and connected. R73
+- [ ] 25. `[sonnet]` Nightly backtest, live against expectation, correlation, progress of the paper step. R50, R51, R93
+- [ ] 26. `[opus]` Assumed against real prices of a rebalance: connect the monitor that exists. R92
 - [ ] 27. `[sonnet]` Incident reports. R52 to R54
 - [ ] 28. `[opus]` Settings: weights and limits only while paused, apply, undo. R31, R32, R66
 - [ ] 29. `[sonnet]` Logs, database viewer, clean-up
@@ -498,11 +574,13 @@ It is merged into `SystemConfig` at load, so the code behind it keeps reading `e
 | B | How a changed weight or limit is applied | By one button that restarts trading on that account in about a minute, outside the time around the morning run |
 | C | Regression test | Reference runs (R12): mark good runs once, and one button repeats them all and lists every difference |
 | D | Where Telegram comes | In stage 2, together with the first unattended paper trading |
-| E | Extra charts | Both: live against expectation, and how alike the strategies are |
 | F | What the overfitting flag does | A flagged setting cannot be promoted. The search proposes a neighbouring one that is stable |
 | G | Two strategies that want different funds on the same index | The second is refused when it is promoted, with the name of the first. It can be tested and promoted on the fund already in use |
+| H | Prices of other providers in trading | Import files for research now, and trade on IBKR's prices. Databento has no London funds, so it cannot supply CSPX, VUAG or VUSA. A direct connection follows when Adam has a feed that covers what is traded |
+| I | When a strategy gets worse | Half size at the early sign, pause at the loss limit (R73), both without asking first. Adam resumes |
+| J | Positions differ from IBKR at a start | Take over IBKR's figures, pause only the strategies concerned, and alert. The others trade |
 
-**Decided by Adam:** strategies are built from components; weights and limits change only while the affected strategies are paused; only what was tested may trade; walk-forward is required after a search over ranges; paper trading is always required before live; totals and limits in GBP, with a switch to USD; one score on all unseen data; 10 complete paper trades for daily strategies and 3 for weekly ones; one fund per index; bar checks; every result beside holding the fund; size at the start of live trading and the number of matching trades as settings. Deferred by Adam: alerts from outside the PC, backups elsewhere, dividends, delisted shares.
+**Decided by Adam:** strategies are built from components; weights and limits change only while the affected strategies are paused; only what was tested may trade; walk-forward is required after a search over ranges; paper trading is always required before live; totals and limits in GBP, with a switch to USD; one score on all unseen data; the number of paper trades follows from the strategy's own backtest (R93); conditions on another symbol; every step alone or the full cycle; both extra charts (E); one fund per index; bar checks; every result beside holding the fund; size at the start of live trading and the number of matching trades as settings. Deferred by Adam: alerts from outside the PC, backups elsewhere, dividends, delisted shares.
 
 ## 16. Risks
 
@@ -512,5 +590,7 @@ It is merged into `SystemConfig` at load, so the code behind it keeps reading `e
 - **The PC is a single point of failure.** If it is off, stops and targets stay at IBKR, but nothing else runs and no alert is sent. Adam accepts this for now. Live trading is meant to move to a server later.
 - **The builder has limits.** Some ideas will need a new component first. That is by design (R61), and the first weeks will show which ones matter.
 - **Trying many combinations finds luck.** The flag, the score and its stricter mark for each version are the defence. They cannot be perfect: a strategy with a small real edge often fails for lack of evidence, and about 1 worthless one in 20 passes.
-- **No drift watch notices a lost edge quickly.** In a simulation, a strategy whose Sharpe fell from 1 to 0 was paused within a year in 6% of cases, one that fell to -2 in 57%. It catches heavy losses. For the slow ones the chart of live against expectation is the better guide.
+- **A lost edge cannot be seen quickly, so its cost is limited instead.** No measure tried in the simulation sees it early: a strategy whose Sharpe fell from 1 to 0 is paused within a year in 8% of cases. R73 therefore acts on the loss. At 10% volatility a strategy is halved after a fall of about 11% and paused at about 20% of its own capital. With a weight of 10% that is about 2% of the account. For a strategy that starts losing (Sharpe -1), the average loss over three years falls from 30 to 13%, and the worst 5% of cases from 58 to 23%. The price is small: a strategy that still works earns 28 instead of 30% in three years, and 6 in 100 are paused by mistake. The loss limit holds between closes only as well as the stop-loss does, and several strategies can fall together, which is what the daily loss limit and the kill switch are for.
+- **Conditions on another symbol can look into the future** if a closing time is wrong. R83 and its tests are there for that.
+- **Imported prices differ from IBKR's** in adjustment and closing price. That is why the last test runs on IBKR's (R90).
 - **This is a large feature.** Each stage is usable by itself and can be merged and used before the next one starts.

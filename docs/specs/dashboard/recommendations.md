@@ -5,9 +5,9 @@ Status: answered by Adam on 29 December 2026 and now in `spec.md`, whose text co
 | # | Adam's answer | In `spec.md` |
 |---|---|---|
 | R1, R7, R8 | Accepted. The comparison with holding the fund is always shown | R77, R79, R80 |
-| R2 | 10 complete trades for daily strategies, 3 for weekly ones | section 7, R50, R72 |
+| R2 | First 10 complete trades for daily strategies and 3 for weekly ones, then: the number follows from each strategy's backtest | section 7, R50, R72, R93 |
 | R3 | Share and number of trades are settings | R81 |
-| R4 | Asked what changes. In the plan as recommended | R73 |
+| R4 | The risk that a lost edge is noticed late must be addressed before real trading | R73, R94, now with half size and a loss limit |
 | R5 | Only one contract at a time for each unique instrument | R78 |
 | R6 | Agreed, but deferred. Live trading will move to a server in the long run | `docs/backlog.md`, R82 |
 | R9, R10 | Deferred until there are better data feeds | |
@@ -40,7 +40,23 @@ The 35% rule compares with the best result of the search, which is inflated by l
 
 **Drift watch (R4).** `DriftMonitor` measures the spread between groups of 5 trades but compares it with the result of all trades. In a simulation (Sharpe 1, 20 trades a year) a strategy that lost its edge completely reached "pause" in 5% of cases after 20 trades and 0.1% after 50. It also builds one equity point per trade and annualises it as bars, by default 5-minute bars, so its Sharpe is not comparable with the backtest's.
 
-The new watch, with limits set for a year of daily looks at a strategy with a Sharpe of 1: warned 5% and paused 1% if it still works; 18 and 6% if the Sharpe fell to 0; 48 and 24% at -1; 81 and 57% at -2; almost always at -4. A plain daily 1% limit would pause 8% of healthy strategies in a year.
+The first version of the new watch, with limits set for a year of daily looks at a strategy with a Sharpe of 1: warned 5% and paused 1% if it still works; 18 and 6% if the Sharpe fell to 0; 48 and 24% at -1; 81 and 57% at -2; almost always at -4. A plain daily 1% limit would pause 8% of healthy strategies in a year.
+
+**What a lost edge costs (R4, second version).** 5,000 simulated strategies with a Sharpe of 1, 10% volatility, large single days (Student t, 5 degrees of freedom), three years. The edge is lost on day 1. The fall is measured from the highest point of the last 252 sessions. Limits from the strategies that still work: 10.8% (20 of 100 reach it in a year) and 19.6% (1 of 100). Result over three years in % of the strategy's capital, average and worst 5%:
+
+| Sharpe becomes | Nothing done | Pause only | Half size, then pause | Paused in 1 / 3 years |
+|---|---|---|---|---|
+| 1 (still works) | 30 / 2 | 30 / -3 | 28 / -4 | 1 / 6% |
+| 0.5 | 15 / -13 | 14 / -17 | 13 / -14 | 3 / 17% |
+| 0 | 0 / -28 | 0 / -21 | 0 / -18 | 8 / 35% |
+| -1 | -30 / -58 | -17 / -28 | -13 / -23 | 32 / 82% |
+| -2 | -60 / -88 | -19 / -26 | -15 / -21 | 69 / 99% |
+
+Other measures (sum of shortfalls, result of the last 60 days) find it no sooner at the same rate of false alarms. In the simulation the true Sharpe is known. In practice the limits come from the unseen days, which are only an estimate.
+
+**Paper trades (R2, second version).** Chance that at least one of the trades shows a fault that affects a quarter of all trades: 58% with 3 trades, 94% with 10. To show with 95% confidence, in 80% of cases, that trades make money at all takes about 70, 150 or 620 trades if the average trade earns 0.3, 0.2 or 0.1 of its standard deviation. Paper trading is therefore a test of the execution, and of large differences only.
+
+**Import (R88 to R90).** Tried with `research.py ingest` on invented files. Databento with text times and decimal prices: imported once `--timestamp-col ts_event` is given. Databento's raw form (prices as whole numbers in billionths, times in nanoseconds): refused. Two symbols in one file: mixed into one series without a warning. A file with `Adj Close`: all 150 bars before a split dropped. Databento covers US shares and futures, but no London shares or funds ([datasets](https://databento.com/docs/datasets.md)). Its closing prices are not adjusted ([closing prices](https://databento.com/docs/examples/equities/closing-prices)), and its daily bars are cut at midnight UTC ([bars](https://databento.com/docs/schemas/ohlcv.md)).
 
 **Exposure (R5).** Gate 6 adds up exposure per symbol. VUAG, CSPX and VUSA are three symbols and may hold 30% each.
 
