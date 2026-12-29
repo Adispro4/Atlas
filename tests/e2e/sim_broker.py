@@ -29,7 +29,7 @@ from zoneinfo import ZoneInfo
 
 from ibapi.client import EClient
 from ibapi.commission_and_fees_report import CommissionAndFeesReport
-from ibapi.common import BarData
+from ibapi.common import BarData, HistoricalSession
 from ibapi.contract import Contract, ContractDetails
 from ibapi.execution import Execution
 from ibapi.order_state import OrderState
@@ -291,6 +291,9 @@ class SimBroker:
     ) -> None:
         if self.faults.ignore_history:
             return
+        if whatToShow == "SCHEDULE":
+            self._send(client, "historicalSchedule", reqId, "", "", "US/Eastern", self._past_sessions(durationStr))
+            return
         rows = self.bars.get(contract.symbol)
         if not rows or barSizeSetting != "1 day":
             self._send(client, "error", reqId, 0, 162, "Historical Market Data Service error message: no data")
@@ -304,6 +307,25 @@ class SimBroker:
             bar.barCount = 100
             self._send(client, "historicalData", reqId, bar)
         self._send(client, "historicalDataEnd", reqId, "", "")
+
+    def _past_sessions(self, duration: str) -> list[HistoricalSession]:
+        count, unit = duration.split()
+        assert unit == "D", f"SCHEDULE asked for {duration}"
+        today = datetime.now(ET).date()
+        sessions = []
+        for back in range(int(count), -1, -1):
+            day = today - timedelta(days=back)
+            if self.trades_on(day):
+                session = HistoricalSession()
+                session.refDate = day.strftime("%Y%m%d")
+                session.startDateTime = f"{day:%Y%m%d}-09:30:00"
+                session.endDateTime = f"{day:%Y%m%d}-16:00:00"
+                sessions.append(session)
+        return sessions
+
+    def trades_on(self, day: date) -> bool:
+        """Whether the market opens on *day*."""
+        return day.weekday() < 5 and day not in self.holidays  # up to Friday
 
     def _req_mkt_data(self, client: Any, req_id: int, *_args: Any) -> None:
         self._send(client, "error", req_id, 0, 10089, "Requested market data requires additional subscription for API.")
@@ -609,7 +631,7 @@ class SimBroker:
         for offset in range(days):
             day = today + timedelta(days=offset)
             stamp = day.strftime("%Y%m%d")
-            if day.weekday() >= 5 or day in self.holidays:  # from Saturday
+            if not self.trades_on(day):
                 parts.append(f"{stamp}:CLOSED")
             else:
                 closes = time(13, 0) if day in self.half_days else time(16, 0)
@@ -621,7 +643,7 @@ class SimBroker:
         rows = []
         day = last
         for close in reversed(closes):
-            while day.weekday() >= 5 or day in self.holidays:  # from Saturday
+            while not self.trades_on(day):
                 day -= timedelta(days=1)
             rows.append((day, close, close * 1.01, close * 0.99, close, 1_000_000.0))
             day -= timedelta(days=1)

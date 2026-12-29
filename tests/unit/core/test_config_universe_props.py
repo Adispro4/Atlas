@@ -26,11 +26,11 @@ def test_property_15_wake_before_deadline(
     deadline_h: int,
     deadline_m: int,
 ) -> None:
-    """ConfigurationError raised iff wake >= deadline (string comparison).
+    """ConfigurationError raised iff wake >= deadline (string comparison), or the deadline is after 09:25.
 
     Generates random HH:MM pairs and verifies that:
-      - wake < deadline → construction succeeds
-      - wake >= deadline → ConfigurationError raised
+      - wake < deadline <= 09:25 → construction succeeds
+      - anything else → ConfigurationError raised
     """
     wake = f"{wake_h:02d}:{wake_m:02d}"
     deadline = f"{deadline_h:02d}:{deadline_m:02d}"
@@ -49,7 +49,7 @@ def test_property_15_wake_before_deadline(
         assume(False)
     eod_refresh = f"{eod_h:02d}:{eod_m:02d}"
 
-    should_fail = wake >= deadline
+    should_fail = wake >= deadline or deadline > "09:25"
 
     if should_fail:
         try:

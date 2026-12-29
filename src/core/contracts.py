@@ -45,6 +45,8 @@ class EquityContract(BaseModel):
     symbol: str = Field(min_length=1, max_length=10)
     exchange: str = Field(default="SMART", min_length=1)
     currency: str = Field(default="USD", min_length=3, max_length=3, pattern=r"^[A-Z]{3}$")
+    primary_exchange: str = ""
+    """Listing exchange, such as ``NASDAQ``. Tells apart companies that share a ticker."""
 
     def to_ibapi_contract(self) -> object:
         """Construct an ibapi Contract object for this equity.
@@ -60,6 +62,7 @@ class EquityContract(BaseModel):
         c.secType = self.sec_type
         c.exchange = self.exchange
         c.currency = self.currency
+        c.primaryExchange = self.primary_exchange
         return c
 
 

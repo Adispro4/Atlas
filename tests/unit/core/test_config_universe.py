@@ -34,8 +34,8 @@ from src.core.errors import ConfigurationError
 def _exec_cfg(**overrides: object) -> ExecutionConfig:
     """Build an ExecutionConfig with universe-safe defaults, overridable per-field."""
     defaults: dict[str, object] = {
-        "daily_wake_time_et": "15:30",
-        "order_submission_deadline_et": "15:55",
+        "daily_wake_time_et": "09:00",
+        "order_submission_deadline_et": "09:20",
         "eod_refresh_time_et": "16:30",
         "eod_refresh_retry_time_et": "08:00",
         "eod_refresh_retry_enabled": True,
@@ -54,9 +54,9 @@ class TestUniverseConfigDefaults:
         """ExecutionConfig() with no args must succeed (backward compat)."""
         cfg = ExecutionConfig()
         assert cfg.universe_strategies == []
-        assert cfg.daily_wake_time_et == "15:30"
+        assert cfg.daily_wake_time_et == "09:00"
         assert cfg.weekly_rebalance_day == 0
-        assert cfg.order_submission_deadline_et == "15:55"
+        assert cfg.order_submission_deadline_et == "09:20"
         assert cfg.eod_refresh_time_et == "16:30"
         assert cfg.eod_refresh_enabled is True
         assert cfg.snapshot_timeout_sec == 10
@@ -92,29 +92,33 @@ class TestUniverseTimeOrdering:
     def test_wake_after_deadline_raises(self) -> None:
         """daily_wake_time_et >= order_submission_deadline_et → ConfigurationError."""
         with pytest.raises(ConfigurationError, match="strictly before"):
-            _exec_cfg(daily_wake_time_et="16:00", order_submission_deadline_et="15:55")
+            _exec_cfg(daily_wake_time_et="16:00", order_submission_deadline_et="09:20")
 
     def test_wake_equal_to_deadline_raises(self) -> None:
         """Exact equality is also a violation (not strictly before)."""
         with pytest.raises(ConfigurationError, match="strictly before"):
-            _exec_cfg(daily_wake_time_et="15:55", order_submission_deadline_et="15:55")
+            _exec_cfg(daily_wake_time_et="09:20", order_submission_deadline_et="09:20")
 
     def test_eod_refresh_before_deadline_raises(self) -> None:
         """eod_refresh_time_et <= order_submission_deadline_et → ConfigurationError."""
         with pytest.raises(ConfigurationError, match="strictly after"):
-            _exec_cfg(eod_refresh_time_et="15:00", order_submission_deadline_et="15:55")
+            _exec_cfg(eod_refresh_time_et="09:10", order_submission_deadline_et="09:20")
 
     def test_eod_refresh_equal_to_deadline_raises(self) -> None:
         """Exact equality is also a violation (not strictly after)."""
         with pytest.raises(ConfigurationError, match="strictly after"):
-            _exec_cfg(eod_refresh_time_et="15:55", order_submission_deadline_et="15:55")
+            _exec_cfg(eod_refresh_time_et="09:20", order_submission_deadline_et="09:20")
+
+    def test_deadline_too_close_to_the_opening_auction_raises(self) -> None:
+        with pytest.raises(ConfigurationError, match="opening auction"):
+            _exec_cfg(order_submission_deadline_et="09:26")
 
     def test_retry_after_wake_raises_when_enabled(self) -> None:
         """eod_refresh_retry_time_et >= daily_wake_time_et when retry enabled → error."""
         with pytest.raises(ConfigurationError, match="strictly before"):
             _exec_cfg(
                 eod_refresh_retry_time_et="16:00",
-                daily_wake_time_et="15:30",
+                daily_wake_time_et="09:00",
                 eod_refresh_retry_enabled=True,
             )
 
@@ -122,8 +126,8 @@ class TestUniverseTimeOrdering:
         """Exact equality for retry vs wake is also a violation."""
         with pytest.raises(ConfigurationError, match="strictly before"):
             _exec_cfg(
-                eod_refresh_retry_time_et="15:30",
-                daily_wake_time_et="15:30",
+                eod_refresh_retry_time_et="09:00",
+                daily_wake_time_et="09:00",
                 eod_refresh_retry_enabled=True,
             )
 
@@ -131,7 +135,7 @@ class TestUniverseTimeOrdering:
         """When retry is disabled, ordering constraint is not checked."""
         cfg = _exec_cfg(
             eod_refresh_retry_time_et="16:00",
-            daily_wake_time_et="15:30",
+            daily_wake_time_et="09:00",
             eod_refresh_retry_enabled=False,
         )
         assert cfg.eod_refresh_retry_time_et == "16:00"
@@ -139,12 +143,12 @@ class TestUniverseTimeOrdering:
     def test_valid_ordering_accepted(self) -> None:
         """A valid ordering passes without error."""
         cfg = _exec_cfg(
-            daily_wake_time_et="15:30",
-            order_submission_deadline_et="15:55",
+            daily_wake_time_et="09:00",
+            order_submission_deadline_et="09:20",
             eod_refresh_time_et="16:30",
             eod_refresh_retry_time_et="08:00",
         )
-        assert cfg.daily_wake_time_et == "15:30"
+        assert cfg.daily_wake_time_et == "09:00"
 
 
 class TestUniverseTimeFormat:

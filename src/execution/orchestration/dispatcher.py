@@ -34,6 +34,8 @@ if TYPE_CHECKING:
     from src.core.types import NotifierProtocol
     from src.data.live.feed_manager import FeedManager
     from src.execution.orchestration.capital import CapitalAllocator
+    from src.execution.orchestration.daily_runner import DailyRunner
+    from src.execution.orchestration.instruments import Instrument
     from src.execution.orders.execution import ExecutionManager
     from src.execution.orders.ranking import SignalRanker
     from src.execution.state.state import StatePersistence
@@ -478,6 +480,11 @@ Matches ``DURATION_STR_MAP`` in ``src/core/const.py`` for the six standard
 timeframes.
 """
 
+_DAILY_TIMEFRAME = "1 day"
+
+_INTRADAY_ENABLED: bool = False
+"""Deferred until there is a paid data subscription (docs/backlog.md, "Live path faults")."""
+
 _ET = ZoneInfo("US/Eastern")
 """Eastern Time zone for no-fly zone and daily strategy scheduling."""
 
@@ -503,9 +510,9 @@ class _ActiveStrategy:
     budget_enforcer: ComputationBudgetEnforcer | None = None
     bars_delivered: int = 0
     data_exception_counter: int = 0
-    has_waked_today: bool = False
     rolling_window: collections.deque[dict[str, Any]] | None = None
     con_id: int = 0
+    instrument: Instrument | None = None
 
 
 # ── Pure helper functions (no dispatcher dependency) ─────────────────────────
@@ -573,15 +580,6 @@ def _check_no_fly_zone(timeframe: str, now_utc: datetime) -> bool:
     nfz_end = now_et.replace(hour=16, minute=0, second=0, microsecond=0)
 
     return not (nfz_start <= now_et < nfz_end)
-
-
-def _is_trading_day(date: datetime) -> bool:
-    """Return ``True`` if *date* falls on a weekday (Mon-Fri).
-
-    Holiday detection is deferred.  This check prevents daily strategy
-    wakes on Saturday (weekday=5) and Sunday (weekday=6).
-    """
-    return date.weekday() < 5  # noqa: PLR2004
 
 
 def _compute_next_bar_boundary(timeframe: str, now_utc: datetime) -> datetime:
@@ -699,7 +697,10 @@ class StrategyDispatcher:
         notifier: NotifierProtocol | None = None,
         theoretical_monitor: TheoreticalPerformanceMonitor | None = None,
         signal_ranker: SignalRanker | None = None,
+        daily_runner: DailyRunner | None = None,
     ) -> None:
+        self._daily_runner = daily_runner
+        self._daily_task: asyncio.Task[None] | None = None
         self._config = context.config
         self._context = context
         self._feed_manager = feed_manager
@@ -1203,16 +1204,22 @@ class StrategyDispatcher:
             )
             return
 
-        # ── Step 7: DB state check ───────────────────────────────────
-        try:
-            db_state = self._state_persistence.get_state(strat_name)
-        except KeyError:
-            db_state = None
-
-        if db_state == "disabled":
-            logger.warning(
-                "Strategy '%s' is disabled — skipping activation",
+        # ── Step 7: Timeframe and instrument ─────────────────────────
+        instrument: Instrument | None = None
+        if strat_timeframe == _DAILY_TIMEFRAME:
+            if self._daily_runner is None:
+                logger.error("Strategy '%s' has no daily runner", strat_name, extra=_STRATEGY_DOMAIN)
+                return
+            stop = [event for event in (self._kill_switch_event, self._shutdown_event) if event is not None]
+            instrument = await self._daily_runner.find_instrument(strat_name, *stop)
+            if instrument is None:
+                return
+        elif not _INTRADAY_ENABLED:
+            logger.error(
+                "Strategy '%s' is not activated: intraday trading ('%s') is deferred. Only '%s' strategies run live.",
                 strat_name,
+                strat_timeframe,
+                _DAILY_TIMEFRAME,
                 extra=_STRATEGY_DOMAIN,
             )
             return
@@ -1221,14 +1228,18 @@ class StrategyDispatcher:
         self._check_backtest_timing_warning(strat_name)
 
         # ── Step 8: Register + transition to active ──────────────────
-        self._state_persistence.register_strategy(strat_name, "promoted")
-        self._state_persistence.transition_state(strat_name, "active", reason="dispatcher_activation")
+        if not self._state_persistence.activate_strategy(strat_name):
+            return
 
         # ── Step 9: Register in execution manager ────────────────────
         self._execution_manager.register_strategy(strat_name, strategy_instance)
 
         # ── Step 10: Resolve and persist dispatch mode ───────────────
-        dispatch_mode = _resolve_dispatch_mode(strat_name, strat_timeframe, self._config.execution)
+        dispatch_mode = (
+            "historical_wake"  # daily strategies never need live quotes
+            if instrument is not None
+            else _resolve_dispatch_mode(strat_name, strat_timeframe, self._config.execution)
+        )
         self._state_persistence.update_dispatch_mode(strat_name, dispatch_mode)
 
         # ── Step 11: Build budget enforcer ───────────────────────────
@@ -1247,7 +1258,7 @@ class StrategyDispatcher:
         if dispatch_mode == "tick":
             consumer_queue = asyncio.Queue()
 
-        contract = getattr(strategy_instance, "contract", None)
+        contract = instrument.model if instrument is not None else getattr(strategy_instance, "contract", None)
 
         active = _ActiveStrategy(
             name=strat_name,
@@ -1259,6 +1270,7 @@ class StrategyDispatcher:
             budget_enforcer=enforcer,
             consumer_queue=consumer_queue,
             con_id=getattr(contract, "conId", 0) if contract else 0,
+            instrument=instrument,
         )
 
         # ── Step 13: Subscribe to FeedManager (Mode A) ───────────────
@@ -1283,7 +1295,7 @@ class StrategyDispatcher:
         # ── Step 13b: Pacing feasibility check (Mode B) ──────────────
         if (
             dispatch_mode == "historical_wake"
-            and strat_timeframe != "1 day"
+            and strat_timeframe != _DAILY_TIMEFRAME
             and not self.check_pacing_feasibility(strat_timeframe)
         ):
             logger.error(
@@ -1297,9 +1309,7 @@ class StrategyDispatcher:
         # ── Step 14: Start dispatch task in TaskGroup ────────────────
         if dispatch_mode == "tick":
             active.task = task_group.create_task(self._dispatch_mode_a_loop(active))
-        elif strat_timeframe == "1 day":
-            active.task = task_group.create_task(self._dispatch_daily_loop(active))
-        else:
+        elif strat_timeframe != _DAILY_TIMEFRAME:
             active.task = task_group.create_task(self._dispatch_mode_b_loop(active))
 
         self._active_strategies[strat_name] = active
@@ -1384,7 +1394,7 @@ class StrategyDispatcher:
 
         Steps:
           (a) Transition DB state to ``"isolated"``.
-          (b) Cancel all open orders for this strategy.
+          (b) Cancel the strategy's working entries. Stops and targets stay.
           (c) Unsubscribe from FeedManager (Mode A) / no-op (Mode B).
           (d) Deregister from execution manager.
           (e) Log CRITICAL with reason and strategy name.
@@ -1470,11 +1480,10 @@ class StrategyDispatcher:
         self._active_strategies.pop(active.name, None)
 
     async def cancel_strategy_orders(self, strategy_name: str) -> None:
-        """Cancel all open orders for a strategy by querying the audit DB.
+        """Cancel a strategy's working orders, except the stops and targets of its positions.
 
-        Opens a connection to ``audit.sqlite``, queries for orders with
-        status ``SUBMITTED`` or ``PARTIAL_FILL``, and calls
-        ``gateway.cancel_order()`` for each.
+        An isolated strategy keeps its positions, so they must keep their
+        protection. Orders are read from ``audit.sqlite``.
         """
         import sqlite3
 
@@ -1494,7 +1503,8 @@ class StrategyDispatcher:
             try:
                 rows = conn.execute(
                     "SELECT order_id FROM order_audit "
-                    "WHERE strategy_name = ? AND status IN ('SUBMITTED', 'PARTIAL_FILL')",
+                    "WHERE strategy_name = ? AND status IN ('SUBMITTED', 'PARTIAL_FILL') "
+                    "AND COALESCE(parent_id, 0) = 0",
                     (strategy_name,),
                 ).fetchall()
             finally:
@@ -1789,159 +1799,6 @@ class StrategyDispatcher:
                 extra=_STRATEGY_DOMAIN,
             )
 
-    async def _dispatch_daily_loop(self, active: _ActiveStrategy) -> None:  # noqa: PLR0912, PLR0915
-        """Scheduled-wake loop for daily strategies.
-
-        Wakes at 15:50 US/Eastern each trading day, fetches yesterday's
-        daily bar, dispatches once, then sleeps until the next trading day.
-        Skips weekends.  Prevents double-wake via ``has_waked_today``.
-        """
-        fetcher = _HistoricalBarFetcher(
-            self._gateway,
-            self._context.request_id_dispenser,
-            self._gateway_queue,
-        )
-
-        try:
-            while not self._kill_switch_event.is_set():
-                # Compute next wake time: 15:50:00 US/Eastern
-                now_utc = datetime.now(UTC)
-                now_et = now_utc.astimezone(_ET)
-
-                # Target: 15:50 ET today (or tomorrow if past 15:50)
-                wake_et = now_et.replace(hour=15, minute=50, second=0, microsecond=0)
-                if now_et >= wake_et:
-                    # Already past wake time today — schedule for tomorrow
-                    wake_et += timedelta(days=1)
-
-                # Skip weekends
-                while not _is_trading_day(wake_et):
-                    wake_et += timedelta(days=1)
-                    logger.info(
-                        "Strategy '%s' daily: skipping non-trading day %s",
-                        active.name,
-                        wake_et.strftime("%Y-%m-%d %A"),
-                        extra=_STRATEGY_DOMAIN,
-                    )
-
-                wake_utc = wake_et.astimezone(UTC)
-                sleep_seconds = (wake_utc - datetime.now(UTC)).total_seconds()
-                if sleep_seconds > 0:
-                    await asyncio.sleep(sleep_seconds)
-
-                if self._kill_switch_event.is_set():
-                    break
-
-                # Check for double-wake
-                if active.has_waked_today:
-                    logger.debug(
-                        "Strategy '%s' daily: already waked today — sleeping until tomorrow",
-                        active.name,
-                        extra=_STRATEGY_DOMAIN,
-                    )
-                    # Sleep until midnight UTC to reset
-                    midnight_utc = (datetime.now(UTC) + timedelta(days=1)).replace(
-                        hour=0,
-                        minute=0,
-                        second=0,
-                        microsecond=0,
-                    )
-                    await asyncio.sleep((midnight_utc - datetime.now(UTC)).total_seconds())
-                    active.has_waked_today = False
-                    continue
-
-                # Fetch daily bars — yesterday's completed bar only
-                try:
-                    bars = await fetcher.fetch_bars(
-                        contract=active.contract,
-                        bar_size_setting="1 day",
-                        duration_str="5 D",  # Fetch ~5 days to ensure we get yesterday
-                        use_rth=1,
-                    )
-                except (TimeoutError, Exception):
-                    active.data_exception_counter += 1
-                    logger.warning(
-                        "Strategy '%s' daily: bar fetch failed (exception %d/%d)",
-                        active.name,
-                        active.data_exception_counter,
-                        self._DATA_EXCEPTION_THRESHOLD,
-                        extra=_DATA_DOMAIN,
-                    )
-                    if active.data_exception_counter >= self._DATA_EXCEPTION_THRESHOLD:
-                        await self._isolate_strategy(active, "consecutive_data_exceptions")
-                        return
-                    active.has_waked_today = True
-                    continue
-
-                # Filter out today's bar (lookahead prevention)
-                today_date = datetime.now(UTC).date()
-                daily_bars = [b for b in bars if _validate_bar(b) and _bar_date(b) < today_date]
-
-                # Build rolling window
-                if active.rolling_window is None:
-                    active.rolling_window = collections.deque(
-                        maxlen=active.min_warmup_bars + 50,
-                    )
-
-                existing_timestamps = {b.get("timestamp") for b in active.rolling_window}
-                for bar in daily_bars:
-                    if bar.get("timestamp") not in existing_timestamps:
-                        active.rolling_window.append(bar)
-                        existing_timestamps.add(bar.get("timestamp"))
-
-                # Build DataFrame
-                import pandas as pd
-
-                if active.rolling_window:
-                    records = list(active.rolling_window)
-                    df = pd.DataFrame(records)
-                    if "timestamp" in df.columns:
-                        df = df.set_index("timestamp")
-                        df.index = pd.DatetimeIndex(df.index, tz=UTC)
-                else:
-                    df = pd.DataFrame(
-                        columns=["open", "high", "low", "close", "volume", "synthetic"],
-                    )
-
-                # Fetch snapshot price
-                last_price: float | None = None
-                try:
-                    last_price = await fetcher.fetch_snapshot_price(active.contract)
-                except Exception:
-                    logger.warning(
-                        "Strategy '%s' daily: snapshot price failed",
-                        active.name,
-                        extra=_DATA_DOMAIN,
-                    )
-
-                if last_price is None and active.rolling_window:
-                    last_price = active.rolling_window[-1].get("close")
-
-                # Dispatch
-                bar_close_time = datetime.now(UTC)
-                await self._dispatch_bar(active, bar_close_time, df, last_price)
-
-                active.has_waked_today = True
-
-                # Reset at midnight UTC
-                midnight_utc = (datetime.now(UTC) + timedelta(days=1)).replace(
-                    hour=0,
-                    minute=0,
-                    second=0,
-                    microsecond=0,
-                )
-                remaining = (midnight_utc - datetime.now(UTC)).total_seconds()
-                if remaining > 0:
-                    await asyncio.sleep(remaining)
-                active.has_waked_today = False
-
-        except asyncio.CancelledError:
-            logger.debug(
-                "Strategy '%s' daily dispatch loop cancelled",
-                active.name,
-                extra=_STRATEGY_DOMAIN,
-            )
-
     def check_pacing_feasibility(self, timeframe: str) -> bool:
         """Check if adding another Mode B strategy at this timeframe is feasible.
 
@@ -2044,6 +1901,13 @@ class StrategyDispatcher:
             async with asyncio.TaskGroup() as tg:
                 await self._activate_strategies(tg)
 
+                if self._daily_runner is not None:
+                    self._daily_task = tg.create_task(
+                        self._daily_runner.run(
+                            self._active_strategies, self._dispatch_bar, self._kill_switch_event, shutdown_event
+                        )
+                    )
+
                 if not self._active_strategies:
                     logger.info(
                         "No strategies activated — dispatcher will await shutdown",
@@ -2079,18 +1943,7 @@ class StrategyDispatcher:
                         extra=_STRATEGY_DOMAIN,
                     )
 
-                # Cancel all strategy dispatch tasks
-                for name, active in list(self._active_strategies.items()):
-                    if active.task is not None:
-                        active.task.cancel()
-                        try:
-                            await active.task
-                        except asyncio.CancelledError:
-                            logger.debug(
-                                "Strategy '%s' task cancelled during shutdown",
-                                name,
-                                extra=_STRATEGY_DOMAIN,
-                            )
+                await self._cancel_tasks()
 
         except* Exception as eg:
             # TaskGroup collects exceptions from child tasks
@@ -2105,20 +1958,22 @@ class StrategyDispatcher:
         self._active_strategies.clear()
         logger.info("StrategyDispatcher stopped", extra=_STRATEGY_DOMAIN)
 
+    async def _cancel_tasks(self) -> None:
+        """Stop every strategy, and the runner of daily strategies."""
+        if self._daily_task is not None:
+            self._daily_task.cancel()
+        for name, active in list(self._active_strategies.items()):
+            if active.task is not None:
+                active.task.cancel()
+                try:
+                    await active.task
+                except asyncio.CancelledError:
+                    logger.debug("Strategy '%s' task cancelled during shutdown", name, extra=_STRATEGY_DOMAIN)
+
     @staticmethod
     async def _wait_for_event(event: asyncio.Event) -> None:
         """Await an asyncio.Event — used as a waiter task for asyncio.wait()."""
         await event.wait()
-
-
-def _bar_date(bar: dict[str, Any]) -> datetime.date:  # type: ignore[name-defined]
-    """Extract the date from a bar's timestamp, handling both datetime and int epoch."""
-    ts = bar.get("timestamp")
-    if isinstance(ts, datetime):
-        return ts.date()
-    if isinstance(ts, int | float):
-        return datetime.fromtimestamp(ts, tz=UTC).date()
-    return datetime.now(UTC).date()
 
 
 def _validate_bar(bar: dict[str, Any]) -> bool:

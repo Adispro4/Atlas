@@ -17,6 +17,9 @@ _REGULAR_CLOSE = time(16, 0)
 _RANGE = re.compile(r"(\d{8}:\d{4})-(\d{8}:\d{4})")
 _CLOSED_DAY = re.compile(r"(\d{8}):CLOSED")
 
+MARKET_SYMBOL = "SPY"
+"""Its hours stand for every symbol without hours of its own: US stocks share one calendar."""
+
 type Session = tuple[datetime, datetime]
 """Open and close of one day, in UTC."""
 
@@ -72,11 +75,12 @@ class TradingHours:
 
     def knows(self, symbol: str, day: date) -> bool:
         """Whether IBKR has said if *symbol* trades on *day*."""
-        return day in self._known_days.get(symbol, set())
+        return day in self._known_days.get(symbol, set()) or day in self._known_days.get(MARKET_SYMBOL, set())
 
     def session(self, symbol: str, day: date) -> Session | None:
         """Regular open and close on *day*, or ``None`` if closed or unknown."""
-        return self._sessions.get(symbol, {}).get(day)
+        source = symbol if day in self._known_days.get(symbol, set()) else MARKET_SYMBOL
+        return self._sessions.get(source, {}).get(day)
 
     def is_within_rth(self, symbol: str, now_utc: datetime) -> bool:
         """Whether regular trading is open now. ``False`` if the hours are unknown."""

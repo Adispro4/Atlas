@@ -530,6 +530,20 @@ class UniverseBracketOverrideConfig(BaseModel):
     take_profit_atr_multiplier: float = Field(default=3.0, gt=0.0)
 
 
+_LATEST_ORDER_DEADLINE_ET: str = "09:25"
+
+
+class InstrumentConfig(BaseModel):
+    """The US stock or ETF that a single-symbol strategy trades, and how often it runs."""
+
+    model_config = {"frozen": True, "extra": "forbid"}
+
+    symbol: str = Field(min_length=1, max_length=10, pattern=r"^[A-Z0-9][A-Z0-9. ]*$")
+    primary_exchange: str = ""
+    """Listing exchange, such as ``NASDAQ``, ``NYSE`` or ``ARCA``. Needed if IBKR finds several matches."""
+    schedule: Literal["daily", "weekly"] = "daily"
+
+
 class ExecutionConfig(BaseModel):
     """Order execution lifecycle configuration."""
 
@@ -550,6 +564,9 @@ class ExecutionConfig(BaseModel):
     strategies: list[str] = Field(default_factory=list)
     """Ordered list of strategy names to activate.  Empty → dispatcher idles."""
 
+    instruments: dict[str, InstrumentConfig] = Field(default_factory=dict)
+    """What each entry of ``strategies`` trades. A strategy without one is not activated."""
+
     mode_b_mtm_snapshots: bool = True
     """If *True*, Mode B fetches snapshot prices for mark-to-market.
     Falls back to the latest bar close if snapshot fails.
@@ -557,9 +574,11 @@ class ExecutionConfig(BaseModel):
 
     # ── Universe strategy fields (Feature 8.2) ───────────────────────
     universe_strategies: list[str] = Field(default_factory=list)
-    daily_wake_time_et: str = Field(default="15:30")
+    daily_wake_time_et: str = Field(default="09:00")
+    """When daily and weekly strategies run, before that day's open."""
     weekly_rebalance_day: int = Field(default=0, ge=0, le=4)
-    order_submission_deadline_et: str = Field(default="15:55")
+    order_submission_deadline_et: str = Field(default="09:20")
+    """No strategy order for the open is sent after this. A missed run is skipped."""
     eod_refresh_time_et: str = Field(default="16:30")
     eod_refresh_enabled: bool = True
     snapshot_timeout_sec: int = Field(default=10, ge=1)
@@ -606,7 +625,8 @@ class ExecutionConfig(BaseModel):
         (d) All four *_et time fields must match HH:MM 24-hour format.
         (e) Each universe_strategies name must be a valid snake_case identifier
             with no path separators.
-        (a) daily_wake_time_et must be strictly before order_submission_deadline_et.
+        (a) daily_wake_time_et must be strictly before order_submission_deadline_et,
+            which must leave time before the opening auction.
         (b) eod_refresh_time_et must be strictly after order_submission_deadline_et.
         (c) When eod_refresh_retry_enabled, eod_refresh_retry_time_et must be
             strictly before daily_wake_time_et.
@@ -653,6 +673,13 @@ class ExecutionConfig(BaseModel):
                 f"execution.eod_refresh_retry_time_et ('{self.eod_refresh_retry_time_et}') "
                 f"must be strictly before daily_wake_time_et "
                 f"('{self.daily_wake_time_et}') when eod_refresh_retry_enabled is True"
+            )
+
+        if self.order_submission_deadline_et > _LATEST_ORDER_DEADLINE_ET:
+            raise ConfigurationError(
+                f"execution.order_submission_deadline_et ('{self.order_submission_deadline_et}') "
+                f"must not be after {_LATEST_ORDER_DEADLINE_ET}, because exchanges stop taking "
+                "orders for the opening auction shortly after that"
             )
 
         return self

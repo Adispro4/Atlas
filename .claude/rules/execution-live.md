@@ -37,7 +37,7 @@ paths:
 
 ### Isolation Protocol (atomic sequence)
 1. **Pause** → state = `isolated`. No new signals.
-2. **Cancel** → `cancelOrder()` for ALL open orders (matched by PermId from virtual ledger).
+2. **Cancel** → `cancelOrder()` for the strategy's entry orders. Stops and targets stay: a position never goes without its stop, also while its strategy is isolated.
 3. **Remove** → Unsubscribe strategy queue from dispatcher.
 4. **Log** → `[STRATEGY.EXEC] CRITICAL` with reason, positions.
 5. **Notify** → HIGH-priority alert.
@@ -54,6 +54,7 @@ paths:
 - Other strategies continue unaffected.
 - 3rd isolation in same session → auto-transition to `disabled`.
 - Isolated strategy positions remain tracked in virtual ledger + risk-monitored.
+- A restart activates only new strategies, strategies that a normal shutdown paused, and strategies that a crash left active. Any other paused or isolated strategy stays stopped until the operator runs `python live.py resume --strategy NAME`. A disabled one never comes back.
 
 ---
 
@@ -125,13 +126,13 @@ Only the lockfile is built today. The pipe and socket triggers are still planned
 | Session Open | 09:30–09:35 | OFF | None (configurable) |
 | Session Close | 15:55–16:00 | ON | 1-min through 4-hour entries |
 
-- Daily strategies EXEMPT from session-close (wake at 15:50, before no-fly).
+- Daily and weekly strategies are exempt: they run before the open.
+- Intraday strategies are deferred until a real-time data subscription exists. The dispatcher refuses to activate them (`_INTRADAY_ENABLED`).
 - Exit orders (stops, take-profits) always permitted through no-fly zones.
 - Convert boundaries to UTC internally.
 
 ### Universe Strategy Scheduling (Phase 8)
-- Universe strategies use scheduled-wake model (same pattern as Daily strategies).
-- Rebalance wake times: daily=15:50 ET, weekly=Monday 09:35 ET, monthly=first trading day 09:35 ET (all configurable).
+- Universe strategies run on the same mornings and times as daily strategies (`data-pipeline.md` §15), daily, weekly or monthly.
 - Signal freshness window: N/A — `generate_portfolio()` is called at wake time and orders submitted immediately.
 - Session-close no-fly zone: universe strategy rebalance orders EXEMPT (same as Daily strategies).
 - No live market data feed required — universe strategies consume EOD data from ParquetStore.

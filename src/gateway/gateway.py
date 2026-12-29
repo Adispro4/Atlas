@@ -181,6 +181,7 @@ KNOWN_EVENT_TYPES: frozenset[str] = frozenset(
         # Contract events
         "contract_details",
         "contract_details_end",
+        "historical_schedule",
         # System events
         "heartbeat_timeout",
         "kill_switch_activated",
@@ -243,6 +244,7 @@ _EVENT_TYPE_TO_MODEL: dict[str, type[BaseGatewayEvent]] = {
     "current_time": CurrentTimeEvent,
     "contract_details": ContractDetailsEvent,
     "contract_details_end": BaseGatewayEvent,
+    "historical_schedule": BaseGatewayEvent,
     "heartbeat_timeout": HeartbeatTimeoutEvent,
     "kill_switch_activated": KillSwitchEvent,
     "reconnection_complete": ReconnectionEvent,
@@ -542,6 +544,31 @@ class IBKRGateway(EWrapper, EClient):  # type: ignore[misc]
             )
         except Exception:
             logger.exception("historicalDataEnd callback failed", extra=_DOMAIN)
+
+    def historicalSchedule(  # noqa: N802
+        self,
+        reqId: int,  # noqa: N803
+        startDateTime: str,  # noqa: N803, ARG002
+        endDateTime: str,  # noqa: N803, ARG002
+        timeZone: str,  # noqa: N803
+        sessions: Any,
+    ) -> None:
+        """Past trading sessions, the answer to a historical request for ``SCHEDULE``."""
+        try:
+            self._push_event(
+                {
+                    "type": "historical_schedule",
+                    "timestamp": self._now_utc(),
+                    "req_id": reqId,
+                    "time_zone": timeZone,
+                    "sessions": [
+                        {"date": str(s.refDate), "start": str(s.startDateTime), "end": str(s.endDateTime)}
+                        for s in sessions
+                    ],
+                }
+            )
+        except Exception:
+            logger.exception("historicalSchedule callback failed", extra=_DOMAIN)
 
     def orderStatus(  # noqa: N802, PLR0913
         self,

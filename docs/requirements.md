@@ -102,6 +102,11 @@ shutdown:
 execution:
   lifecycle_policy: "market_close"  # market_close | indefinite | time_bound
   time_bound_default_seconds: 30
+  strategies: []  # names of files in src/strategy; each needs an entry in instruments and in capital.strategy_weights
+  instruments: {}  # my_strategy: {symbol: AAPL, primary_exchange: NASDAQ, schedule: daily}  # daily | weekly
+  daily_wake_time_et: "09:00"  # when daily, weekly and monthly strategies run
+  order_submission_deadline_et: "09:20"  # at most 09:25
+  weekly_rebalance_day: 0  # 0 = Monday
 
 data:
   base_bar_interval: "5 mins"

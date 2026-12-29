@@ -1,0 +1,127 @@
+"""One-off questions to IBKR: contract details, daily bars and past sessions.
+
+Every request listens on a queue of its own, so requests that run at the same
+time never take each other's answers.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+from datetime import UTC, date, datetime, timedelta
+from typing import TYPE_CHECKING, Any
+
+from src.core.errors import IBKRError
+
+
+if TYPE_CHECKING:
+    from collections.abc import Awaitable, Callable
+
+    from src.core.request_ids import RequestIdDispenser
+
+
+logger = logging.getLogger(__name__)
+_DOMAIN: dict[str, str] = {"domain": "[SYSTEM.DATA]"}
+
+HISTORY_PACING_SECONDS: float = 11.0
+"""Least time between two historical requests (data-pipeline.md §1)."""
+
+_CONTRACT_TIMEOUT_SECONDS: float = 15.0
+_HISTORY_TIMEOUT_SECONDS: float = 30.0
+_DAYS_PER_YEAR = 365
+
+
+class BrokerRequests:
+    """Asks IBKR and waits for the complete answer.
+
+    Every method raises ``IBKRError`` if IBKR refuses the request and
+    ``TimeoutError`` if the answer does not arrive.
+    """
+
+    def __init__(self, gateway: Any, request_ids: RequestIdDispenser) -> None:
+        self._gateway = gateway
+        self._request_ids = request_ids
+        self._history_lock = asyncio.Lock()
+        self._next_history_at: float = 0.0
+
+    async def contract_details(self, contract: Any) -> list[dict[str, Any]]:
+        """Every contract that matches *contract*."""
+        answers = await self._ask(
+            lambda req_id: self._gateway.request_contract_details(req_id, contract),
+            answer="contract_details",
+            end="contract_details_end",
+            timeout=_CONTRACT_TIMEOUT_SECONDS,
+        )
+        return [answer["contract_details"] for answer in answers]
+
+    async def daily_bars(self, contract: Any, sessions: int) -> list[dict[str, Any]]:
+        """At least the last *sessions* daily bars, oldest first, stamped with midnight UTC of their day.
+
+        The newest may be a bar of today that is still changing.
+        """
+        days = sessions * 7 // 5 + 15  # weekends, and a margin for holidays
+        duration = f"{days} D" if days <= _DAYS_PER_YEAR else f"{days // _DAYS_PER_YEAR + 1} Y"
+        answers = await self._ask_history(contract, duration, "TRADES", "historical_data", "historical_data_end")
+        bars = [
+            {
+                "timestamp": datetime.strptime(answer["bar"]["date"][:8], "%Y%m%d").replace(tzinfo=UTC),
+                **{field: float(answer["bar"][field]) for field in ("open", "high", "low", "close", "volume")},
+                "synthetic": False,
+            }
+            for answer in answers
+        ]
+        return sorted(bars, key=lambda bar: bar["timestamp"])
+
+    async def past_sessions(self, contract: Any, since: date) -> set[date]:
+        """Days on which *contract* traded, from *since* until now. May include today."""
+        days = (datetime.now(UTC).date() - since) / timedelta(days=1) + 1
+        answers = await self._ask_history(contract, f"{days:.0f} D", "SCHEDULE", "historical_schedule", None)
+        return {
+            datetime.strptime(session["date"][:8], "%Y%m%d").replace(tzinfo=UTC).date()
+            for session in answers[0]["sessions"]
+        }
+
+    async def _ask_history(
+        self, contract: Any, duration: str, what: str, answer: str, end: str | None
+    ) -> list[dict[str, Any]]:
+        async with self._history_lock:
+            loop = asyncio.get_running_loop()
+            await asyncio.sleep(max(self._next_history_at - loop.time(), 0.0))
+            try:
+                return await self._ask(
+                    lambda req_id: self._gateway.request_historical_data(
+                        req_id, contract, "", duration, "1 day", what, 1, 1, False
+                    ),
+                    answer=answer,
+                    end=end,
+                    timeout=_HISTORY_TIMEOUT_SECONDS,
+                )
+            finally:
+                self._next_history_at = loop.time() + HISTORY_PACING_SECONDS
+
+    async def _ask(
+        self, send: Callable[[int], Awaitable[None]], *, answer: str, end: str | None, timeout: float
+    ) -> list[dict[str, Any]]:
+        """Send one request and collect its answers until *end*, or until the first one if there is no end event."""
+        req_id = self._request_ids.next()
+        name = f"request_{req_id}"
+        events: asyncio.Queue[dict[str, Any]] = asyncio.Queue()
+        self._gateway.register_consumer(name, events, frozenset({answer, "error"} | ({end} if end else set())))
+        answers: list[dict[str, Any]] = []
+        try:
+            async with asyncio.timeout(timeout):
+                await send(req_id)
+                while True:
+                    event = await events.get()
+                    if event.get("req_id") != req_id:
+                        continue
+                    if event["type"] == end:
+                        return answers
+                    if event["type"] == answer:
+                        answers.append(event)
+                        if end is None:
+                            return answers
+                    elif event["severity"] != "informational":
+                        raise IBKRError(event["error_code"], event["severity"], event["error_string"])
+        finally:
+            self._gateway.deregister_consumer(name)

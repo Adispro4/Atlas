@@ -233,7 +233,7 @@ The gateway gains `request_account_updates()` and `portfolio_update` and `accoun
 
 - `RiskGate` gains `equity_provider: Callable[[], Decimal | None]`, `halt_checker: Callable[[], bool]` and the change kind. Missing equity rejects opening orders.
 - The halt check sits beside Gate 1. Gate numbers do not change.
-- The hours checker reads today's `liquidHours`, refreshed each morning, and keeps only the part between 09:30 and 16:00. TWS also lists overnight sessions there: on 29 December 2026 SPY showed one for the evening of 31 December and one spanning 3 to 4 January. A day with no regular part is a holiday. SPY's hours give the market calendar, and SPY's last daily bar gives the date of the last completed session. No calendar library is needed.
+- The hours checker reads today's `liquidHours`, refreshed each morning, and keeps only the part between 09:30 and 16:00. TWS also lists overnight sessions there: on 29 December 2026 SPY showed one for the evening of 31 December and one spanning 3 to 4 January. A day with no regular part is a holiday. SPY's hours give the market calendar, and SPY's past sessions (`whatToShow="SCHEDULE"`) give the date of the last completed session. (Changed while building: the plan was SPY's last daily bar, but if IBKR were late with that bar, every strategy would have run on an old close without noticing.) No calendar library is needed.
 - Gate 8 for entries sent before the open limits only how much worse than the last close the price may be: at most `entry_collar_pct` above it for a buy, or below it for a sell. A better price is allowed at any distance, because it cannot overpay. Other orders keep `price_cap_pct`. The reasons are in `docs/design-notes.md` #30.
 
 ### 4.7 Emergency order type
@@ -323,7 +323,7 @@ All are `[opus]`, because all of them can change what is traded. Each task write
 - [x] 6. `[opus]` Risk gate: Gate 6, exits, working entries, hours, daily halt. R17 to R21. E7. The hours check is connected in task 9, which reads the hours from IBKR
 - [x] 7. `[opus]` Position changes and exit procedure, operator commands. R8 to R13, R15, R16. E4, E5, E12
 - [x] 8. `[opus]` Reconciliation, reconnection and protection check. R26. E2, E3, E9
-- [ ] 9. `[opus]` Instruments, per-request replies, refusal of intraday strategies. R5 to R7. E11
+- [x] 9. `[opus]` Instruments, per-request replies, refusal of intraday strategies. R5 to R7, R36. E11. Also `live.py resume --strategy NAME`, because nothing could bring back a strategy that Atlas had paused
 - [ ] 10. `[opus]` Daily and weekly schedule, opening orders. R29 to R34. `dispatcher.py`, `execution.py`. E1, E13
 - [ ] 11. `[opus]` Universe schedule, targets, and sells before buys. R14. E6
 - [ ] 12. `[opus]` Kill switch liquidation with the proven order type. R28. E8

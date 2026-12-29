@@ -26,6 +26,7 @@ from decimal import Decimal
 from typing import TYPE_CHECKING, Any
 
 from src.core.errors import IBKRConnectionError, StateTransitionError
+from src.execution.state.state import SHUTDOWN_PAUSE_REASON
 
 
 if TYPE_CHECKING:
@@ -716,7 +717,7 @@ class ShutdownManager:
         for name, state in all_states.items():
             if state in target_states:
                 try:
-                    self._state_persistence.transition_state(name, "paused", reason="graceful_shutdown")
+                    self._state_persistence.transition_state(name, "paused", reason=SHUTDOWN_PAUSE_REASON)
                 except (StateTransitionError, KeyError) as exc:
                     logger.warning(
                         "Phase 1: failed to transition strategy '%s': %s",

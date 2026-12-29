@@ -73,6 +73,11 @@ def _build_parser() -> argparse.ArgumentParser:
     reduce_parser.add_argument("--quantity", type=float, required=True, help="Number of units to reduce")
     reduce_parser.add_argument("--config", type=str, default=None, dest="config_override", help="Config path override")
 
+    # resume subcommand
+    resume_parser = subparsers.add_parser("resume", help="Let a paused or isolated strategy trade again")
+    resume_parser.add_argument("--strategy", type=str, required=True, help="Strategy name")
+    resume_parser.add_argument("--config", type=str, default=None, dest="config_override", help="Config path override")
+
     return parser
 
 
@@ -87,6 +92,22 @@ def _check_kill_switch(config: SystemConfig) -> None:
             extra=_DOMAIN,
         )
         sys.exit(1)
+
+
+def _resume_strategy(config: SystemConfig, strategy_name: str) -> int:
+    """Let a strategy that Atlas stopped trade again. Returns the exit code."""
+    from src.execution.state.state import resume_strategy
+
+    state_db = Path(config.storage.live_state_db)
+    if not state_db.exists():
+        print(f"Error: no state database at {state_db}", file=sys.stderr)
+        return 1
+    stopped_because = resume_strategy(state_db, Path(config.storage.audit_db), strategy_name)
+    if stopped_because is None:
+        print(f"Error: '{strategy_name}' is not paused or isolated", file=sys.stderr)
+        return 1
+    print(f"'{strategy_name}' may trade again (it was {stopped_because}). Restart live.py so that it runs.")
+    return 0
 
 
 async def _run_cli_command(config: SystemConfig, command: str, args: argparse.Namespace) -> int:  # noqa: PLR0911 — CLI dispatch with early returns
@@ -171,13 +192,17 @@ async def _run_gateway(config: SystemConfig, config_path: Path) -> None:  # noqa
     import janus
 
     from src.core.context import LiveContext
+    from src.core.errors import IBKRError
     from src.core.precision import to_execution_decimal
     from src.core.request_ids import RequestIdDispenser
     from src.data.historical.parquet_store import ParquetStore
     from src.data.live.feed_manager import FeedManager
+    from src.execution.orchestration.broker_requests import BrokerRequests
     from src.execution.orchestration.capital import CapitalAllocator
+    from src.execution.orchestration.daily_runner import DailyRunner
     from src.execution.orchestration.dispatcher import StrategyDispatcher
     from src.execution.orchestration.drift import DriftMonitor
+    from src.execution.orchestration.schedule import MorningSchedule
     from src.execution.orders.broker_events import BrokerEventProcessor
     from src.execution.orders.execution import ExecutionManager, VirtualLedger
     from src.execution.orders.prices import PriceBook
@@ -188,6 +213,7 @@ async def _run_gateway(config: SystemConfig, config_path: Path) -> None:  # noqa
         RiskGate,
         TickBasedEquityProvider,
     )
+    from src.execution.orders.trading_hours import TradingHours
     from src.execution.shutdown import ShutdownManager
     from src.execution.state.reconciliation import BootReconciler, ReconciliationResult
     from src.execution.state.reconnection import watch_reconnections
@@ -266,8 +292,12 @@ async def _run_gateway(config: SystemConfig, config_path: Path) -> None:  # noqa
             )
 
             # ── Feature 4.4: Risk Gate (wired into ExecutionManager) ─
+            trading_hours = TradingHours()
+            requests = BrokerRequests(gateway, context.request_id_dispenser)
+            schedule = MorningSchedule(requests, trading_hours, config.execution)
             risk_gate = RiskGate(
                 config=config,
+                rth_checker=trading_hours,
                 kill_switch_event=kill_switch_event,
                 rate_limiter=rate_limiter,
                 capital_checker=capital_allocator,
@@ -320,6 +350,16 @@ async def _run_gateway(config: SystemConfig, config_path: Path) -> None:  # noqa
                 extra=_DOMAIN,
             )
             await execution_manager.restore_protection()
+
+            # Orders outside trading hours are refused, so the hours must be known from the start.
+            try:
+                await schedule.refresh()
+            except (IBKRError, TimeoutError):
+                logger.critical(
+                    "IBKR did not send the trading hours. No position can be opened or closed until it does.",
+                    exc_info=True,
+                    extra=_DOMAIN,
+                )
 
             # ── Feature 5.4: Kill Switch & Circuit Breakers ──────────
             # Load persisted HWM from previous session (if available)
@@ -427,7 +467,16 @@ async def _run_gateway(config: SystemConfig, config_path: Path) -> None:  # noqa
             )
 
             # ── Feature 5.1: Strategy Dispatcher ─────────────────────
+            daily_runner = DailyRunner(
+                schedule=schedule,
+                requests=requests,
+                hours=trading_hours,
+                prices=prices,
+                state_persistence=state_persistence,
+                instruments=config.execution.instruments,
+            )
             dispatcher = StrategyDispatcher(
+                daily_runner=daily_runner,
                 context=context,
                 feed_manager=feed_manager,
                 execution_manager=execution_manager,
@@ -620,6 +669,9 @@ def main() -> None:
     if args.command in ("flatten", "reduce"):
         # CLI commands check the kill switch internally before sending the HTTP request
         sys.exit(asyncio.run(_run_cli_command(config, args.command, args)))
+
+    if args.command == "resume":
+        sys.exit(_resume_strategy(config, args.strategy))
 
     # Check kill switch lockfile for gateway mode (Req 13.3)
     _check_kill_switch(config)

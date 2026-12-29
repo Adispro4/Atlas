@@ -37,12 +37,10 @@ from src.execution.orchestration.dispatcher import (
     ComputationBudgetEnforcer,
     StrategyDispatcher,
     _ActiveStrategy,
-    _bar_date,
     _check_no_fly_zone,
     _check_signal_freshness,
     _compute_next_bar_boundary,
     _HistoricalBarFetcher,
-    _is_trading_day,
     _resolve_dispatch_mode,
     _validate_bar,
 )
@@ -661,25 +659,6 @@ class TestCheckNoFlyZone:
         assert _check_no_fly_zone("5 mins", now_utc) is False
 
 
-class TestIsTradingDay:
-    """Verify _is_trading_day() weekday check."""
-
-    def test_monday_is_trading_day(self) -> None:
-        assert _is_trading_day(datetime(2026, 1, 5, tzinfo=UTC)) is True  # Monday
-
-    def test_friday_is_trading_day(self) -> None:
-        assert _is_trading_day(datetime(2026, 1, 9, tzinfo=UTC)) is True  # Friday
-
-    def test_saturday_is_not_trading_day(self) -> None:
-        assert _is_trading_day(datetime(2026, 1, 3, tzinfo=UTC)) is False  # Saturday
-
-    def test_sunday_is_not_trading_day(self) -> None:
-        assert _is_trading_day(datetime(2026, 1, 4, tzinfo=UTC)) is False  # Sunday
-
-    def test_wednesday_is_trading_day(self) -> None:
-        assert _is_trading_day(datetime(2026, 1, 7, tzinfo=UTC)) is True  # Wednesday
-
-
 class TestComputeNextBarBoundary:
     """Verify _compute_next_bar_boundary() alignment and future guarantee."""
 
@@ -1241,6 +1220,7 @@ def _make_activation_dispatcher(
     mock_context.config = config
 
     mock_sp = MagicMock()
+    mock_sp.activate_strategy.return_value = db_state not in ("paused", "isolated", "disabled")
     if db_state_raises:
         mock_sp.get_state.side_effect = KeyError("not registered")
     elif db_state is not None:
@@ -1321,10 +1301,7 @@ class TestActivateSingleStrategy:
 
         assert "test_sma" in dispatcher._active_strategies
         assert "test_sma" in activated
-        dispatcher._state_persistence.register_strategy.assert_called_once_with("test_sma", "promoted")
-        dispatcher._state_persistence.transition_state.assert_called_once_with(
-            "test_sma", "active", reason="dispatcher_activation"
-        )
+        dispatcher._state_persistence.activate_strategy.assert_called_once_with("test_sma")
         dispatcher._execution_manager.register_strategy.assert_called_once()
         dispatcher._state_persistence.update_dispatch_mode.assert_called_once()
 
@@ -1441,29 +1418,29 @@ class TestActivateSingleStrategy:
             asyncio.run(dispatcher._activate_single_strategy("test_sma", _mock_task_group(), activated))
 
         assert "test_sma" not in dispatcher._active_strategies
-        dispatcher._state_persistence.register_strategy.assert_not_called()
+        dispatcher._state_persistence.activate_strategy.assert_not_called()
         assert any("no capital weight" in r.message for r in caplog.records)
 
-    def test_disabled_state_skips(self, caplog: pytest.LogCaptureFixture) -> None:
-        """DB state 'disabled' → WARNING, skipped."""
+    @pytest.mark.parametrize("db_state", ["paused", "isolated", "disabled"])
+    def test_stopped_strategy_is_skipped(self, db_state: str) -> None:
+        """Only the operator brings a stopped strategy back. ``activate_strategy()`` logs why."""
         dispatcher = _make_activation_dispatcher(
             strategies=["test_sma"],
             weights={"test_sma": 0.5},
-            db_state="disabled",
+            db_state=db_state,
         )
         activated: set[str] = set()
 
         with (
             patch("src.strategy.validation_gate.validate_strategy_module") as mock_vsm,
             patch("src.strategy.validation_gate.load_strategy_class") as mock_lsc,
-            caplog.at_level(logging.WARNING, logger="src.execution.orchestration.dispatcher"),
         ):
             mock_vsm.return_value = _MockValidationResult(is_valid=True, strategy_name="test_sma")
             mock_lsc.return_value = lambda: _MockStrategy(name="test_sma")
             asyncio.run(dispatcher._activate_single_strategy("test_sma", _mock_task_group(), activated))
 
         assert "test_sma" not in dispatcher._active_strategies
-        assert any("disabled" in r.message for r in caplog.records)
+        dispatcher._execution_manager.register_strategy.assert_not_called()
 
     def test_active_db_state_activates_normally(self) -> None:
         """DB state 'active' or 'promoted' → strategy activated."""
@@ -1502,7 +1479,7 @@ class TestActivateSingleStrategy:
             asyncio.run(dispatcher._activate_single_strategy("test_sma", _mock_task_group(), activated))
 
         assert "test_sma" in dispatcher._active_strategies
-        dispatcher._state_persistence.register_strategy.assert_called_once()
+        dispatcher._state_persistence.activate_strategy.assert_called_once_with("test_sma")
 
     def test_dispatch_mode_persisted(self) -> None:
         """Dispatch mode is persisted to strategy_state."""
@@ -1724,11 +1701,12 @@ class TestCancelStrategyOrders:
         # Set up audit DB with test orders
         db_path = tmp_path / "audit.sqlite"
         conn = sqlite3.connect(str(db_path))
-        conn.execute("CREATE TABLE order_audit (order_id INTEGER, strategy_name TEXT, status TEXT)")
-        conn.execute("INSERT INTO order_audit VALUES (101, 'test_strat', 'SUBMITTED')")
-        conn.execute("INSERT INTO order_audit VALUES (102, 'test_strat', 'PARTIAL_FILL')")
-        conn.execute("INSERT INTO order_audit VALUES (103, 'test_strat', 'FILLED')")  # Should NOT be cancelled
-        conn.execute("INSERT INTO order_audit VALUES (104, 'other_strat', 'SUBMITTED')")  # Different strategy
+        conn.execute("CREATE TABLE order_audit (order_id INTEGER, strategy_name TEXT, status TEXT, parent_id INTEGER)")
+        conn.execute("INSERT INTO order_audit VALUES (101, 'test_strat', 'SUBMITTED', 0)")
+        conn.execute("INSERT INTO order_audit VALUES (102, 'test_strat', 'PARTIAL_FILL', NULL)")
+        conn.execute("INSERT INTO order_audit VALUES (103, 'test_strat', 'FILLED', 0)")  # Should NOT be cancelled
+        conn.execute("INSERT INTO order_audit VALUES (104, 'other_strat', 'SUBMITTED', 0)")  # Different strategy
+        conn.execute("INSERT INTO order_audit VALUES (105, 'test_strat', 'SUBMITTED', 101)")  # A stop, which must stay
         conn.commit()
         conn.close()
 
@@ -1744,8 +1722,8 @@ class TestCancelStrategyOrders:
 
         db_path = tmp_path / "audit.sqlite"
         conn = sqlite3.connect(str(db_path))
-        conn.execute("CREATE TABLE order_audit (order_id INTEGER, strategy_name TEXT, status TEXT)")
-        conn.execute("INSERT INTO order_audit VALUES (101, 'test_strat', 'FILLED')")
+        conn.execute("CREATE TABLE order_audit (order_id INTEGER, strategy_name TEXT, status TEXT, parent_id INTEGER)")
+        conn.execute("INSERT INTO order_audit VALUES (101, 'test_strat', 'FILLED', 0)")
         conn.commit()
         conn.close()
 
@@ -2038,20 +2016,6 @@ class TestValidateBar:
     def test_missing_field_returns_false(self) -> None:
         bar = {"open": 100.0, "high": 110.0, "low": 95.0}  # missing close and volume
         assert _validate_bar(bar) is False
-
-
-class TestBarDate:
-    """Verify _bar_date() timestamp extraction."""
-
-    def test_datetime_timestamp(self) -> None:
-        ts = datetime(2026, 6, 15, 14, 0, 0, tzinfo=UTC)
-        result = _bar_date({"timestamp": ts})
-        assert result == ts.date()
-
-    def test_epoch_int_timestamp(self) -> None:
-        result = _bar_date({"timestamp": 1695000000})
-        expected = datetime.fromtimestamp(1695000000, tz=UTC).date()
-        assert result == expected
 
 
 class TestInitialWarmupFill:
@@ -2580,223 +2544,9 @@ def _make_daily_active(
         budget_enforcer=mock_enforcer,
         bars_delivered=bars_delivered,
         data_exception_counter=0,
-        has_waked_today=False,
         rolling_window=None,
         con_id=99999,
     )
-
-
-class TestDailyLoopIntegration:
-    """Integration test for _dispatch_daily_loop() — full wake cycles.
-
-    Uses real datetime (no mock) and controls the loop via kill_switch_event
-    and asyncio.sleep patching.
-    """
-
-    def test_full_daily_wake_cycle(self) -> None:
-        """Fetch bars, filter today's bar, build DF, use snapshot, dispatch."""
-        dispatcher, _, _, kill_event = _make_mode_a_dispatcher()
-        active = _make_daily_active(min_warmup_bars=2, bars_delivered=0)
-
-        today = datetime.now(UTC).date()
-        yesterday = datetime(today.year, today.month, today.day, 20, 0, 0, tzinfo=UTC) - timedelta(days=1)
-        day_before = yesterday - timedelta(days=1)
-        today_bar_ts = datetime(today.year, today.month, today.day, 20, 0, 0, tzinfo=UTC)
-
-        mock_bars = [
-            {
-                "timestamp": day_before,
-                "open": 100.0,
-                "high": 105.0,
-                "low": 98.0,
-                "close": 103.0,
-                "volume": 5000.0,
-                "synthetic": False,
-            },
-            {
-                "timestamp": yesterday,
-                "open": 103.0,
-                "high": 108.0,
-                "low": 101.0,
-                "close": 106.0,
-                "volume": 6000.0,
-                "synthetic": False,
-            },
-            {
-                "timestamp": today_bar_ts,
-                "open": 106.0,
-                "high": 110.0,
-                "low": 104.0,
-                "close": 109.0,
-                "volume": 7000.0,
-                "synthetic": False,
-            },
-        ]
-
-        async def _dispatch_then_kill(*args: object, **_kw: object) -> None:
-            kill_event.set()
-
-        async def _run() -> None:
-            await dispatcher._dispatch_daily_loop(active)
-
-        with (
-            patch.object(
-                _HistoricalBarFetcher,
-                "fetch_bars",
-                new_callable=AsyncMock,
-                return_value=mock_bars,
-            ),
-            patch.object(
-                _HistoricalBarFetcher,
-                "fetch_snapshot_price",
-                new_callable=AsyncMock,
-                return_value=155.5,
-            ),
-            patch.object(dispatcher, "_dispatch_bar", side_effect=_dispatch_then_kill) as mock_db,
-            patch("src.execution.orchestration.dispatcher.asyncio.sleep", new_callable=AsyncMock),
-        ):
-            asyncio.run(_run())
-
-        assert mock_db.await_count == 1
-        df_arg = mock_db.call_args[0][2]
-        assert len(df_arg) == 2  # today's bar filtered out
-        assert mock_db.call_args[0][3] == 155.5  # snapshot price
-        # has_waked_today is reset to False after the midnight sleep (mocked instant)
-        # completes the full cycle before the kill_switch breaks the loop.
-        assert active.has_waked_today is False
-        assert active.rolling_window is not None
-        assert len(active.rolling_window) == 2
-
-    def test_daily_loop_fetch_failure_increments_counter(self) -> None:
-        """Fetch failure → data_exception_counter incremented."""
-        dispatcher, _, _, kill_event = _make_mode_a_dispatcher()
-        active = _make_daily_active()
-
-        sleep_count = 0
-
-        async def _sleep_then_kill(secs: float) -> None:
-            nonlocal sleep_count
-            sleep_count += 1
-            if sleep_count >= 2:
-                kill_event.set()
-
-        async def _run() -> None:
-            await dispatcher._dispatch_daily_loop(active)
-
-        with (
-            patch.object(
-                _HistoricalBarFetcher,
-                "fetch_bars",
-                new_callable=AsyncMock,
-                side_effect=TimeoutError("fail"),
-            ),
-            patch(
-                "src.execution.orchestration.dispatcher.asyncio.sleep",
-                new_callable=AsyncMock,
-                side_effect=_sleep_then_kill,
-            ),
-        ):
-            asyncio.run(_run())
-
-        assert active.data_exception_counter == 1
-        assert active.has_waked_today is True
-
-    def test_daily_loop_snapshot_fallback_to_close(self) -> None:
-        """Snapshot failure → falls back to last bar's close price."""
-        dispatcher, _, _, kill_event = _make_mode_a_dispatcher()
-        active = _make_daily_active(min_warmup_bars=1, bars_delivered=0)
-
-        yesterday = datetime.now(UTC) - timedelta(days=1)
-        mock_bars = [
-            {
-                "timestamp": yesterday,
-                "open": 100.0,
-                "high": 105.0,
-                "low": 98.0,
-                "close": 103.5,
-                "volume": 5000.0,
-                "synthetic": False,
-            },
-        ]
-
-        captured_prices: list[float | None] = []
-
-        async def _capture_dispatch(*args: object, **_kw: object) -> None:
-            captured_prices.append(args[3])
-            kill_event.set()
-
-        async def _run() -> None:
-            await dispatcher._dispatch_daily_loop(active)
-
-        with (
-            patch.object(
-                _HistoricalBarFetcher,
-                "fetch_bars",
-                new_callable=AsyncMock,
-                return_value=mock_bars,
-            ),
-            patch.object(
-                _HistoricalBarFetcher,
-                "fetch_snapshot_price",
-                new_callable=AsyncMock,
-                side_effect=Exception("snap fail"),
-            ),
-            patch.object(dispatcher, "_dispatch_bar", side_effect=_capture_dispatch),
-            patch("src.execution.orchestration.dispatcher.asyncio.sleep", new_callable=AsyncMock),
-        ):
-            asyncio.run(_run())
-
-        assert len(captured_prices) >= 1
-        assert captured_prices[0] == 103.5
-
-    def test_daily_loop_double_wake_prevention(self) -> None:
-        """has_waked_today=True → dispatch skipped, resets after midnight sleep."""
-        dispatcher, _, _, kill_event = _make_mode_a_dispatcher()
-        active = _make_daily_active()
-        active.has_waked_today = True
-
-        sleep_count = 0
-
-        async def _sleep_then_kill(secs: float) -> None:
-            nonlocal sleep_count
-            sleep_count += 1
-            if sleep_count >= 2:
-                kill_event.set()
-
-        async def _run() -> None:
-            await dispatcher._dispatch_daily_loop(active)
-
-        with patch(
-            "src.execution.orchestration.dispatcher.asyncio.sleep",
-            new_callable=AsyncMock,
-            side_effect=_sleep_then_kill,
-        ):
-            asyncio.run(_run())
-
-        assert active.has_waked_today is False  # Reset after midnight sleep
-
-    def test_daily_loop_five_failures_triggers_isolation(self) -> None:
-        """5 consecutive fetch failures → isolation triggered."""
-        dispatcher, _, _, _ = _make_mode_a_dispatcher()
-        active = _make_daily_active()
-        active.data_exception_counter = 4
-
-        async def _run() -> None:
-            await dispatcher._dispatch_daily_loop(active)
-
-        with (
-            patch.object(
-                _HistoricalBarFetcher,
-                "fetch_bars",
-                new_callable=AsyncMock,
-                side_effect=TimeoutError("fail"),
-            ),
-            patch("src.execution.orchestration.dispatcher.asyncio.sleep", new_callable=AsyncMock),
-            patch.object(dispatcher, "_isolate_strategy", new_callable=AsyncMock) as mock_isolate,
-        ):
-            asyncio.run(_run())
-
-        mock_isolate.assert_awaited_once_with(active, "consecutive_data_exceptions")
 
 
 class TestModeBLoopIntegration:

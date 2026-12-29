@@ -18,8 +18,10 @@ import live
 import yaml
 from ibapi.order import Order
 
+from src.core import waiting
 from src.core.config import load_and_validate_config
 from src.core.contracts import EquityContract
+from src.execution.orchestration import broker_requests, schedule
 from src.execution.orders.execution import ExecutionManager
 from src.execution.orders.risk import DailyCircuitBreaker
 from src.execution.shutdown import ShutdownManager
@@ -240,12 +242,15 @@ class Harness:
         name: str,
         plan: Callable[[Any], dict[str, Any]],
         *,
+        symbol: str = "AAPL",
+        schedule: str = "daily",
         weight: float = 1.0,
         timeframe: str = "1 day",
     ) -> None:
         """Add a single-symbol strategy whose ``generate_signals`` is *plan*."""
         self._write_strategy(name, _STRATEGY.format(name=name, timeframe=timeframe))
         self.config["execution"].setdefault("strategies", []).append(name)
+        self.config["execution"].setdefault("instruments", {})[name] = {"symbol": symbol, "schedule": schedule}
         self.config["capital"]["strategy_weights"][name] = weight
         self.plans[name] = plan
 
@@ -289,6 +294,9 @@ class Harness:
             done, _ = await asyncio.wait(both, timeout=timeout, return_when=asyncio.FIRST_COMPLETED)
             if script_task in done:
                 await script_task  # raises the script's failure
+            elif atlas_task in done and atlas_task.exception() is not None:
+                script_task.cancel()
+                await atlas_task  # raises the failure of Atlas
             done, pending = await asyncio.wait(both, timeout=timeout)
             if pending:
                 raise AssertionError("still running: " + _describe_tasks())
@@ -338,6 +346,11 @@ class Harness:
             method = "generate_portfolio" if hasattr(strategy, "generate_portfolio") else "generate_signals"
             setattr(strategy, method, self.plans[name])
             original_register(instance, name, strategy)
+
+        # The test moves the clock, so look at it often. The simulated broker has no request limit.
+        monkeypatch.setattr(waiting, "MAX_NAP_SECONDS", 0.05)
+        monkeypatch.setattr(broker_requests, "HISTORY_PACING_SECONDS", 0.0)
+        monkeypatch.setattr(schedule, "RETRY_SECONDS", 0.2)
 
         # Nothing arrives late from the simulated broker, so do not wait for it.
         monkeypatch.setitem(BootReconciler.__init__.__kwdefaults__, "position_grace_period_sec", 0.1)

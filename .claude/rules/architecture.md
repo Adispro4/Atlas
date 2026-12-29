@@ -204,6 +204,10 @@ Decomposed into 5 cohesive subpackages plus 2 cross-cutting root modules. The ro
 | File | Responsibility |
 |------|---------------|
 | `dispatcher.py` | Strategy dispatcher & computation budget enforcement (Phase 5.1) |
+| `schedule.py` | Market calendar from IBKR, morning run times (daily, weekly, monthly) |
+| `daily_runner.py` | Morning run of daily and weekly single-symbol strategies |
+| `instruments.py` | The one US stock or ETF that each strategy trades |
+| `broker_requests.py` | One-off IBKR requests: contract details, daily bars, past sessions |
 | `capital.py` | Capital allocation, weight validation (CA-01–CA-05) |
 | `drift.py` | Live vs. backtest drift analysis engine (DR-01–DR-08) |
 | `__init__.py` | Subpackage exports |

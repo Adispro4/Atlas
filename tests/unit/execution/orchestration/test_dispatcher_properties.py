@@ -28,13 +28,10 @@ from src.execution.orchestration.dispatcher import (
     ComputationBudgetEnforcer,
     StrategyDispatcher,
     _ActiveStrategy,
-    _bar_date,
     _check_signal_freshness,
     _compute_next_bar_boundary,
     _HistoricalBarFetcher,
-    _is_trading_day,
     _resolve_dispatch_mode,
-    _validate_bar,
 )
 
 
@@ -396,38 +393,6 @@ def test_property_13_dispatch_mode_resolution_priority(
     else:
         # Priority 3: global default
         assert result == global_mode
-
-
-# ── Property 14: Daily Strategy Single-Wake Per Trading Day ──────────────────
-# Feature: strategy-dispatcher-computation-budget, Property 14: Daily Strategy Single-Wake Per Trading Day
-#
-# For any daily strategy, weekend days are skipped.
-# Validated via _is_trading_day() returning False for Sat/Sun.
-#
-# Validates: Requirements 8.6, 8.8
-
-
-@settings(max_examples=200)
-@given(
-    year=st.integers(min_value=2020, max_value=2030),
-    month=st.integers(min_value=1, max_value=12),
-    day=st.integers(min_value=1, max_value=28),  # safe for all months
-)
-def test_property_14_daily_strategy_weekend_skip(
-    year: int,
-    month: int,
-    day: int,
-) -> None:
-    """_is_trading_day() returns False for Saturday/Sunday, True for weekdays."""
-    dt = datetime(year, month, day, tzinfo=UTC)
-    weekday = dt.weekday()
-
-    result = _is_trading_day(dt)
-
-    if weekday >= 5:
-        assert result is False, f"{dt.date()} is weekday={weekday} (weekend) but returned True"
-    else:
-        assert result is True, f"{dt.date()} is weekday={weekday} (weekday) but returned False"
 
 
 # ── Property 20: Config Validation — Invalid Dispatch Mode Rejection ─────────
@@ -1195,56 +1160,6 @@ def test_property_12_per_strategy_task_queue_independence(
         assert len(queues) == len({id(q) for q in queues}), "Each strategy must have its own distinct queue instance"
 
     asyncio.run(_run())
-
-
-# ── Property 15: Daily Strategy Lookahead Prevention ─────────────────────────
-# Feature: strategy-dispatcher-computation-budget, Property 15: Daily Strategy Lookahead Prevention
-#
-# For any daily strategy at wake time, the DataFrame has yesterday's bar
-# as the most recent row.  Today's bar is absent.
-#
-# Validates: Requirements 8.4
-
-
-@settings(max_examples=100)
-@given(
-    days_ago=st.integers(min_value=1, max_value=10),
-)
-def test_property_15_daily_lookahead_prevention(days_ago: int) -> None:
-    """Today's bar is always filtered out.  Only past bars survive."""
-    today = datetime.now(UTC).date()
-    past_date = today - timedelta(days=days_ago)
-    today_bar = {
-        "timestamp": datetime(today.year, today.month, today.day, 14, 0, tzinfo=UTC),
-        "open": 100.0,
-        "high": 110.0,
-        "low": 95.0,
-        "close": 105.0,
-        "volume": 1000.0,
-        "synthetic": False,
-    }
-    past_bar = {
-        "timestamp": datetime(past_date.year, past_date.month, past_date.day, 14, 0, tzinfo=UTC),
-        "open": 99.0,
-        "high": 109.0,
-        "low": 94.0,
-        "close": 104.0,
-        "volume": 900.0,
-        "synthetic": False,
-    }
-
-    bars = [today_bar, past_bar]
-
-    # Apply the same filter the daily loop uses: exclude today's date
-    filtered = [b for b in bars if _validate_bar(b) and _bar_date(b) < today]
-
-    # Today's bar must be excluded
-    for b in filtered:
-        assert _bar_date(b) < today, f"Bar dated {_bar_date(b)} should not appear (today={today})"
-
-    # Past bar must be included
-    assert len(filtered) == 1
-    assert _bar_date(filtered[0]) == past_date
 
 
 # ── Property 16: Mode B Initial Warmup Fill ──────────────────────────────────

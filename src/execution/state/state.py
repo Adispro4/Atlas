@@ -34,6 +34,7 @@ import os
 import shutil
 import sqlite3
 import sys
+from contextlib import closing
 from dataclasses import dataclass
 from datetime import UTC, date, datetime
 from decimal import Decimal
@@ -83,6 +84,13 @@ VALID_TRANSITIONS: dict[str, set[str]] = {
     "disabled": set(),
 }
 """Allowed (from_state → to_state) pairs for strategy lifecycle transitions."""
+
+_STATES_BEFORE_ACTIVE: tuple[str, ...] = ("discovered", "validated", "backtested", "promoted")
+
+SHUTDOWN_PAUSE_REASON: str = "graceful_shutdown"
+"""Transition reason of strategies that a normal shutdown pauses. A restart activates them again."""
+
+_RESUME_REASON: str = "operator_resume"
 
 _ALL_STATES: frozenset[str] = frozenset(VALID_TRANSITIONS)
 """All recognized lifecycle states."""
@@ -331,6 +339,7 @@ def _migrate_v1_to_v2(conn: sqlite3.Connection) -> None:
     _idempotent_add_column(conn, "session_state", "daily_session_date", "TEXT")
     _idempotent_add_column(conn, "session_state", "daily_session_start_equity", "TEXT")
     _idempotent_add_column(conn, "session_state", "hwm_initial_capital", "TEXT")
+    _idempotent_add_column(conn, "strategy_state", "last_run_date", "TEXT")
 
     row = conn.execute("SELECT high_water_mark_equity FROM session_state WHERE id = 1").fetchone()
     if row is not None and row[0]:
@@ -383,6 +392,35 @@ class DailySession:
     session_date: date
     start_equity: Decimal
     halt_date: date | None
+
+
+def resume_strategy(state_db: Path, audit_db: Path, strategy_name: str) -> str | None:
+    """Make a paused or isolated strategy active again, on the operator's order.
+
+    Returns the reason why it had stopped, or ``None`` if it is not paused
+    or isolated. Works on the database file, whether or not Atlas is running.
+    """
+    now = datetime.now(UTC).isoformat()
+    with closing(sqlite3.connect(state_db)) as conn, conn:
+        row = conn.execute(
+            "SELECT current_state, transition_reason FROM strategy_state "
+            "WHERE strategy_name = ? AND current_state IN ('paused', 'isolated')",
+            (strategy_name,),
+        ).fetchone()
+        if row is None:
+            return None
+        conn.execute(
+            "UPDATE strategy_state SET current_state = 'active', previous_state = current_state, "
+            "transition_reason = ?, last_transition_at = ? WHERE strategy_name = ?",
+            (_RESUME_REASON, now, strategy_name),
+        )
+    with closing(sqlite3.connect(audit_db)) as conn, conn:
+        conn.execute(
+            "INSERT INTO strategy_transitions (strategy_name, from_state, to_state, reason, timestamp) "
+            "VALUES (?, ?, 'active', ?, ?)",
+            (strategy_name, row[0], _RESUME_REASON, now),
+        )
+    return f"{row[0]}: {row[1] or 'no reason recorded'}"
 
 
 class StatePersistence:
@@ -1940,6 +1978,58 @@ class StatePersistence:
             (strategy_name, initial_state, now_iso),
         )
         conn.commit()
+
+    def activate_strategy(self, strategy_name: str) -> bool:
+        """Make a configured strategy active, if its saved state allows that.
+
+        New strategies and those paused by a normal shutdown become active.
+        One that was paused, isolated or disabled for any other reason
+        stays so until the operator resumes it. Returns whether it is active.
+        """
+        self.register_strategy(strategy_name, "promoted")
+        row = (
+            self._check_conn()
+            .execute(
+                "SELECT current_state, transition_reason FROM strategy_state WHERE strategy_name = ?", (strategy_name,)
+            )
+            .fetchone()
+        )
+        state, reason = str(row[0]), row[1]
+        if state in _STATES_BEFORE_ACTIVE:
+            for next_state in _STATES_BEFORE_ACTIVE[_STATES_BEFORE_ACTIVE.index(state) + 1 :]:
+                self.transition_state(strategy_name, next_state, reason="listed in config")
+        elif state == "paused" and reason != SHUTDOWN_PAUSE_REASON:
+            state = f"paused ({reason})"
+        if state == "active":  # left by a crash
+            return True
+        if state in _STATES_BEFORE_ACTIVE or state == "paused":
+            self.transition_state(strategy_name, "active", reason="activation")
+            return True
+        logger.critical(
+            "Strategy '%s' does not run: it is %s. After checking why, use: python live.py resume --strategy %s",
+            strategy_name,
+            state,
+            strategy_name,
+            extra=_STRATEGY_DOMAIN,
+        )
+        return False
+
+    def record_run(self, strategy_name: str, day: date) -> None:
+        """Remember that a strategy's scheduled run of *day* is done."""
+        conn = self._check_conn()
+        conn.execute(
+            "UPDATE strategy_state SET last_run_date = ? WHERE strategy_name = ?", (day.isoformat(), strategy_name)
+        )
+        conn.commit()
+
+    def last_run(self, strategy_name: str) -> date | None:
+        """The day of a strategy's newest scheduled run."""
+        row = (
+            self._check_conn()
+            .execute("SELECT last_run_date FROM strategy_state WHERE strategy_name = ?", (strategy_name,))
+            .fetchone()
+        )
+        return date.fromisoformat(row[0]) if row is not None and row[0] else None
 
     def transition_state(self, strategy_name: str, to_state: str, *, reason: str = "") -> None:
         """Transition a strategy to a new lifecycle state.

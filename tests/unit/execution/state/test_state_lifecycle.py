@@ -32,7 +32,7 @@ from src.core.context import LiveContext
 from src.core.errors import StateTransitionError
 from src.core.request_ids import RequestIdDispenser
 from src.execution.orders.execution import VirtualLedger
-from src.execution.state.state import VALID_TRANSITIONS, StatePersistence
+from src.execution.state.state import VALID_TRANSITIONS, StatePersistence, resume_strategy
 
 
 # ── Shared helpers ────────────────────────────────────────────────────────────
@@ -504,3 +504,56 @@ class TestLifecycleAuditDB:
                 audit_conn.close()
         finally:
             asyncio.run(_close_sp(sp))
+
+
+# ── Activation at startup, and resuming on the operator's order ───────────────
+
+
+def _strategy_in(tmp_path: Path, state: str, reason: str) -> StatePersistence:
+    context = _make_context(tmp_path)
+    sp = asyncio.run(_open_sp(StatePersistence(context, VirtualLedger())))
+    assert sp.activate_strategy("trend")
+    if state != "active":
+        sp.transition_state("trend", state, reason=reason)
+    return sp
+
+
+@pytest.mark.parametrize(
+    ("state", "reason", "active"),
+    [
+        ("active", "", True),
+        ("paused", "graceful_shutdown", True),
+        ("paused", "graceful_pause", False),
+        ("paused", "position_without_stop", False),
+        ("isolated", "strategy_exception", False),
+        ("disabled", "drift", False),
+    ],
+)
+def test_activation_after_a_restart(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture, state: str, reason: str, active: bool
+) -> None:
+    sp = _strategy_in(tmp_path, state, reason)
+    assert sp.activate_strategy("trend") is active
+    assert sp.get_state("trend") == ("active" if active else state)
+    assert ("resume --strategy trend" in caplog.text) is not active
+
+
+@pytest.mark.parametrize("state", ["paused", "isolated"])
+def test_operator_resumes_a_stopped_strategy(tmp_path: Path, state: str) -> None:
+    sp = _strategy_in(tmp_path, state, "some_fault")
+    audit = tmp_path / "audit.sqlite"
+    assert resume_strategy(tmp_path / "live_state.sqlite", audit, "trend") == f"{state}: some_fault"
+    assert sp.activate_strategy("trend")
+    with sqlite3.connect(audit) as conn:
+        newest = conn.execute(
+            "SELECT from_state, to_state, reason FROM strategy_transitions ORDER BY id DESC"
+        ).fetchone()
+    assert newest == (state, "active", "operator_resume")
+
+
+@pytest.mark.parametrize("state", ["active", "disabled"])
+def test_resume_refuses_other_states(tmp_path: Path, state: str) -> None:
+    sp = _strategy_in(tmp_path, state, "drift")
+    assert resume_strategy(tmp_path / "live_state.sqlite", tmp_path / "audit.sqlite", "trend") is None
+    assert resume_strategy(tmp_path / "live_state.sqlite", tmp_path / "audit.sqlite", "unknown") is None
+    assert sp.get_state("trend") == state
