@@ -240,7 +240,9 @@ The gateway gains `request_account_updates()` and `portfolio_update` and `accoun
 
 Test both on paper TWS during US hours before choosing: `MKT PRT`, and a limit 1% through the latest price. The rules allow both and forbid plain `MKT`. I expect to recommend the limit, because its behaviour for stocks is documented. If no price is known, use the average entry price as today.
 
-Built with the limit. Added while building:
+Built with the limit. Tested on paper TWS on 29 December 2026: IBKR refuses `MKT PRT` for stocks (error 387, `Unsupported order type for this exchange and security type.`), so the old liquidation would have closed nothing. A limit 1% below the market filled in under a second, and changing a working order's limit with the same order ID filled it once.
+
+Added while building:
 
 - The latest price can be 15 minutes old without a paid subscription, so 1% may miss in a fast market, and the stops are already cancelled by then. The limit of the same order therefore widens every 5 seconds: 1%, 3%, 5% (`risk.liquidation_limit_steps_pct`). `[1.0]` keeps the old behaviour. While the market is closed the order starts at the last step.
 - The kill switch waits up to 2 seconds for the cancels to be confirmed, so a stop that just filled is not sold twice. It waits for the liquidation fills before it exits, so they reach the ledger.

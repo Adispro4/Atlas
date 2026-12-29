@@ -418,7 +418,7 @@ The strategy receives the same `pd.DataFrame` with the same UTC DatetimeIndex an
 
 **Built on 29 December 2026.** Whether to widen the limit is a question put to Adam. `risk.liquidation_limit_steps_pct: [1.0]` turns it off.
 
-- Stocks are closed with a limit order 1% through the latest price, not with `MKT PRT`. IBKR documents `MKT PRT` for futures and not for stocks.
+- Stocks are closed with a limit order 1% through the latest price, not with `MKT PRT`. IBKR refuses `MKT PRT` for stocks with error 387 (tested on paper TWS on 29 December 2026).
 - If the order does not fill in 5 seconds, its limit moves to 3%, then 5%. It is always the same order, so it cannot fill twice.
 - While the market is closed, the order starts at 5% and waits for the open.
 

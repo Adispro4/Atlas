@@ -27,9 +27,8 @@ from typing import TYPE_CHECKING, Any
 from src.core.errors import IBKRError
 from src.core.precision import to_execution_decimal
 from src.execution.state._position_utils import (
-    build_contract_identity,
     compute_net_virtual_positions,
-    validate_position_event,
+    newest_positions,
 )
 
 
@@ -476,10 +475,8 @@ class PositionMonitor:
             self._POSITION_END_TIMEOUT_MAX,
         )
 
-        physical: dict[tuple[str, str, str, str], Decimal] = {}
-        self._physical_identity_map = {}
+        reports: list[dict[str, Any]] = []
         received_end = False
-        valid_count = 0
 
         deadline = asyncio.get_event_loop().time() + timeout
 
@@ -502,14 +499,7 @@ class PositionMonitor:
                 break
 
             if event_type == "position":
-                if not validate_position_event(event):
-                    continue
-                identity = build_contract_identity(event["contract"])
-                qty = to_execution_decimal(event["position"])
-                physical[identity] = qty
-                symbol = identity[0]
-                self._physical_identity_map[symbol] = identity
-                valid_count += 1
+                reports.append(event)
                 continue
 
             # Discard stray events (e.g. exec_details from prior cycle)
@@ -527,6 +517,8 @@ class PositionMonitor:
             )
             return None
 
+        physical = newest_positions(reports)
+        self._physical_identity_map = {identity[0]: identity for identity in physical}
         return physical
 
     # ── Discrepancy Classification ───────────────────────────────────────

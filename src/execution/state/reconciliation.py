@@ -32,10 +32,10 @@ from typing import TYPE_CHECKING, Any
 
 from src.core.const import ORPHAN_STRATEGY_NAME
 from src.core.errors import IBKRConnectionError, StateError, StateTransitionError
-from src.core.precision import to_execution_decimal
 from src.execution.state._position_utils import (
     build_contract_identity,
     compute_net_virtual_positions,
+    newest_positions,
     validate_position_event,
 )
 
@@ -864,23 +864,9 @@ class BootReconciler:
         )
         await self._catch_up()
 
-        # Build physical position dict from broker events
-        physical: dict[tuple[str, str, str, str], Decimal] = {}
-        physical_identity_by_symbol: dict[str, tuple[str, str, str, str]] = {}
-        for ev in events:
-            if ev.get("type") != "position":
-                continue
-            if not self._validate_position_event(ev):
-                continue
-            contract = ev["contract"]
-            identity = self._build_contract_identity(contract)
-            qty = to_execution_decimal(ev["position"])
-            physical[identity] = physical.get(identity, Decimal("0")) + qty
-            # Record the first broker-reported identity for each symbol
-            # so _compute_net_virtual_positions() can align virtual keys
-            symbol = identity[0]
-            if symbol not in physical_identity_by_symbol:
-                physical_identity_by_symbol[symbol] = identity
+        physical = newest_positions(events)
+        # The broker's identity of each symbol, so that virtual keys can match it
+        physical_identity_by_symbol = {identity[0]: identity for identity in physical}
 
         # Compute virtual side — pass physical identity map so virtual keys
         # use broker-reported (secType, exchange, currency) instead of defaults

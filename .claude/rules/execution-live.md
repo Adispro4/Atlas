@@ -190,7 +190,7 @@ Without a connection to TWS, steps 2 and 3 are skipped: the stops and targets ke
 - Between 09:25 and 09:30 nothing is sent or cancelled (`too_close_to_the_open`).
 
 ### Emergency Liquidation — Tiered Slippage Collar
-1. **Aggressive limit** for stocks: 1% through the latest price, or through the average entry price if no price is known. IBKR documents `MKT PRT` for futures, not for stocks.
+1. **Aggressive limit** for stocks: 1% through the latest price, or through the average entry price if no price is known. IBKR refuses `MKT PRT` for stocks (error 387, tested on paper TWS).
 2. While it does not fill, the limit of the same order moves every 5 seconds through `risk.liquidation_limit_steps_pct` (default 1%, 3%, 5%). A wide limit still fills at the market price. The reasons are in `docs/design-notes.md` #31.
 3. While the market is closed nobody moves the limit, so the order starts at the last step, good till cancelled.
 - NEVER submit raw uncollared `MKT` orders for emergencies.

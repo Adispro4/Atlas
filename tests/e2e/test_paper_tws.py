@@ -49,7 +49,7 @@ class PaperTws(Workspace):
         assert atlas.shutdown_manager._state_persistence.activate_strategy("trend")
         await atlas.settle(1)
 
-    async def want(self, atlas: Atlas, target: int, symbol: str = "SPY") -> None:
+    async def want(self, atlas: Atlas, target: int, symbol: str = "AAPL") -> None:
         """Ask for a position, wait until Atlas holds it, and check that the broker agrees."""
         price = await asyncio.to_thread(self.account.price, symbol)
         side = -1 if target < 0 else 1
@@ -68,7 +68,7 @@ class PaperTws(Workspace):
         assert positions.get(symbol, 0) == target
         await self.check_protection(atlas, target, symbol)
 
-    async def check_protection(self, atlas: Atlas, held: int, symbol: str = "SPY") -> None:
+    async def check_protection(self, atlas: Atlas, held: int, symbol: str = "AAPL") -> None:
         """One stop and one target at the broker for a position, and no order without one."""
         closing = "SELL" if held > 0 else "BUY"
         expected = [("LMT", closing, 1.0), ("STP", closing, 1.0)] if held else []
@@ -136,7 +136,7 @@ def test_restart_with_a_position(tws: PaperTws) -> None:
 
     async def restart(atlas: Atlas) -> None:
         await tws.ready(atlas)
-        assert atlas.held("trend", "SPY") == 1
+        assert atlas.held("trend", "AAPL") == 1
         await tws.check_protection(atlas, 1)
         equity.append(await atlas.equity())
         await tws.want(atlas, 0)
@@ -152,13 +152,13 @@ def test_kill_switch_closes_everything(tws: PaperTws) -> None:
 
     async def script(atlas: Atlas) -> None:
         await tws.ready(atlas)
-        await tws.want(atlas, 1, "SPY")
-        await tws.want(atlas, 1, "QQQ")
+        await tws.want(atlas, 1, "AAPL")
+        await tws.want(atlas, 1, "MSFT")
         assert atlas.execution_manager is not None
         prices: Any = atlas.execution_manager._price_provider
-        too_high = to_execution_decimal(await asyncio.to_thread(tws.account.price, "SPY")) * 104 / 100
+        too_high = to_execution_decimal(await asyncio.to_thread(tws.account.price, "AAPL")) * 104 / 100
         original = prices.get_last_price
-        prices.get_last_price = lambda symbol: too_high if symbol == "SPY" else original(symbol)
+        prices.get_last_price = lambda symbol: too_high if symbol == "AAPL" else original(symbol)
         (tws.folder / "data/KILLSWITCH_PAPER").touch()
         await asyncio.sleep(_RUN_SECONDS)
 
@@ -168,7 +168,7 @@ def test_kill_switch_closes_everything(tws: PaperTws) -> None:
     liquidations = tws.rows(
         "audit", "SELECT symbol, order_type, status FROM order_audit WHERE timeframe = 'emergency' ORDER BY symbol"
     )
-    assert liquidations == [("QQQ", "LMT", "FILLED"), ("SPY", "LMT", "FILLED")]
+    assert liquidations == [("AAPL", "LMT", "FILLED"), ("MSFT", "LMT", "FILLED")]
     assert tws.rows("live_state", "SELECT symbol FROM strategy_positions WHERE quantity != 0") == []
 
 
@@ -178,8 +178,8 @@ def test_position_closed_outside_atlas(tws: PaperTws) -> None:
     async def script(atlas: Atlas) -> None:
         await tws.ready(atlas)
         await tws.want(atlas, 1)
-        await asyncio.to_thread(tws.account.trade, "SPY", -1)
-        await atlas.until(lambda: atlas.held("trend", "SPY") == 0, "the monitor to notice", timeout=60)
+        await asyncio.to_thread(tws.account.trade, "AAPL", -1)
+        await atlas.until(lambda: atlas.held("trend", "AAPL") == 0, "the monitor to notice", timeout=60)
         await atlas.settle(8)
         await tws.check_protection(atlas, 0)
         await atlas.stop()
@@ -194,9 +194,9 @@ def test_flatten_through_the_api(tws: PaperTws) -> None:
         await tws.ready(atlas)
         await tws.want(atlas, 1)
         port = tws.config["monitoring"]["api_port"]
-        request = urllib.request.Request(f"http://127.0.0.1:{port}/api/strategy/trend/flatten/SPY", method="POST")
+        request = urllib.request.Request(f"http://127.0.0.1:{port}/api/strategy/trend/flatten/AAPL", method="POST")
         await asyncio.to_thread(lambda: urllib.request.urlopen(request, timeout=30).read())  # noqa: S310
-        await atlas.until(lambda: atlas.held("trend", "SPY") == 0, "the exit", timeout=_FILL_SECONDS)
+        await atlas.until(lambda: atlas.held("trend", "AAPL") == 0, "the exit", timeout=_FILL_SECONDS)
         await atlas.settle(3)
         await tws.check_protection(atlas, 0)
         await atlas.stop()

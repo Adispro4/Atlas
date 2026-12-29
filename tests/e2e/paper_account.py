@@ -48,6 +48,7 @@ class PaperAccount(EWrapper, EClient):  # type: ignore[misc]
     def __init__(self, host: str, port: int) -> None:
         EClient.__init__(self, self)
         self._ready = threading.Event()
+        self._accounts_known = threading.Event()
         self._done = threading.Event()
         self._accounts: list[str] = []
         self._positions: dict[str, float] = {}
@@ -56,11 +57,12 @@ class PaperAccount(EWrapper, EClient):  # type: ignore[misc]
         self._next_order_id = 0
         self.connect(host, port, CLIENT_ID)
         threading.Thread(target=self.run, daemon=True).start()
-        if not self._ready.wait(_TIMEOUT_SECONDS):
+        # TWS sends the account list and the next order ID in no fixed order.
+        if not (self._ready.wait(_TIMEOUT_SECONDS) and self._accounts_known.wait(_TIMEOUT_SECONDS)):
             self.disconnect()
             msg = "TWS did not answer"
             raise ConnectionError(msg)
-        if not self._accounts or not all(account.startswith(("DU", "DF")) for account in self._accounts):
+        if not all(account.startswith(("DU", "DF")) for account in self._accounts):
             self.disconnect()
             msg = "not a paper account"
             raise PermissionError(msg)
@@ -69,6 +71,7 @@ class PaperAccount(EWrapper, EClient):  # type: ignore[misc]
 
     def managedAccounts(self, accountsList: str) -> None:  # noqa: N802, N803
         self._accounts = [account for account in accountsList.split(",") if account]
+        self._accounts_known.set()
 
     def nextValidId(self, orderId: int) -> None:  # noqa: N802, N803
         self._next_order_id = orderId

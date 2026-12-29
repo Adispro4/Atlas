@@ -141,6 +141,7 @@ class SimBroker:
         self._con_ids: dict[str, int] = {}
         self._held_back: dict[int, SimOrder] = {}
         self._account_subscribers: set[int] = set()
+        self._position_subscribers: set[int] = set()
         self.orders: dict[int, SimOrder] = {}
         self.fills: list[SimFill] = []
         self.positions: dict[str, SimPosition] = {}
@@ -201,6 +202,7 @@ class SimBroker:
         with self._lock:
             entry = self._clients.pop(id(client), None)
             self._account_subscribers.discard(id(client))
+            self._position_subscribers.discard(id(client))
         if entry is not None:
             entry[1].put(None)
 
@@ -221,6 +223,7 @@ class SimBroker:
             dropped = list(self._clients.values())
             self._clients.clear()
             self._account_subscribers.clear()
+            self._position_subscribers.clear()
         for client, events in dropped:
             events.put(client.connectionClosed)
             events.put(None)
@@ -244,9 +247,16 @@ class SimBroker:
 
     def _req_positions(self, client: Any) -> None:
         with self._lock:
-            for symbol, pos in self.positions.items():
-                self._send(client, "position", ACCOUNT, self.contract(symbol), Decimal(str(pos.quantity)), pos.avg_cost)
+            self._position_subscribers.add(id(client))
+            self._send_positions(client)
             self._send(client, "positionEnd")
+            self._send_positions(client)  # TWS repeats reports without being asked
+
+    def _send_positions(self, client: Any, changed: str | None = None) -> None:
+        for symbol, pos in self.positions.items():
+            if symbol != changed and (changed is not None or pos.quantity == 0):
+                continue
+            self._send(client, "position", ACCOUNT, self.contract(symbol), Decimal(str(pos.quantity)), pos.avg_cost)
 
     def _req_all_open_orders(self, client: Any) -> None:
         with self._lock:
@@ -552,6 +562,8 @@ class SimBroker:
             when=datetime.now(UTC),
         )
         self.fills.append(fill)
+        for key in self._position_subscribers:
+            self._send_positions(self._clients[key][0], order.symbol)
         self._broadcast("execDetails", -1, order.contract, self._execution(fill), client_id=order.client_id)
         self._report(order)
         self._broadcast("commissionAndFeesReport", self._commission(fill), client_id=order.client_id)

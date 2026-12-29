@@ -17,8 +17,12 @@ import logging
 from decimal import Decimal
 from typing import TYPE_CHECKING, Any
 
+from src.core.precision import to_execution_decimal
+
 
 if TYPE_CHECKING:
+    from collections.abc import Iterable
+
     from src.execution.orders.execution import VirtualLedger
 
 
@@ -26,6 +30,7 @@ __all__: list[str] = [
     "DEFAULT_IDENTITY_SUFFIX",
     "build_contract_identity",
     "compute_net_virtual_positions",
+    "newest_positions",
     "validate_position_event",
 ]
 
@@ -97,6 +102,23 @@ def build_contract_identity(contract_dict: dict[str, Any]) -> tuple[str, str, st
         contract_dict.get("exchange", ""),
         contract_dict.get("currency", ""),
     )
+
+
+def newest_positions(events: Iterable[dict[str, Any]]) -> dict[tuple[str, str, str, str], Decimal]:
+    """Positions by contract identity, from position events in the order they arrived.
+
+    TWS keeps reporting positions after a request, and repeats some. Each
+    report replaces the one before it for that contract.
+    """
+    newest: dict[tuple[str, str, str], dict[str, Any]] = {}
+    for event in events:
+        if event.get("type") == "position" and validate_position_event(event):
+            symbol, sec_type, _exchange, currency = build_contract_identity(event["contract"])
+            # The exchange is left out because it can differ between reports.
+            newest[(symbol, sec_type, currency)] = event
+    return {
+        build_contract_identity(event["contract"]): to_execution_decimal(event["position"]) for event in newest.values()
+    }
 
 
 def compute_net_virtual_positions(
