@@ -26,7 +26,7 @@ One application on Adam's PC from which to build a strategy from components, res
 |---|---|---|
 | D1 | The only web server runs inside `live.py` (`live.py:442`) and ends with it | The dashboard becomes a separate process |
 | D2 | That server has no protection against other websites. A page open in Adam's browser could send it a "flatten" request | A secret token before any new command is added (R41) |
-| D3 | **Nothing in Atlas checks which account it is connected to.** A paper config with the live port would trade real money. Only the tests have such a check | Must be fixed before paper and live run side by side (R35) |
+| D3 | **Nothing in Atlas checks which account it is connected to.** A paper config with the live port would trade real money. Only the tests have such a check | Fixed on `claude/account-check`, merged with the live repair (R35) |
 | D4 | Paper and live would share databases, client IDs and the API port, because only one `config.yaml` exists | One config file per account (R34) |
 | D5 | `live.py` and `research.py` write to the same `logs/system.jsonl`. At midnight each tries to rename it, and Windows refuses to rename a file that another program has open (known behaviour of Windows, not yet reproduced here) | One log file per process (R36) |
 | D6 | Two processes that update the same price file can overwrite each other's bars: the file is read, merged and replaced without a lock | A lock around each update (R37) |
@@ -207,7 +207,7 @@ Adam decided on 29 December that a strategy may trade only in exactly the form t
 **Paper and live at the same time**
 
 - R34. Each account SHALL have its own config file, state database, audit database, log file, client ID, API port and kill switch file. IF two accounts share one of them, THEN the second SHALL NOT start.
-- R35. After connecting, `live.py` SHALL compare the account number with the mode, before reconciliation. A paper process connected to a non-paper account, or the reverse, SHALL stop without sending anything.
+- R35. After connecting, `live.py` SHALL compare the account number with the mode, before reconciliation. A paper process connected to a non-paper account, or the reverse, SHALL stop without sending anything. Built on `claude/account-check`, not yet run against TWS.
 - R36. Each process SHALL write its own log file. The dashboard merges them for display.
 - R37. Updates of a price file SHALL be locked between processes.
 - R38. Paper and live figures SHALL never be added together.
@@ -328,7 +328,7 @@ src/notifications/telegram.py     sending, cooldown, choice of events
 | A. Write a Python file for each strategy, as the ad-hoc builder does | Can be read and changed as code | Every correction to the generator leaves old files behind. Generated code has to be checked before it may trade. Changed files no longer match the form |
 | **B. One class reads the definition (recommended)** | Nothing generated. The form, the test and trading use the same definition. A new component works everywhere at once | A definition can only do what the components offer |
 
-A component is one entry in `components.py` with its fields, limits, help text and calculation. The form is built from that list, so a new component needs no work on the pages. The definition is stored as parameters of the class, so releases and fingerprints need no special case. The two older rule formats stay for their old commands and do not appear in the builder. Strategies written in Python can still be tested and promoted by the same commands, for developers.
+A component is one entry in `components.py` with its fields, limits, help text and calculation. The form is built from that list, so a new component needs no work on the pages. The definition is stored as parameters of the class, so releases and fingerprints need no special case. The files of `RuleStrategy` count as shared code in the fingerprint, so after adding a component every release has to be checked again (R18), which passes when the results are identical. The two older rule formats stay for their old commands and do not appear in the builder. Strategies written in Python can still be tested and promoted by the same commands, for developers.
 
 **Trying ranges** runs the full backtest for each combination. A daily strategy over ten years should take well under 30 seconds, so 200 combinations are a matter of minutes to an hour, depending on the PC. This is measured in task 5 before the page is built.
 
@@ -339,7 +339,7 @@ A component is one entry in `components.py` with its fields, limits, help text a
 strategies:
   trend_ko:                               # name of a release
     weight: 0.10                          # everything else about it is in its release
-risk: {daily_loss_limit_usd: 2000}         # GBP if Adam decides so, see section 14
+risk: {daily_loss_limit_usd: 2000}         # name and currency follow Adam's choice, see section 14
 ```
 
 It is merged into `SystemConfig` at load, so the code behind it keeps reading `execution.*`, `capital.*` and `risk.*`.
@@ -371,7 +371,7 @@ It is merged into `SystemConfig` at load, so the code behind it keeps reading `e
 
 **Stage 0: ground work**
 
-- [ ] 1. `[opus]` Account check, own files per account, own logs, locked price files. R34 to R37
+- [ ] 1. `[opus]` Own files per account, own logs, locked price files. R34, R36, R37
 - [ ] 2. `[sonnet]` Tests stop writing into the real `research/` and `logs/` folders (backlog), so that pages show no invented results
 
 **Stage 1: build and research** (after the strategy backtest, stages 1 and 2)

@@ -23,7 +23,6 @@ Repaired for daily and weekly US stock and ETF strategies: `docs/specs/live-path
 
 Left out of that work:
 
-- [ ] **`live.py` does not check which account it is connected to.** A paper config with the port of the live TWS would trade real money. Compare the account number with the mode before reconciliation. Planned: `docs/specs/dashboard/spec.md` R35.
 - [ ] **`live.py` and `research.py` share `logs/system.jsonl`.** On Windows the rename at midnight fails while the other has it open. Planned: same, R36.
 - [ ] **Two processes that update one price file can lose bars**, because `ParquetStore` reads, merges and replaces without a lock between processes. Planned: same, R37.
 - [ ] **The API of `live.py` accepts requests from any website open in the browser**, because it checks neither origin nor a token. Planned: same, R41.
