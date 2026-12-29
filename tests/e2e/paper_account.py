@@ -33,6 +33,7 @@ class OpenOrder:
     action: str
     kind: str
     quantity: float
+    tif: str
 
 
 def stock(symbol: str) -> Contract:
@@ -93,6 +94,7 @@ class PaperAccount(EWrapper, EClient):  # type: ignore[misc]
                 order.action,
                 order.orderType,
                 float(order.totalQuantity),
+                order.tif,
             )
         )
 

@@ -228,7 +228,7 @@ class Workspace:
         self.config["storage"]["historical_data_path"] = str(folder / "historical")
         self.config["capital"]["strategy_weights"] = {}
         self.config.setdefault("monitoring", {})
-        (folder / "src/strategy/implementations").mkdir(parents=True)
+        (folder / "src/strategy/implementations").mkdir(parents=True, exist_ok=True)
         self._capture(monkeypatch)
 
     # ── Setting up ───────────────────────────────────────────────────────
