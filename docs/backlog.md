@@ -14,22 +14,22 @@ Check this file before changing a module.
 
 ## Live path faults (29 December 2026)
 
-Found by running `live.py`'s startup against a simulated broker and tracing its wiring. Fix before the dashboard.
+27 faults, with evidence, requirements and tasks, are in `docs/specs/live-path-wiring/spec.md`. As built, no strategy can place an order. Fix before the dashboard.
 
-- [ ] **Startup always fails.** `_run_gateway()` awaits `BootReconciler.run()` before `gateway.run_dispatcher()` starts, so broker replies never reach the reconciler. It times out after 30 seconds and the process exits. Reproduced; startup completes when the dispatcher runs first.
-- [ ] **Fills never reach the ledger.** Nothing calls `ExecutionManager.on_order_status()`. The gateway's `order_status` event also carries no strategy, symbol or action, which that method needs, so they must be looked up from `order_audit`.
-- [ ] **Historical-wake strategies get no data.** `StrategyDispatcher` never registers `_gateway_queue` with the gateway, so its historical data requests time out.
-- [ ] **Daily breaker and pause cancel nothing.** `StatePersistence.get_cancellable_order_ids()` queries `order_audit` in the state database, but the table is in `audit.sqlite`. The error is logged and an empty list returned. `test_phase5_live.py` creates the table itself, which hides this.
-- [ ] **Equity is wrong while positions are open.** `TickBasedEquityProvider` adds the full position value without subtracting the cash paid. Buying $10,000 of stock raises equity from $100,000 to $110,000, and selling it at the same price then looks like a 9.1% drawdown, above the 5% kill switch. Reproduced.
-- [ ] **Unrealised P&L is always zero.** Nothing in the live path updates `VirtualPosition.unrealized_pnl` from market prices, so drawdown checks cannot see open losses.
-- [ ] **Drift is never evaluated.** `live.py` creates `DriftMonitor`, but nothing calls it.
+Left out of that work:
 
-Missing tests:
+- [ ] **Drift is never evaluated**, and `DriftMonitor._execute_flatten()` empties the ledger without sending an order. Send a real exit before connecting it.
+- [ ] **Futures, options and forex** need a contract multiplier and currency in the ledger before they can trade live.
+- [ ] **Built-in strategies cannot trade live.** `sma_crossover` and `rsi_mean_reversion` return a fixed 0 from `generate_signals()`.
+- [ ] **`pause` shutdown mode** exits the process, so `resume` cannot be reached.
 
-- [ ] Full `live.py` run with a simulated broker: start, bar, signal, order, fill, shutdown, restart.
-- [ ] The same run on paper TWS, plus a kill switch liquidation through `live.py`.
-- [ ] The four tests in `test_position_monitor_live.py` are placeholders that always skip.
-- [ ] Universe strategy rebalance on paper TWS.
+## Live test faults (29 December 2026)
+
+From running the live tests that place no orders on paper TWS: 47 of 65 passed.
+
+- [ ] 9 stock download tests look for files under an extra `historical` folder.
+- [ ] 7 option tests use AAPL calls that expired on 18 December 2026. Pick a current expiry at run time. Live option downloads are unconfirmed until then.
+- [ ] The normalisation test crashes printing an arrow on a Windows console, and writes to the real `data` folder.
 - [ ] Plain `pytest` runs live tests by default (`pytest_configure` in `tests/conftest.py`). Consider making them opt-in again.
 
 ## Rule questions for Adam
