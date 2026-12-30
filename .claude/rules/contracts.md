@@ -69,7 +69,7 @@ Reference implementation: `src/strategy/base.py` (already built).
 - Inputs that the runner sets before each call: `self.position` (`PositionView` or `None`: side, quantity, average entry price, sessions held) and `self.other_bars` (bars by extra symbol, up to the same close).
 - `exit_reason()` returns a short text to close the whole position at the next open, or `None` to hold. The text is saved with the order and the trade. Any other answer is an error.
 - After it closes, the strategy is not asked for a signal in that run. The next signal comes with the next run.
-- Only an `active` strategy is run, so a closing rule does not work while it is paused. Its stop-loss and target stay at the broker.
+- A `paused` strategy is still run, so that its closing rule works, but the risk gate rejects every order that opens or adds. An isolated or disabled one is not run. Its stop-loss and target stay at the broker.
 - A zero signal closes nothing.
 
 ### Strategy Implementation Rules
@@ -286,7 +286,8 @@ CREATE TABLE IF NOT EXISTS strategy_trades (
     perm_id INTEGER NOT NULL,
     commission REAL NOT NULL DEFAULT 0.0,
     realized_pnl_delta REAL NOT NULL DEFAULT 0.0,
-    exit_reason TEXT                 -- why the position got smaller, NULL for an entry
+    exit_reason TEXT,                -- why the position got smaller, NULL for an entry
+    release_id TEXT                  -- the release of the order that filled
 );
 ```
 
@@ -347,10 +348,19 @@ discovered → validated → backtested → promoted → active → paused → d
 | State | Market Data | Signals | Orders |
 |-------|-------------|---------|--------|
 | `active` | Yes | Yes | Yes |
-| `paused` | Yes | No | Exits only |
+| `paused` | Yes | Yes, saved with the reason why no order was opened | Exits only |
 | `flattened` | No | No | No |
 | `disabled` | No | No | No |
 
 - State persisted in `live_state.sqlite`. Survives restarts.
+- IF a paused strategy fails, THEN it is isolated, like an active one.
 - Transitions logged to audit DB with timestamp, previous/new state, trigger reason.
 - Invalid transitions raise error and are rejected.
+
+### Releases
+- Live trading runs releases only. A release is a copy of the strategy's code, parameters, symbols, schedule and settings as they were in the backtest, saved by `research.py promote` in `strategy_releases` (`src/core/releases.py`).
+- `execution.strategies` lists release names. `live.py` does not start if `instruments`, `universe_strategies` or `strategy_dispatch_modes` are set in the file, because the release decides them.
+- IF a release is missing, damaged, paper-only in live mode, or fails the validation gate, THEN that strategy does not trade, with a CRITICAL alert. The others do.
+- IF shared code or a setting that affects trades changed since the backtest, THEN the strategy only closes until `research.py recheck` finds the same trades, or it is promoted again. Both take effect at the next start.
+- Signals, orders and trades carry the `release_id`.
+- NEVER add a way to trade a strategy without a release, for tests either. Tests make releases in their own temporary database.

@@ -53,7 +53,6 @@ from src.cli.research.analysis_commands import (
 )
 from src.cli.research.data_commands import (
     _PARQUET_SEC_TYPE_PRIORITY,
-    _auto_repair_stale_cycles,
     _cmd_accept_jump,
     _cmd_download,
     _cmd_ingest,
@@ -67,10 +66,7 @@ from src.cli.research.data_commands import (
     _warn_metadata_orphans,
 )
 from src.cli.research.registry_commands import (
-    _cmd_execution_report,
     _cmd_set_timing,
-    _finalize_execution_report,
-    _print_execution_summary,
 )
 from src.cli.research.release_commands import (
     _cmd_promote,
@@ -102,14 +98,12 @@ logger = logging.getLogger(__name__)
 __all__: list[str] = [
     "_PARQUET_SEC_TYPE_PRIORITY",
     "_auto_download_for_sweep",
-    "_auto_repair_stale_cycles",
     "_build_correlation_equity_curve",
     "_cmd_accept_jump",
     "_cmd_backtest",
     "_cmd_correlation",
     "_cmd_download",
     "_cmd_evaluate",
-    "_cmd_execution_report",
     "_cmd_ingest",
     "_cmd_monte_carlo",
     "_cmd_normalize",
@@ -131,7 +125,6 @@ __all__: list[str] = [
     "_cmd_update",
     "_cmd_walk_forward",
     "_execute_correlation_analysis",
-    "_finalize_execution_report",
     "_fmt_float",
     "_fmt_int",
     "_fmt_pct",
@@ -144,7 +137,6 @@ __all__: list[str] = [
     "_print_batch_summary",
     "_print_benchmark_summary",
     "_print_comparison_table",
-    "_print_execution_summary",
     "_print_single_result",
     "_print_strategy_summary",
     "_print_stress_test_summary",
@@ -465,15 +457,6 @@ def _build_parser() -> argparse.ArgumentParser:
         command.add_argument("--json", action="store_true", help="Write one JSON object per line")
         command.add_argument("--config", type=str, default=argparse.SUPPRESS, help="Path to config.yaml")
 
-    # --- execution-report subcommand ---
-    er = subparsers.add_parser("execution-report", help="Execution quality report for rebalance cycles")
-    er.add_argument("--strategy", default=None, type=str, help="Filter by strategy name")
-    er.add_argument("--start", default=None, type=str, help="Start date (YYYYMMDD)")
-    er.add_argument("--end", default=None, type=str, help="End date (YYYYMMDD)")
-    er.add_argument("--summary", action="store_true", default=False, help="Show aggregate summary statistics")
-    er.add_argument("--finalize", action="store_true", default=False, help="Finalize pending cycles with EOD prices")
-    er.add_argument("--date", default=None, type=str, help="Date for finalization YYYYMMDD (required with --finalize)")
-
     # --- monte-carlo subcommand ---
     mc = subparsers.add_parser("monte-carlo", help="Run Monte Carlo simulation on backtest trade data")
     mc.add_argument("--strategy", required=True, type=str, help="Strategy name from Registry DB")
@@ -682,8 +665,6 @@ def main() -> None:
         sys.exit(_cmd_recheck(args, config))
     elif args.command == "retire":
         sys.exit(_cmd_retire(args, config))
-    elif args.command == "execution-report":
-        sys.exit(_cmd_execution_report(args, config))
     elif args.command == "monte-carlo":
         sys.exit(_cmd_monte_carlo(args, config))
     elif args.command == "walk-forward":

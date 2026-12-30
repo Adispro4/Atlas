@@ -32,7 +32,7 @@ The dashboard plan replaces them by steps on the live rules (R84 to R86). Until 
 
 ## Tables that are never filled (found 29 December 2026)
 
-- [ ] `rebalance_cycles` (`TheoreticalPerformanceMonitor` is not created in `live.py`; it compares fills with the price limit, so do not connect it as it is), `drift_evaluations` (`DriftMonitor` is never evaluated), `signal_rankings` (`live.py` passes no ranker), `signal_audit` (no writer). Dashboard plan R92.
+- [ ] `drift_evaluations` (`DriftMonitor` is never evaluated), `signal_rankings` (`live.py` passes no ranker), `signal_audit` (no writer). Dashboard plan R92.
 
 - [ ] **`research.py update` can join bars from before and after a split.** It downloads new bars only. A large split shows as a jump in the backtest's findings, a small one not. Compare overlapping days with `scale_change()` (`src/core/bar_checks.py`), as the live scheduler does, and download the whole history again. T2.
 
@@ -292,15 +292,6 @@ From running the live tests that place no orders on paper TWS: 47 of 65 passed.
 
 - [ ] `src/execution/portfolio_risk.py` / `_check_position_weight_cap()`, `_check_sector_cap()`, `_check_turnover()`, `_check_max_new_positions()` — Policy string is passed to each check method and matched via `if policy == "reject"` / `"truncate"` / `"warn"`. If a fourth policy mode is ever added, all four methods must be updated. **Consider**: Extract policy dispatch to a common pattern only when a fourth policy appears. Not worth the abstraction for three values today.
 - [ ] `src/execution/universe_scheduler.py` / `portfolio_risk_policy` constructor parameter — Typed as `Any`. **Consider**: Adding a `TYPE_CHECKING`-guarded import of `PortfolioRiskPolicy` and typing the parameter as `PortfolioRiskPolicy | None` for better IDE support.
-
-
-## Feature 8.4 — Theoretical Performance Monitor (2026-09-22)
-
-### T3: Consider for Future
-
-- [ ] `src/cli/research/commands.py` / `_finalize_execution_report()` — The `first_stale_at` UPDATE (lines 2989-2999) is performed by the CLI handler via direct SQL rather than by a monitor method. Staleness-tagging logic is split between the CLI and the monitor. **Consider**: Extract `first_stale_at` management into a monitor method (e.g., `mark_stale()`) when Feature 6.2 Dashboard adds a finalization path, to centralize write logic.
-- [ ] `src/execution/theoretical_monitor.py` / `finalize_batch()` — Filters by `theoretical_pnl IS NULL` to find un-finalized cycles. A future `--force-refinalize` flag on the CLI would need to bypass this check. **Consider**: Adding an optional `include_finalized: bool = False` parameter when CLI re-finalization UX is revisited.
-- [ ] `src/execution/__init__.py` — `TheoreticalPerformanceMonitor` is re-exported at the package level. The primary consumer is the CLI's lazy import from `src.execution.theoretical_monitor` directly. The package re-export is consumed only by tests. Fine as-is; note for future consumers.
 
 
 ## Feature 9.1 — Dry Run Mode (2026-09-04)

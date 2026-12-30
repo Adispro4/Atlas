@@ -40,7 +40,6 @@ AUDIT_TABLES = {
 }
 NOT_FILLED_YET = {
     "drift_evaluations": "the drift check is built with the dashboard (R73)",
-    "rebalance_cycles": "removed with schema version 3 (London work)",
     "signal_rankings": "the ranking of entries is not used in trading",
 }
 

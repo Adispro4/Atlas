@@ -1523,6 +1523,7 @@ class RiskGate:
         price_provider: SymbolPriceProvider | None = None,
         equity_provider: Callable[[], Decimal | None] | None = None,
         halt_checker: Callable[[], bool] | None = None,
+        entry_block: Callable[[str], str | None] | None = None,
     ) -> None:
         from src.core.config import SystemConfig
 
@@ -1539,6 +1540,8 @@ class RiskGate:
         self._price_provider: SymbolPriceProvider | None = price_provider
         self._equity_provider = equity_provider
         self._halt_checker = halt_checker
+        self._entry_block = entry_block
+        """Why a strategy may not open positions now, by its name. ``None`` if it may."""
 
         # Pre-extract risk config values as Decimal for gate computations
         self._per_strategy_max_notional: Decimal = to_execution_decimal(config.risk.per_strategy_max_notional_usd)
@@ -1604,7 +1607,7 @@ class RiskGate:
             TP price from signal metadata.  ``None`` if not provided.
         is_exit_order
             ``True`` for orders that only reduce or close a position.
-            They skip the daily halt and Gates 3, 5, 6, 7, 8 and 9.
+            They skip the daily halt, the entry block and Gates 3, 5, 6, 7, 8 and 9.
         allow_outside_rth
             ``True`` to bypass Gate 2 (RTH check).
         virtual_ledger
@@ -1661,6 +1664,14 @@ class RiskGate:
                 gate_number=1,
                 rejection_reason="daily_halt_active",
             )
+
+        # Beside Gate 1: a strategy that is paused, or no longer the one that was tested, only closes
+        blocked = None if is_exit_order or self._entry_block is None else self._entry_block(strategy_name)
+        if blocked is not None:
+            logger.warning(
+                "Gate 1 REJECT: %s opens no positions: %s — symbol=%s", strategy_name, blocked, symbol, extra=_DOMAIN
+            )
+            return GateResult(outcome="rejected", gate_number=1, rejection_reason=blocked)
 
         # ── Gate 2: RTH check ───────────────────────────────────────
         if (

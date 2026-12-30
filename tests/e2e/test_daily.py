@@ -217,7 +217,7 @@ async def _buy_on_monday(harness: Harness, atlas: Atlas) -> None:
 @pytest.mark.parametrize(("target", "opens_at"), [(0, 70.0), (0, 130.0), (-5, 96.0)])
 def test_exit_in_the_opening_auction(harness: Harness, target: int, opens_at: float) -> None:
     """A gap beyond the stop does not matter: the exit is a market order. A reversal follows after it."""
-    harness.config["capital"]["strategy_weights"] = {"trend": 1.0}
+    harness.allow_orders()
     harness.set_time("2026-12-28T10:00:00")
 
     async def script(atlas: Atlas) -> None:
@@ -245,7 +245,7 @@ def test_exit_in_the_opening_auction(harness: Harness, target: int, opens_at: fl
 
 @pytest.mark.parametrize("fault", ["auction_cancels", "auction_ignores"])
 def test_exit_that_misses_the_auction_becomes_a_normal_exit(harness: Harness, fault: str) -> None:
-    harness.config["capital"]["strategy_weights"] = {"trend": 1.0}
+    harness.allow_orders()
     harness.set_time("2026-12-28T10:00:00")
 
     async def script(atlas: Atlas) -> None:
@@ -267,7 +267,7 @@ def test_exit_that_misses_the_auction_becomes_a_normal_exit(harness: Harness, fa
 
 
 def test_shutdown_before_the_open_takes_the_exit_back(harness: Harness) -> None:
-    harness.config["capital"]["strategy_weights"] = {"trend": 1.0}
+    harness.allow_orders()
     harness.set_time("2026-12-28T10:00:00")
 
     async def script(atlas: Atlas) -> None:
@@ -281,7 +281,7 @@ def test_shutdown_before_the_open_takes_the_exit_back(harness: Harness) -> None:
 
 
 def test_nothing_is_sent_in_the_last_minutes_before_the_open(harness: Harness) -> None:
-    harness.config["capital"]["strategy_weights"] = {"trend": 1.0}
+    harness.allow_orders()
     harness.set_time("2026-12-29T09:26:00")
 
     async def script(atlas: Atlas) -> None:

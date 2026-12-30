@@ -569,10 +569,10 @@ class ExecutionConfig(BaseModel):
     """
 
     strategies: list[str] = Field(default_factory=list)
-    """Ordered list of strategy names to activate.  Empty → dispatcher idles."""
+    """Releases to trade, in the order in which they get capital. All else about them comes from the release."""
 
     instruments: dict[str, InstrumentConfig] = Field(default_factory=dict)
-    """What each entry of ``strategies`` trades. A strategy without one is not activated."""
+    """What each strategy trades. ``live.py`` takes it from the releases and refuses to start if a file sets it."""
 
     mode_b_mtm_snapshots: bool = True
     """If *True*, Mode B fetches snapshot prices for mark-to-market.
@@ -581,6 +581,7 @@ class ExecutionConfig(BaseModel):
 
     # ── Universe strategy fields (Feature 8.2) ───────────────────────
     universe_strategies: list[str] = Field(default_factory=list)
+    """Those of ``strategies`` that trade a universe. Set by ``live.py``, like ``instruments``."""
     daily_wake_time_et: str = Field(default="09:00")
     """When daily and weekly strategies run, before that day's open."""
     weekly_rebalance_day: int = Field(default=0, ge=0, le=4)
@@ -591,6 +592,7 @@ class ExecutionConfig(BaseModel):
     snapshot_failure_alert_threshold_pct: float = Field(default=0.0, ge=0.0, le=100.0)
     min_fresh_data_pct: float = Field(default=90.0, gt=0.0, le=100.0)
     universe_bracket_overrides: dict[str, UniverseBracketOverrideConfig] = Field(default_factory=dict)
+    """For backtests, by strategy. In trading, the brackets of the release count."""
     eod_refresh_retry_time_et: str = Field(default="08:00")
     eod_refresh_retry_enabled: bool = True
 
@@ -1099,10 +1101,10 @@ class SystemConfig(BaseModel):
                     extra={"domain": "[SYSTEM.CORE]"},
                 )
         for key in self.risk.portfolio.strategy_overrides:
-            if key not in self.execution.universe_strategies:
+            if key not in {*self.execution.strategies, *self.execution.universe_strategies}:
                 logger.warning(
                     "[SYSTEM.CORE] Portfolio risk override key '%s' has no matching "
-                    "entry in execution.universe_strategies — override will be unused",
+                    "entry in execution.strategies — override will be unused",
                     key,
                     extra={"domain": "[SYSTEM.CORE]"},
                 )

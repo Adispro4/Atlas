@@ -61,6 +61,7 @@ def _make_scheduler(
         parquet_store=MagicMock(),
         **morning_inputs(),
         kill_switch_event=asyncio.Event(),
+        releases={},
     )
 
 

@@ -98,6 +98,7 @@ def _make_task(
         gateway=gateway or _make_gateway(),
         parquet_store=parquet_store or _make_parquet_store(),
         kill_switch_event=kill_switch or asyncio.Event(),
+        releases={},
     )
 
 

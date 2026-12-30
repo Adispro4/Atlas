@@ -23,7 +23,7 @@ def _settings(harness: Harness, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(liquidation, "STEP_SECONDS", 0.4)
     monkeypatch.setitem(KillSwitchMonitor.__init__.__kwdefaults__, "evaluation_interval_seconds", 1.0)
     harness.config["risk"].update(kill_switch_max_drawdown_pct=2.0, per_strategy_max_contracts=1000)
-    harness.config["capital"]["strategy_weights"] = {"trend": 1.0}
+    harness.allow_orders()
     harness.set_time("2026-12-29T10:00:00")
 
 

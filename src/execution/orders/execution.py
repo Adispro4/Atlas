@@ -39,7 +39,7 @@ from src.core.precision import to_execution_decimal
 
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Iterable
+    from collections.abc import Callable, Iterable, Mapping
     from pathlib import Path
 
     from src.core.context import LiveContext
@@ -662,11 +662,12 @@ class AuditedOrder:
     order_type: str
     timeframe: str
     exit_reason: str | None = None
+    release_id: str | None = None
 
 
 _AUDITED_ORDER_QUERY: str = (
     "SELECT order_id, perm_id, strategy_name, symbol, action, quantity, filled_qty, status, "
-    "parent_id, limit_price, aux_price, order_type, timeframe, exit_reason FROM order_audit "
+    "parent_id, limit_price, aux_price, order_type, timeframe, exit_reason, release_id FROM order_audit "
 )
 
 # ── ExecutionManager ──────────────────────────────────────────────────────────
@@ -695,6 +696,7 @@ CREATE TABLE IF NOT EXISTS order_audit (
     rejection_reason TEXT,
     rebalance_id TEXT,
     exit_reason TEXT,
+    release_id TEXT,
     created_at TEXT NOT NULL,
     submitted_at TEXT,
     last_updated_at TEXT NOT NULL,
@@ -726,10 +728,10 @@ class ExecutionManager:
         state_persistence: Any | None = None,
         ledger: VirtualLedger | None = None,
         shutdown_event: asyncio.Event | None = None,
-        theoretical_monitor: Any | None = None,
         symbol_adjustment_locks: dict[str, asyncio.Event] | None = None,
         price_provider: SymbolPriceProvider | None = None,
         trading_hours: TradingHours | None = None,
+        release_ids: Mapping[str, str] | None = None,
     ) -> None:
         from src.execution.orders.position_changes import PositionChanger
 
@@ -741,9 +743,6 @@ class ExecutionManager:
 
         # Shutdown guard — Feature 5.5 (None until wired)
         self._shutdown_event: asyncio.Event | None = shutdown_event
-
-        # Theoretical performance monitor — Feature 8.4 (observational, optional)
-        self._theoretical_monitor: Any | None = theoretical_monitor
 
         # Symbol adjustment locks — Feature 9.2 (shared with PositionMonitor).
         # When a symbol is being adjusted by the position monitor,
@@ -796,6 +795,7 @@ class ExecutionManager:
 
         self._changer = PositionChanger(self, price_provider)
         self._price_provider = price_provider
+        self._release_ids = release_ids or {}
         self._trading_hours = trading_hours
         self._order_waiters: set[asyncio.Event] = set()
 
@@ -952,7 +952,7 @@ class ExecutionManager:
         conn.commit()
         # Idempotent migration for databases created before these columns existed.
         existing = {row[1] for row in conn.execute("PRAGMA table_info(order_audit)")}
-        for column in ("rebalance_id", "exit_reason"):
+        for column in ("rebalance_id", "exit_reason", "release_id"):
             if column not in existing:
                 conn.execute(f"ALTER TABLE order_audit ADD COLUMN {column} TEXT")
                 conn.commit()
@@ -1559,8 +1559,8 @@ class ExecutionManager:
                     "INSERT INTO order_audit "
                     "(order_id, strategy_name, symbol, action, order_type, "
                     "quantity, limit_price, aux_price, status, remaining_qty, "
-                    "parent_id, timeframe, rebalance_id, exit_reason, created_at, last_updated_at) "
-                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    "parent_id, timeframe, rebalance_id, exit_reason, release_id, created_at, last_updated_at) "
+                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                     (
                         oid,
                         strategy_name,
@@ -1576,6 +1576,7 @@ class ExecutionManager:
                         timeframe,
                         change.rebalance_id,
                         _PROTECTION_REASONS[order_obj.orderType] if protects else exit_reason,
+                        self._release_ids.get(strategy_name),
                         now_iso,
                         now_iso,
                     ),
@@ -2055,9 +2056,6 @@ class ExecutionManager:
             extra=_DOMAIN,
         )
 
-        # ── Step 2b: Theoretical monitor fill tracking ───────────────
-        self._update_theoretical_monitor(order_id)
-
         # ── Step 3: Fill processing ──────────────────────────────────
         fill_delta = filled - previous_filled
         if fill_delta > 0 and symbol and strategy_name:
@@ -2080,6 +2078,7 @@ class ExecutionManager:
                 fill_price=fill_price_decimal,
                 perm_id=perm_id,
                 sec_type=self._order_sec_types.get(order_id, "STK"),
+                release_id=self._release_ids.get(strategy_name),
                 callback={
                     "order_id": order_id,
                     "filled": filled,
@@ -2119,6 +2118,7 @@ class ExecutionManager:
         exec_id: str | None = None,
         commission: Decimal = _ZERO,
         exit_reason: str | None = None,
+        release_id: str | None = None,
     ) -> None:
         """Apply one fill to the ledger, store it, and tell the strategy.
 
@@ -2150,6 +2150,7 @@ class ExecutionManager:
                     realized_pnl_delta=position.realized_pnl - previous_realized,
                     exec_id=exec_id,
                     exit_reason=exit_reason,
+                    release_id=release_id,
                 )
             except sqlite3.Error:
                 logger.critical(
@@ -2263,6 +2264,7 @@ class ExecutionManager:
             exec_id=exec_id,
             commission=self._early_commissions.pop(exec_id, _ZERO),
             exit_reason=order.exit_reason,
+            release_id=order.release_id,
             callback={
                 "order_id": order.order_id,
                 "filled": filled,
@@ -2283,7 +2285,6 @@ class ExecutionManager:
             exec_id,
             extra=_DOMAIN,
         )
-        self._update_theoretical_monitor(order.order_id)
         if remaining == 0 and order.order_id in self._expiry_tasks:
             self._expiry_tasks.pop(order.order_id).cancel()
         self._wake_order_waiters()
@@ -2417,25 +2418,6 @@ class ExecutionManager:
         except sqlite3.Error:
             logger.exception("Failed to update audit for order_id=%d", order_id, extra=_DOMAIN)
         self._wake_order_waiters()
-
-    def _update_theoretical_monitor(self, order_id: int) -> None:
-        """Refresh the theoretical performance record of the order's rebalance."""
-        if self._theoretical_monitor is None or self._audit_db_path is None:
-            return
-        try:
-            row = (
-                self._get_audit_conn()
-                .execute("SELECT rebalance_id FROM order_audit WHERE order_id = ?", (order_id,))
-                .fetchone()
-            )
-        except sqlite3.Error:
-            return  # the audit database being unavailable does not block order processing
-        if row is None or row[0] is None:
-            return
-        try:
-            self._theoretical_monitor.update_fills(row[0])
-        except Exception:
-            logger.warning("Theoretical monitor update_fills failed for order_id=%d", order_id, extra=_DOMAIN)
 
     # ── Simulated fill computation (Feature 9.1 — Dry Run) ─────────────
 
@@ -2628,6 +2610,7 @@ class ExecutionManager:
             perm_id=synthetic_perm_id,
             sec_type=sec_type,
             exit_reason=exit_reason,
+            release_id=self._release_ids.get(strategy_name),
             trade_time=now_utc,
             callback={
                 "order_id": parent_id,
@@ -2976,8 +2959,8 @@ class ExecutionManager:
             conn.execute(
                 "INSERT INTO order_audit "
                 "(order_id, strategy_name, symbol, action, order_type, quantity, limit_price, status, "
-                "remaining_qty, timeframe, rebalance_id, exit_reason, created_at, last_updated_at) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, 'PENDING_SUBMIT', ?, 'emergency', NULL, 'kill_switch', ?, ?)",
+                "remaining_qty, timeframe, rebalance_id, exit_reason, release_id, created_at, last_updated_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, 'PENDING_SUBMIT', ?, 'emergency', NULL, 'kill_switch', ?, ?, ?)",
                 (
                     order_id,
                     strategy_name,
@@ -2987,6 +2970,7 @@ class ExecutionManager:
                     order.totalQuantity,
                     order.lmtPrice if order.orderType == "LMT" else None,
                     order.totalQuantity,
+                    self._release_ids.get(strategy_name),
                     now_iso,
                     now_iso,
                 ),

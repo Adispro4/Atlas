@@ -36,12 +36,14 @@ from src.core.rebalance import DeltaOrder as _DeltaOrder
 from src.core.rebalance import RebalanceOrders as _DeltaComputationEngine
 from src.core.waiting import sleep_or_stop, sleep_until
 from src.execution.orchestration import schedule as schedule_module
+from src.execution.state.state import RUNNING_STATES
+from src.strategy.base import BaseStrategy
 from src.strategy.universe_rules import AtrBracket as _BracketConfig
 from src.strategy.universe_rules import atr_bracket_of, atr_bracket_prices, within_universe
 
 
 if TYPE_CHECKING:
-    from collections.abc import Iterable
+    from collections.abc import Iterable, Mapping
 
     import pandas as pd
 
@@ -51,6 +53,7 @@ if TYPE_CHECKING:
     from src.data.historical.parquet_store import ParquetStore
     from src.execution.orchestration.broker_requests import BrokerRequests
     from src.execution.orchestration.capital import CapitalAllocator
+    from src.execution.orchestration.release_loader import TradingRelease
     from src.execution.orchestration.schedule import MorningSchedule
     from src.execution.orders.execution import ExecutionManager, OrderResult
     from src.execution.orders.prices import PriceBook
@@ -58,7 +61,6 @@ if TYPE_CHECKING:
     from src.execution.orders.risk import DrawdownMonitor
     from src.execution.positions.portfolio_risk import PortfolioRiskPolicy
     from src.execution.state.state import StatePersistence
-    from src.execution.theoretical_monitor import TheoreticalPerformanceMonitor
     from src.strategy.base_universe import BaseUniverseStrategy
     from src.strategy.models import PortfolioTarget, SignalOutput
 
@@ -265,7 +267,9 @@ class EODRefreshTask:
         gateway: Any,
         parquet_store: Any,
         kill_switch_event: asyncio.Event,
+        releases: Mapping[str, TradingRelease],
     ) -> None:
+        self._releases = releases
         self._context = context
         self._gateway = gateway
         self._parquet_store = parquet_store
@@ -709,45 +713,15 @@ class EODRefreshTask:
     # ── Symbol discovery ─────────────────────────────────────────────────
 
     def _get_universe_symbols(self) -> list[str]:
-        """Collect deduplicated union of all active universe strategy symbols.
-
-        Loads each strategy class named in ``config.execution.universe_strategies``,
-        instantiates it to access the ``universe_symbols`` property, and returns
-        the sorted, deduplicated union.
-        """
-        from pathlib import Path as _Path
-
-        from src.strategy.base_universe import BaseUniverseStrategy as _BaseUniverseStrategy
-        from src.strategy.parameters import build_strategy
-        from src.strategy.validation_gate import load_strategy_class as _load_strategy_class
-
-        strategy_names = self._context.config.execution.universe_strategies
-        if not strategy_names:
-            return []
-
-        all_symbols: set[str] = set()
-        for name in strategy_names:
-            module_path = _Path("src/strategy/implementations") / f"{name}.py"
-            try:
-                cls = _load_strategy_class(module_path)
-                if not issubclass(cls, _BaseUniverseStrategy):
-                    logger.debug(
-                        "EOD refresh: %s is not a BaseUniverseStrategy — skipping",
-                        name,
-                        extra=_DATA_DOMAIN,
-                    )
-                    continue
-                instance: BaseUniverseStrategy = build_strategy(cls)
-                all_symbols.update(instance.universe_symbols)
-            except (FileNotFoundError, ImportError, TypeError, ValueError) as exc:
-                logger.warning(
-                    "EOD refresh: failed to load symbols for strategy %s: %s",
-                    name,
-                    exc,
-                    extra=_DATA_DOMAIN,
-                )
-
-        return sorted(all_symbols)
+        """Every symbol that a universe strategy trades."""
+        return sorted(
+            {
+                symbol
+                for release in self._releases.values()
+                if release.release.form.kind == "universe"
+                for symbol in release.release.form.symbols
+            }
+        )
 
     # ── Freshness check ──────────────────────────────────────────────────
 
@@ -871,9 +845,9 @@ class UniverseRebalanceScheduler:
         equity_provider: DrawdownMonitor,
         kill_switch_event: asyncio.Event,
         checker: BarChecker,
+        releases: Mapping[str, TradingRelease],
         notifier: NotifierProtocol | None = None,
         portfolio_risk_policy: PortfolioRiskPolicy | None = None,
-        theoretical_monitor: TheoreticalPerformanceMonitor | None = None,
         signal_ranker: SignalRanker | None = None,
     ) -> None:
         self._context = context
@@ -886,17 +860,14 @@ class UniverseRebalanceScheduler:
         self._prices = prices
         self._equity_provider = equity_provider
         self._kill_switch_event = kill_switch_event
+        self._releases = releases
         self._checker = checker
         self._splits: dict[tuple[str, date], BarFinding] = {}
         """Splits by symbol and the morning on which they were noticed."""
         self._notifier = notifier
         self._portfolio_risk_policy = portfolio_risk_policy
-        self._theoretical_monitor = theoretical_monitor
         self._signal_ranker = signal_ranker
         self._active_universe_strategies: dict[str, _ActiveUniverseStrategy] = {}
-
-        if theoretical_monitor is None:
-            logger.debug("Theoretical monitor not injected — monitoring disabled", extra=_DOMAIN)
 
     # ── Public entry point ───────────────────────────────────────────────
 
@@ -906,9 +877,9 @@ class UniverseRebalanceScheduler:
         try:
             if not await self._wait_for_operational(shutdown_event):
                 return
-            strategies = self._discover_strategies()
-            for cls, name in strategies:
-                self._activate_strategy(cls, name)
+            strategies = self._context.config.execution.universe_strategies
+            for name in strategies:
+                self._activate_strategy(name)
             if not self._active_universe_strategies:
                 logger.log(
                     logging.WARNING if strategies else logging.INFO,
@@ -928,13 +899,13 @@ class UniverseRebalanceScheduler:
             self._active_universe_strategies.clear()
 
     def _due(self, day: date) -> list[_ActiveUniverseStrategy]:
-        """Strategies that rebalance on *day*, in config order."""
+        """Strategies that rebalance on *day*, in config order. The risk gate refuses the buys of a paused one."""
         active = self._active_universe_strategies
         return [
             active[name]
             for name in self._context.config.execution.universe_strategies
             if name in active
-            and self._state_persistence.get_state(name) == "active"
+            and self._state_persistence.get_state(name) in RUNNING_STATES
             and self._schedule.is_due(active[name].rebalance_frequency, day)
         ]
 
@@ -967,111 +938,18 @@ class UniverseRebalanceScheduler:
             await asyncio.sleep(self._OPERATIONAL_POLL)
         return False
 
-    # ── Strategy discovery ───────────────────────────────────────────────
-
-    def _discover_strategies(self) -> list[tuple[type, str]]:
-        """Load and validate universe strategy classes from config."""
-        from pathlib import Path as _Path
-
-        from src.strategy.base_universe import BaseUniverseStrategy as _BaseUniverseStrategy
-        from src.strategy.validation_gate import load_strategy_class as _load_strategy_class
-        from src.strategy.validation_gate import validate_strategy_module as _validate
-
-        results: list[tuple[type, str]] = []
-        strategy_names = self._context.config.execution.universe_strategies
-
-        for name in strategy_names:
-            module_path = _Path("src/strategy/implementations") / f"{name}.py"
-
-            # VG-02 AST gate.
-            try:
-                vr = _validate(module_path)
-                if not vr.is_valid:
-                    logger.warning(
-                        "Universe strategy %s failed VG-02 validation: %s",
-                        name,
-                        vr.violations,
-                        extra=_DOMAIN,
-                    )
-                    continue
-            except (FileNotFoundError, ImportError, ValueError) as exc:
-                logger.warning(
-                    "Universe strategy %s validation failed: %s",
-                    name,
-                    exc,
-                    extra=_DOMAIN,
-                )
-                continue
-
-            # Load the module and scan for BaseUniverseStrategy subclasses.
-            try:
-                cls = _load_strategy_class(module_path)
-            except (FileNotFoundError, ImportError, TypeError, ValueError) as exc:
-                logger.warning(
-                    "Universe strategy %s load failed: %s",
-                    name,
-                    exc,
-                    extra=_DOMAIN,
-                )
-                continue
-
-            if cls is None or not issubclass(cls, _BaseUniverseStrategy):
-                logger.warning(
-                    "Universe strategy %s is not a BaseUniverseStrategy — skipping",
-                    name,
-                    extra=_DOMAIN,
-                )
-                continue
-
-            results.append((cls, name))
-
-        return results
-
     # ── Strategy activation ──────────────────────────────────────────────
 
-    def _activate_strategy(  # noqa: PLR0911
-        self,
-        cls: type,
-        name: str,
-    ) -> _ActiveUniverseStrategy | None:
-        """Instantiate, validate, and register a single universe strategy."""
-        from src.strategy.parameters import build_strategy
-
-        # Instantiate.
-        try:
-            instance: BaseUniverseStrategy = build_strategy(cls)
-        except (ValueError, TypeError) as exc:
-            logger.error(
-                "Failed to instantiate universe strategy %s: %s",
-                name,
-                exc,
-                extra=_DOMAIN,
-            )
+    def _activate_strategy(self, name: str) -> _ActiveUniverseStrategy | None:  # noqa: PLR0911
+        """Validate and register a single universe strategy from its release."""
+        item = self._releases.get(name)
+        if item is None or isinstance(item.strategy, BaseStrategy):
+            logger.error("Universe strategy %s has no release", name, extra=_DOMAIN)
             return None
-
-        # Validate properties.
-        try:
-            strat_name = instance.name
-            symbols = instance.universe_symbols
-            freq = instance.rebalance_frequency
-            warmup = instance.min_warmup_bars
-        except (AttributeError, TypeError) as exc:
-            logger.error(
-                "Universe strategy %s has invalid properties: %s",
-                name,
-                exc,
-                extra=_DOMAIN,
-            )
-            return None
-
-        if strat_name != name:
-            logger.error(
-                "Universe strategy name mismatch: config says '%s' but class reports '%s'",
-                name,
-                strat_name,
-                extra=_DOMAIN,
-            )
-            return None
+        instance = item.strategy
+        symbols = instance.universe_symbols
+        freq = instance.rebalance_frequency
+        warmup = instance.min_warmup_bars
 
         if freq not in {"daily", "weekly", "monthly"}:
             logger.error(
@@ -1831,37 +1709,9 @@ class UniverseRebalanceScheduler:
             self._record(strategy, "no_signal", reason="the portfolio already matches the target")
             return True, None
 
-        # ── Theoretical monitor: register cycle before order submission ──
-        if self._theoretical_monitor is not None:
-            try:
-                self._theoretical_monitor.register_cycle(
-                    rebalance_id=rebalance_id,
-                    strategy_name=name,
-                    strategy_type="universe",
-                    target_json=portfolio_target.model_dump_json(),
-                )
-            except Exception:
-                logger.error(
-                    "Theoretical monitor register_cycle failed for '%s'",
-                    name,
-                    exc_info=True,
-                    extra=_DOMAIN,
-                )
-
         # (8) Submit orders.
         waiting = await self._submit_rebalance_orders(
             strategy, delta_orders, universe_data, portfolio_target, shutdown_event
         )
 
-        # ── Theoretical monitor: capture orders after submission ─────
-        if self._theoretical_monitor is not None:
-            try:
-                self._theoretical_monitor.capture_orders_from_audit(rebalance_id)
-            except Exception:
-                logger.error(
-                    "Theoretical monitor capture_orders failed for '%s'",
-                    name,
-                    exc_info=True,
-                    extra=_DOMAIN,
-                )
         return True, waiting

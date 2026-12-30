@@ -54,7 +54,7 @@ paths:
 - Other strategies continue unaffected.
 - 3rd isolation in same session → auto-transition to `disabled`.
 - Isolated strategy positions remain tracked in virtual ledger + risk-monitored.
-- A restart activates only new strategies, strategies that a normal shutdown paused, and strategies that a crash left active. Any other paused or isolated strategy stays stopped until the operator runs `python live.py resume --strategy NAME`. A disabled one never comes back.
+- A restart activates only new strategies, strategies that a normal shutdown paused, and strategies that a crash left active. Any other paused strategy only closes, and an isolated one stays stopped, until the operator runs `python live.py resume --strategy NAME`. A disabled one never comes back.
 
 ---
 
@@ -280,7 +280,7 @@ Every order passes through in strict order. First failure = immediate reject (no
 
 | Gate | Check | On Fail |
 |------|-------|---------|
-| 1 | Kill switch active? (REJECT ALL) Daily loss limit reached? (rejects opening and adding only) | REJECT |
+| 1 | Kill switch active? (REJECT ALL) Daily loss limit reached, strategy not `active`, or its release changed? (these reject opening and adding only) | REJECT |
 | 2 | Within regular hours, 09:30-16:00 ET as reported by IBKR? Unknown hours count as closed. Orders for today's open are allowed before 09:30 on a trading day | REJECT |
 | 3 | No-fly zone? (blocked timeframe in window) | REJECT |
 | 4 | Signal fresh? (within timeframe's window) | REJECT |
@@ -294,7 +294,7 @@ Every order passes through in strict order. First failure = immediate reject (no
 - Gate 5 is the ONLY gate that truncates rather than rejects.
 - Gate 10 is the ONLY gate that queues rather than rejects.
 - Log every rejection with gate number, reason, strategy, symbol.
-- Orders that only reduce or close a position skip the daily halt and Gates 3, 5, 6, 7, 8 and 9, because those limit new risk. They still pass Gates 1, 2, 4 and 10.
+- Orders that only reduce or close a position skip the daily halt, the check of the release and Gates 3, 5, 6, 7, 8 and 9, because those limit new risk. They still pass Gates 1, 2, 4 and 10.
 - The daily halt lasts for the rest of its day in New York and survives a restart. The loss is measured from the first equity check after 09:30 ET.
 
 ### Universe Strategy Gate Modifications (Phase 8)
@@ -356,6 +356,7 @@ CREATE TABLE IF NOT EXISTS order_audit (
     submitted_at TEXT,
     last_updated_at TEXT NOT NULL,
     exit_reason TEXT,
+    release_id TEXT,                 -- the tested form behind the order
     UNIQUE(order_id)
 );
 ```

@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import argparse
 import logging
+from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -26,6 +27,7 @@ from src.cli.research.commands import (
     _cmd_update,
     _resolve_universe_symbols,
 )
+from src.core.releases import Release, ReleaseStore, TestedForm
 from src.strategy.base_universe import BaseUniverseStrategy
 
 
@@ -109,10 +111,11 @@ class _FakeNonUniverseStrategy:
 # ── Config helpers ───────────────────────────────────────────────────────────
 
 
-def _make_config(universe_strategies: list[str] | None = None) -> MagicMock:
-    """Build a minimal mock config with execution.universe_strategies."""
+def _make_config(strategies: list[str] | None = None, registry: Path = Path("no_registry.sqlite")) -> MagicMock:
+    """Build a minimal mock config with execution.strategies."""
     config = MagicMock()
-    config.execution.universe_strategies = universe_strategies or []
+    config.execution.strategies = strategies or []
+    config.storage.strategy_registry_db = str(registry)
     config.storage.historical_data_path = "mock_data"
     config.storage.live_state_db = "mock_live_state.sqlite"
     config.storage.log_dir = "mock_logs"
@@ -128,56 +131,48 @@ def _make_config(universe_strategies: list[str] | None = None) -> MagicMock:
 class TestResolveUniverseSymbolsAll:
     """Tests for _resolve_universe_symbols('all', config)."""
 
+    @staticmethod
+    def _release(registry: Path, name: str, symbols: list[str], kind: str = "universe") -> None:
+        form = TestedForm(
+            strategy=name,
+            kind=kind,  # type: ignore[arg-type]
+            source="",
+            parameters={},
+            symbols=symbols,
+            extra_symbols=[],
+            schedule="weekly",
+            settings={},
+            brackets=None,
+            code_hash="",
+        )
+        ReleaseStore(registry).add(Release(f"id-{name}", name, form, run_id="run"))
+
     def test_empty_config_returns_empty_list(self, caplog: pytest.LogCaptureFixture) -> None:
-        config = _make_config(universe_strategies=[])
         with caplog.at_level(logging.INFO):
-            result = _resolve_universe_symbols("all", config)
+            result = _resolve_universe_symbols("all", _make_config())
         assert result == []
         assert "No universe strategies configured" in caplog.text
 
-    def test_two_strategies_deduplicates_symbols(self) -> None:
-        """AAPL+MSFT from A, MSFT+GOOG from B → deduplicated sorted union."""
-
-        def _mock_loader(module_path: object) -> type:
-            name = str(module_path)
-            if "fake_universe_a" in name:
-                return _FakeUniverseStrategyA
-            if "fake_universe_b" in name:
-                return _FakeUniverseStrategyB
-            msg = f"Unexpected module: {module_path}"
-            raise FileNotFoundError(msg)
-
-        config = _make_config(universe_strategies=["fake_universe_a", "fake_universe_b"])
-        with patch(f"{_CMDS_DATA}.load_strategy_class", side_effect=_mock_loader):
-            result = _resolve_universe_symbols("all", config)
+    def test_two_strategies_deduplicates_symbols(self, tmp_path: Path, caplog: pytest.LogCaptureFixture) -> None:
+        """Only universe strategies that trade count: not a single-symbol one, nor a release that is not listed."""
+        registry = tmp_path / "registry.sqlite"
+        self._release(registry, "a", ["AAPL", "MSFT"])
+        self._release(registry, "b", ["MSFT", "GOOG"])
+        self._release(registry, "single", ["KO"], kind="single")
+        self._release(registry, "unused", ["PEP"])
+        with caplog.at_level(logging.INFO):
+            result = _resolve_universe_symbols("all", _make_config(["a", "b", "single"], registry))
         assert result == ["AAPL", "GOOG", "MSFT"]
+        assert "Resolved 3 unique symbols from 2 universe strategies" in caplog.text
 
-    def test_logs_symbol_count(self, caplog: pytest.LogCaptureFixture) -> None:
-        config = _make_config(universe_strategies=["fake_universe_a"])
-        with (
-            caplog.at_level(logging.INFO),
-            patch(f"{_CMDS_DATA}.load_strategy_class", return_value=_FakeUniverseStrategyA),
-        ):
-            result = _resolve_universe_symbols("all", config)
-        assert result == ["AAPL", "MSFT"]
-        assert "Resolved 2 unique symbols from 1 universe strategies" in caplog.text
+    def test_only_single_symbol_strategies_returns_empty_list(self, tmp_path: Path) -> None:
+        registry = tmp_path / "registry.sqlite"
+        self._release(registry, "single", ["KO"], kind="single")
+        assert _resolve_universe_symbols("all", _make_config(["single"], registry)) == []
 
-    def test_load_failure_exits_1(self) -> None:
-        config = _make_config(universe_strategies=["broken_strat"])
-        with (
-            patch(f"{_CMDS_DATA}.load_strategy_class", side_effect=FileNotFoundError("not found")),
-            pytest.raises(SystemExit) as exc_info,
-        ):
-            _resolve_universe_symbols("all", config)
-        assert exc_info.value.code == 1
-
-    def test_non_universe_class_exits_1(self) -> None:
-        config = _make_config(universe_strategies=["not_universe"])
-        with (
-            patch(f"{_CMDS_DATA}.load_strategy_class", return_value=_FakeNonUniverseStrategy),
-            pytest.raises(SystemExit) as exc_info,
-        ):
-            _resolve_universe_symbols("all", config)
+    def test_strategy_without_release_exits_1(self, tmp_path: Path) -> None:
+        with pytest.raises(SystemExit) as exc_info:
+            _resolve_universe_symbols("all", _make_config(["not_released"], tmp_path / "registry.sqlite"))
         assert exc_info.value.code == 1
 
 
@@ -289,7 +284,7 @@ class TestCmdDownloadUniverse:
     """_cmd_download handles --universe by resolving symbols and passing to pipeline."""
 
     def test_universe_resolved_empty_returns_0(self, caplog: pytest.LogCaptureFixture) -> None:
-        config = _make_config(universe_strategies=[])
+        config = _make_config()
         args = argparse.Namespace(
             command="download",
             config=None,
@@ -310,7 +305,7 @@ class TestCmdDownloadUniverse:
     def test_universe_resolved_feeds_into_pipeline(self) -> None:
         from datetime import UTC, datetime
 
-        config = _make_config(universe_strategies=["fake_universe_a"])
+        config = _make_config()
         args = argparse.Namespace(
             command="download",
             config=None,
@@ -367,7 +362,7 @@ class TestCmdUpdateUniverse:
         assert result == 1
 
     def test_universe_resolved_empty_returns_0(self, caplog: pytest.LogCaptureFixture) -> None:
-        config = _make_config(universe_strategies=[])
+        config = _make_config()
         args = argparse.Namespace(
             command="update",
             config=None,
@@ -386,7 +381,7 @@ class TestCmdUpdateUniverse:
 
     def test_universe_sets_default_bar_size(self) -> None:
         """When --universe specified and --bar-size not set, defaults to '1 day'."""
-        config = _make_config(universe_strategies=["fake_universe_a"])
+        config = _make_config()
         args = argparse.Namespace(
             command="update",
             config=None,
@@ -407,7 +402,7 @@ class TestCmdUpdateUniverse:
 
     def test_universe_explicit_bar_size_preserved(self) -> None:
         """When --bar-size explicitly set, it is not overridden."""
-        config = _make_config(universe_strategies=["fake_universe_b"])
+        config = _make_config()
         args = argparse.Namespace(
             command="update",
             config=None,

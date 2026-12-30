@@ -21,7 +21,6 @@ import uuid
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from functools import partial
-from pathlib import Path
 from typing import TYPE_CHECKING, Any, ClassVar
 from zoneinfo import ZoneInfo
 
@@ -29,9 +28,13 @@ from src.core.const import BAR_PERIOD_SECONDS
 from src.core.errors import ConfigurationError
 from src.core.order_rules import shares_for_capital
 from src.core.precision import to_execution_decimal
+from src.execution.state.state import RUNNING_STATES
+from src.strategy.base_universe import BaseUniverseStrategy
 
 
 if TYPE_CHECKING:
+    from collections.abc import Mapping
+
     import pandas as pd
 
     from src.core.context import LiveContext
@@ -40,11 +43,11 @@ if TYPE_CHECKING:
     from src.execution.orchestration.capital import CapitalAllocator
     from src.execution.orchestration.daily_runner import DailyRunner
     from src.execution.orchestration.instruments import Instrument
+    from src.execution.orchestration.release_loader import TradingRelease
     from src.execution.orders.execution import ExecutionManager
     from src.execution.orders.ranking import SignalRanker
     from src.execution.orders.risk import DrawdownMonitor
     from src.execution.state.state import StatePersistence
-    from src.execution.theoretical_monitor import TheoreticalPerformanceMonitor
     from src.gateway.gateway import IBKRGateway
     from src.strategy.base import BaseStrategy
     from src.strategy.models import PositionView, SignalOutput
@@ -701,10 +704,10 @@ class StrategyDispatcher:
         state_persistence: StatePersistence,
         gateway: IBKRGateway,
         kill_switch_event: asyncio.Event,
+        releases: Mapping[str, TradingRelease],
         capital_allocator: CapitalAllocator | None = None,
         equity_provider: DrawdownMonitor | None = None,
         notifier: NotifierProtocol | None = None,
-        theoretical_monitor: TheoreticalPerformanceMonitor | None = None,
         signal_ranker: SignalRanker | None = None,
         daily_runner: DailyRunner | None = None,
     ) -> None:
@@ -717,14 +720,11 @@ class StrategyDispatcher:
         self._state_persistence = state_persistence
         self._gateway = gateway
         self._kill_switch_event = kill_switch_event
+        self._releases = releases
         self._capital_allocator = capital_allocator
         self._equity_provider = equity_provider
         self._notifier = notifier
-        self._theoretical_monitor = theoretical_monitor
         self._signal_ranker = signal_ranker
-
-        if theoretical_monitor is None:
-            logger.debug("Theoretical monitor not injected — monitoring disabled", extra=_STRATEGY_DOMAIN)
 
         # Active strategy tracking (populated during activation, Layer 5)
         self._active_strategies: dict[str, _ActiveStrategy] = {}
@@ -765,7 +765,7 @@ class StrategyDispatcher:
         and ends in ``ExecutionManager.close_position()``.
 
         Steps (executed in strict order):
-          1. Strategy state check (must be ``"active"``).
+          1. Strategy state check. The risk gate refuses the entries of a paused one.
           2. Kill switch check.
           3. Warmup gating.
           4-5. Call ``generate_signals()`` with ``asyncio.wait_for`` + perf timing.
@@ -808,9 +808,9 @@ class StrategyDispatcher:
             if self._signal_ranker is not None:
                 await self._signal_ranker.notify_skip(active.timeframe, bar_close_time)
             return
-        if state != "active":
+        if state not in RUNNING_STATES:
             logger.debug(
-                "Strategy '%s' state is '%s' (not active) — skipping dispatch",
+                "Strategy '%s' state is '%s' — skipping dispatch",
                 active.name,
                 state,
                 extra=_STRATEGY_DOMAIN,
@@ -1037,22 +1037,6 @@ class StrategyDispatcher:
                     await self._signal_ranker.notify_skip(active.timeframe, bar_close_time)
                 return
 
-        if self._theoretical_monitor is not None:
-            try:
-                self._theoretical_monitor.register_cycle(
-                    rebalance_id=rebalance_id,
-                    strategy_name=active.name,
-                    strategy_type="single_symbol",
-                    target_json=validated.model_dump_json(),
-                )
-            except Exception:
-                logger.error(
-                    "Theoretical monitor register_cycle failed for strategy '%s'",
-                    active.name,
-                    exc_info=True,
-                    extra=_STRATEGY_DOMAIN,
-                )
-
         if self._signal_ranker is not None:
             from src.execution.orders.ranking import BatchEntry as _BatchEntry
 
@@ -1088,17 +1072,6 @@ class StrategyDispatcher:
                 order_id=order_result.order_id,
                 rebalance_id=rebalance_id,
             )
-
-        if self._theoretical_monitor is not None:
-            try:
-                self._theoretical_monitor.capture_orders_from_audit(rebalance_id)
-            except Exception:
-                logger.error(
-                    "Theoretical monitor capture_orders failed for strategy '%s'",
-                    active.name,
-                    exc_info=True,
-                    extra=_STRATEGY_DOMAIN,
-                )
 
         active.bars_delivered += 1
         active.data_exception_counter = 0
@@ -1176,116 +1149,19 @@ class StrategyDispatcher:
             for tf, count in timeframe_counts.items():
                 self._signal_ranker.set_active_count(tf, count)
 
-    def _check_backtest_timing_warning(self, strategy_name: str) -> None:
-        """Log a WARNING if a strategy was backtested with SAME_CLOSE timing.
-
-        Live execution always fills at next-open. This is an informational
-        advisory — it MUST NOT block activation and MUST NOT raise on any
-        failure (FileNotFoundError, DB busy, malformed JSON, missing row).
-
-        Parameters
-        ----------
-        strategy_name:
-            Strategy name to look up in the registry.
-        """
-        import sqlite3
-
-        from src.strategy.models import BacktestAssumptions
-
-        try:
-            db_path = self._config.storage.strategy_registry_db
-            conn = sqlite3.connect(str(db_path))
-            try:
-                conn.execute("PRAGMA busy_timeout=1000;")
-                row = conn.execute(
-                    "SELECT backtest_assumptions FROM strategies WHERE strategy_name = ?",
-                    (strategy_name,),
-                ).fetchone()
-            finally:
-                conn.close()
-
-            if row is None or row[0] is None:
-                return
-
-            assumptions = BacktestAssumptions.model_validate_json(row[0])
-            if assumptions.execution_timing == "SAME_CLOSE":
-                logger.warning(
-                    "Strategy '%s' was backtested with execution_timing='SAME_CLOSE' "
-                    "-- live execution uses next-open fills regardless. "
-                    "Backtest metrics may not reflect live fill behavior.",
-                    strategy_name,
-                    extra=_STRATEGY_DOMAIN,
-                )
-        except Exception:  # Informational advisory — silent on ALL failures (AC-8.4)
-            logger.debug(
-                "Backtest timing check skipped for '%s'",
-                strategy_name,
-                exc_info=True,
-                extra=_STRATEGY_DOMAIN,
-            )
-
     async def _activate_single_strategy(  # noqa: PLR0911, PLR0912, PLR0915
         self,
         strategy_name: str,
         task_group: asyncio.TaskGroup,
         activated_names: set[str],
     ) -> None:
-        """Validate, instantiate, and activate a single strategy."""
-        from src.strategy.parameters import build_strategy
-        from src.strategy.validation_gate import load_strategy_class, validate_strategy_module
-
-        # ── Step 1: Resolve and validate module ──────────────────────
-        module_path = Path("src/strategy/implementations") / f"{strategy_name}.py"
-        vr = validate_strategy_module(module_path)
-        if vr.has_errors:
-            logger.error(
-                "Strategy '%s' VG-02 validation failed: %s",
-                strategy_name,
-                [v.description for v in vr.violations],
-                extra=_STRATEGY_DOMAIN,
-            )
+        """Activate a single strategy from its release."""
+        # ── Step 1: Take the strategy that was tested ────────────────
+        item = self._releases.get(strategy_name)
+        if item is None or isinstance(item.strategy, BaseUniverseStrategy):
+            logger.error("Strategy '%s' has no release for one symbol", strategy_name, extra=_STRATEGY_DOMAIN)
             return
-
-        # ── Step 2: Load strategy class ──────────────────────────────
-        try:
-            strategy_class = load_strategy_class(module_path)
-        except FileNotFoundError:
-            logger.error(
-                "Strategy file not found: %s",
-                module_path,
-                extra=_STRATEGY_DOMAIN,
-            )
-            return
-        except ImportError:
-            logger.error(
-                "Strategy '%s' import failed",
-                strategy_name,
-                exc_info=True,
-                extra=_STRATEGY_DOMAIN,
-            )
-            return
-        except TypeError:
-            logger.error(
-                "No BaseStrategy subclass found in '%s'",
-                strategy_name,
-                extra=_STRATEGY_DOMAIN,
-            )
-            return
-
-        # ── Step 3: Instantiate ──────────────────────────────────────
-        try:
-            strategy_instance: BaseStrategy = build_strategy(strategy_class)
-        except Exception:
-            logger.error(
-                "Strategy '%s' instantiation failed",
-                strategy_name,
-                exc_info=True,
-                extra=_STRATEGY_DOMAIN,
-            )
-            return
-
-        # ── Step 4: Validate basic properties ────────────────────────
-        strat_name = strategy_instance.name
+        strat_name, strategy_instance = strategy_name, item.strategy
         strat_timeframe = strategy_instance.timeframe
         strat_warmup = strategy_instance.min_warmup_bars
         if strategy_instance.extra_symbols:
@@ -1345,9 +1221,6 @@ class StrategyDispatcher:
                 extra=_STRATEGY_DOMAIN,
             )
             return
-
-        # ── Step 7b: Backtest timing advisory (informational, non-blocking) ──
-        self._check_backtest_timing_warning(strat_name)
 
         # ── Step 8: Register + transition to active ──────────────────
         if not self._state_persistence.activate_strategy(strat_name):

@@ -22,6 +22,7 @@ from src.execution.universe.universe_scheduler import (
     UniverseRebalanceScheduler,
     _ActiveUniverseStrategy,
 )
+from tests.unit.execution.release_doubles import releases_of
 from tests.unit.execution.universe.doubles import morning_inputs
 
 
@@ -70,6 +71,7 @@ def _make_scheduler(
         parquet_store=MagicMock(),
         **morning_inputs(),
         kill_switch_event=asyncio.Event(),
+        releases={},
     )
     return sched  # noqa: RET504
 
@@ -128,7 +130,8 @@ class TestProp12NameCollision:
 
         sched = _make_scheduler(registry=registry)
         cls = _make_mock_strategy_class(name)
-        result = sched._activate_strategy(cls, name)
+        sched._releases = releases_of(cls())
+        result = sched._activate_strategy(name)
 
         if already_registered:
             assert result is None, f"Should refuse collision for '{name}'"

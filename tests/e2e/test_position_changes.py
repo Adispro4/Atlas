@@ -27,7 +27,7 @@ def _short_waits(harness: Harness, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(position_changes, "CANCEL_TIMEOUT_SECONDS", 0.5)
     monkeypatch.setattr(position_changes, "EXIT_FILL_TIMEOUT_SECONDS", 0.3)
     harness.set_time("2026-12-29T10:30:00")
-    harness.config["capital"]["strategy_weights"] = {"trend": 1.0}
+    harness.allow_orders()
 
 
 def _orders(harness: Harness) -> list[tuple[str, str, float, float]]:
@@ -268,10 +268,6 @@ def test_target_changes_when_an_entry_is_partly_filled(harness: Harness, target:
 @pytest.mark.parametrize(("command", "left"), [("flatten", 0), ("reduce", 70)])
 def test_operator_commands(harness: Harness, command: str, left: int) -> None:
     async def operate(atlas: Atlas) -> None:
-        assert atlas.shutdown_manager is not None
-        atlas.shutdown_manager._state_persistence._check_conn().execute(
-            "INSERT INTO strategy_state (strategy_name, current_state, last_transition_at) VALUES ('trend', 'active', '')"
-        )
         config = load_and_validate_config(harness.folder / "config.yaml")
         args = argparse.Namespace(strategy="trend", symbol="AAPL", quantity=30.0)
         assert await live._run_cli_command(config, command, args) == 0

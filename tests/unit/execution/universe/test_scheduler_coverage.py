@@ -95,7 +95,6 @@ def _make_scheduler(
     signal_ranker: Any = None,
     notifier: Any = None,
     portfolio_risk_policy: Any = None,
-    theoretical_monitor: Any = None,
 ) -> UniverseRebalanceScheduler:
     ctx = MagicMock()
     ctx.config.execution.universe_strategies = []
@@ -138,7 +137,7 @@ def _make_scheduler(
         signal_ranker=signal_ranker,
         notifier=notifier,
         portfolio_risk_policy=portfolio_risk_policy,
-        theoretical_monitor=theoretical_monitor,
+        releases={},
     )
 
 
@@ -529,6 +528,7 @@ class TestEODRefreshWakeComputation:
             gateway=MagicMock(),
             parquet_store=MagicMock(),
             kill_switch_event=asyncio.Event(),
+            releases={},
         )
         # Now is 17:00 ET → target 16:30 already passed
         now_utc = datetime(2025, 1, 8, 22, 0, 0, tzinfo=UTC)  # ~17:00 ET
@@ -545,6 +545,7 @@ class TestEODRefreshWakeComputation:
             gateway=MagicMock(),
             parquet_store=MagicMock(),
             kill_switch_event=asyncio.Event(),
+            releases={},
         )
         # Friday late → Saturday candidate → should skip to Monday
         now_utc = datetime(2025, 1, 3, 22, 0, 0, tzinfo=UTC)  # Friday 17:00 ET
@@ -607,6 +608,7 @@ class TestEODRefreshFreshness:
             gateway=MagicMock(),
             parquet_store=MagicMock(),
             kill_switch_event=asyncio.Event(),
+            releases={},
         )
         today = datetime(2025, 1, 7, tzinfo=UTC)
         idx = pd.DatetimeIndex([today], tz="UTC", name="timestamp")
@@ -625,6 +627,7 @@ class TestEODRefreshFreshness:
             gateway=MagicMock(),
             parquet_store=MagicMock(),
             kill_switch_event=asyncio.Event(),
+            releases={},
         )
         old_date = datetime(2025, 1, 3, tzinfo=UTC)
         today = datetime(2025, 1, 7, tzinfo=UTC)
@@ -642,6 +645,7 @@ class TestEODRefreshFreshness:
             gateway=MagicMock(),
             parquet_store=MagicMock(),
             kill_switch_event=asyncio.Event(),
+            releases={},
         )
         task._parquet_store.read = MagicMock(return_value=None)
         today = datetime(2025, 1, 7, tzinfo=UTC)
@@ -655,6 +659,7 @@ class TestEODRefreshFreshness:
             gateway=MagicMock(),
             parquet_store=MagicMock(),
             kill_switch_event=asyncio.Event(),
+            releases={},
         )
         df = pd.DataFrame()
         task._parquet_store.read = MagicMock(return_value=df)

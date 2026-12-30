@@ -128,11 +128,9 @@ shutdown:
 execution:
   lifecycle_policy: "market_close"            # "market_close" | "indefinite" | "time_bound"
   time_bound_default_seconds: 30
-  # Strategies to trade: names of files in src/strategy, each with the US stock or ETF it trades.
-  # Each also needs a weight under capital.strategy_weights.
+  # Strategies to trade: names of releases, made with "research.py promote" from a backtest that was good enough.
+  # Each needs a weight under capital.strategy_weights. What it trades, and when, is part of the release.
   strategies: []
-  instruments: {}
-  #  my_strategy: {symbol: AAPL, primary_exchange: NASDAQ, schedule: daily}   # schedule: "daily" | "weekly"
   daily_wake_time_et: "09:00"                 # New York time at which strategies run, on the last close
   order_submission_deadline_et: "09:20"       # Later than this, nothing is sent for the open (at most 09:25)
   weekly_rebalance_day: 0                     # Weekly strategies: 0 = Monday, or the next session

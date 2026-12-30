@@ -45,6 +45,7 @@ from pydantic import BaseModel
 
 if TYPE_CHECKING:
     import types
+    from collections.abc import Mapping
 
     import pandas as pd
 
@@ -519,10 +520,10 @@ def _scan_ast_security(source: str, file_path: str) -> list[Violation]:
 # ── Structural validation helpers (Task 5.2) ──────────────────────────────────
 
 
-def _attempt_instantiation(strategy_class: type) -> object | None:
-    """Attempt to create an instance of *strategy_class*.
+def _attempt_instantiation(strategy_class: type, parameters: Mapping[str, object] | None = None) -> object | None:
+    """Attempt to create an instance of *strategy_class*, with its *parameters* if they are known.
 
-    Two attempts are made in order:
+    Without them, two attempts are made in order:
 
     1. No-argument call — covers the common case where ``__init__`` takes
        only ``self`` or all parameters have defaults.
@@ -543,6 +544,12 @@ def _attempt_instantiation(strategy_class: type) -> object | None:
     object | None
         The constructed instance, or ``None`` if both attempts raise.
     """
+    if parameters:
+        try:
+            return strategy_class(dict(parameters))  # type: ignore[no-any-return]
+        except Exception:  # reported by the caller
+            return None
+
     # Attempt 1: no arguments
     try:
         return strategy_class()  # type: ignore[no-any-return]
@@ -1154,7 +1161,7 @@ def load_strategy_source(source: str, origin: str) -> type:
     return strategy_classes[0]
 
 
-def validate_strategy(strategy_class: type) -> ValidationResult:
+def validate_strategy(strategy_class: type, parameters: Mapping[str, object] | None = None) -> ValidationResult:
     """Validate a single strategy class against the full BaseStrategy contract.
 
     Executes five sequential gates.  The first gate that produces an ERROR
@@ -1182,6 +1189,9 @@ def validate_strategy(strategy_class: type) -> ValidationResult:
     ----------
     strategy_class:
         The class object to validate.  Must be a type (not an instance).
+    parameters:
+        All parameters it will run with, if they are known.  Its properties
+        may depend on them.
 
     Returns
     -------
@@ -1216,7 +1226,7 @@ def validate_strategy(strategy_class: type) -> ValidationResult:
             )
 
         # ── Gate 2: Instantiation (early-exit on failure) ────────────────────
-        instance = _attempt_instantiation(strategy_class)
+        instance = _attempt_instantiation(strategy_class, parameters)
         if instance is None:
             violations.append(
                 Violation(
@@ -1372,8 +1382,13 @@ def validate_strategy_module(module_path: Path) -> ValidationResult:
     )
 
 
-def validate_strategy_source(source: str, origin: str) -> ValidationResult:
-    """Gates 3 to 6 of ``validate_strategy_module()`` for the text of a module. *origin* names it in messages."""
+def validate_strategy_source(
+    source: str, origin: str, parameters: Mapping[str, object] | None = None
+) -> ValidationResult:
+    """Gates 3 to 6 of ``validate_strategy_module()`` for the text of a module.
+
+    *origin* names it in messages, *parameters* are those it will run with.
+    """
     file_path_str = origin
     accumulated: list[Violation] = []
 
@@ -1429,7 +1444,7 @@ def validate_strategy_source(source: str, origin: str) -> ValidationResult:
         # ── Gate 6: Per-class validation ─────────────────────────────────────
         strategy_name: str = file_path_str
         for cls in strategy_classes:
-            result = validate_strategy(cls)
+            result = validate_strategy(cls, parameters)
             accumulated.extend(result.violations)
             strategy_name = result.strategy_name  # last class name wins
 

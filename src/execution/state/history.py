@@ -56,7 +56,8 @@ HISTORY_DDLS: tuple[str, ...] = (
         outcome TEXT NOT NULL,
         reason TEXT,
         order_id INTEGER,
-        rebalance_id TEXT
+        rebalance_id TEXT,
+        release_id TEXT
     )
     """,
     "CREATE INDEX IF NOT EXISTS idx_strategy_signals_strategy ON strategy_signals (strategy_name, recorded_at)",
@@ -123,8 +124,9 @@ class StrategyEquity:
 class HistoryStore:
     """Writes the history tables. Without a path it does nothing."""
 
-    def __init__(self, audit_db_path: Path | None) -> None:
+    def __init__(self, audit_db_path: Path | None, release_ids: Mapping[str, str] | None = None) -> None:
         self._path = audit_db_path
+        self._release_ids = release_ids or {}
 
     def record_signal(  # noqa: PLR0913 — one argument for each fact about a signal
         self,
@@ -165,6 +167,7 @@ class HistoryStore:
             reason,
             order_id,
             rebalance_id,
+            self._release_ids.get(strategy_name),
         )
         self._write(
             f"signal of {strategy_name}",
@@ -172,7 +175,8 @@ class HistoryStore:
                 (
                     "INSERT INTO strategy_signals (recorded_at, bar_time, strategy_name, strategy_type, symbol, "
                     "signal, target_quantity, confidence, limit_price, stop_price, target_price, last_price, "
-                    "outcome, reason, order_id, rebalance_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    "outcome, reason, order_id, rebalance_id, release_id) "
+                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                     row,
                 )
             ],

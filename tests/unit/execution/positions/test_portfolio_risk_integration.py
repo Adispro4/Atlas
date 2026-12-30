@@ -111,6 +111,7 @@ def _make_scheduler(
         **morning_inputs(),
         kill_switch_event=asyncio.Event(),
         portfolio_risk_policy=portfolio_risk_policy,
+        releases={},
     )
 
 
@@ -460,10 +461,10 @@ class TestPackageExports:
 
         assert PortfolioViolation is not None
 
-    def test_all_has_45_entries(self) -> None:
+    def test_all_has_44_entries(self) -> None:
         import src.execution as ex
 
-        assert len(ex.__all__) == 45
+        assert len(ex.__all__) == 44
 
 
 class TestDispatchCheckUnknownName:

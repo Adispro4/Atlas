@@ -42,11 +42,10 @@ class PaperTws(Workspace):
         return self.run(script, timeout=_RUN_SECONDS)
 
     async def ready(self, atlas: Atlas) -> None:
-        """Wait until Atlas may trade, and register the strategy that the tests trade for."""
+        """Wait until Atlas may trade. ``Atlas.want()`` waits for the strategy."""
         await atlas.until(lambda: atlas.shutdown_manager, "startup", timeout=90)
         assert atlas.shutdown_manager is not None
         await asyncio.wait_for(atlas.shutdown_manager._kill_switch_monitor.equity_known.wait(), 90)
-        assert atlas.shutdown_manager._state_persistence.activate_strategy("trend")
         await atlas.settle(1)
 
     async def want(self, atlas: Atlas, target: int, symbol: str = "AAPL") -> None:
@@ -90,7 +89,7 @@ def tws(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[PaperTws]:
     workspace = PaperTws(tmp_path, monkeypatch, _REPO_ROOT)
     assert workspace.config["ibkr"]["trading_mode"] == "paper"
     workspace.config["risk"].update(price_cap_pct=2.0)
-    workspace.config["capital"]["strategy_weights"] = {"trend": 1.0}
+    workspace.allow_orders()
     workspace.config["monitoring"]["position_poll_interval_sec"] = 5
     account = PaperAccount(workspace.config["ibkr"]["host"], int(workspace.config["ibkr"]["port"]))
     try:

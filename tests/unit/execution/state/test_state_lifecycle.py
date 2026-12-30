@@ -161,6 +161,7 @@ class TestValidTransitions:
             ("active", "flattened"),
             ("paused", "active"),
             ("paused", "disabled"),
+            ("paused", "isolated"),
             ("isolated", "active"),
             ("isolated", "disabled"),
             ("flattened", "disabled"),
@@ -202,7 +203,6 @@ class TestInvalidTransitions:
             ("validated", "active"),
             ("backtested", "active"),
             ("promoted", "paused"),
-            ("paused", "isolated"),
             ("paused", "flattened"),
             ("isolated", "paused"),
             ("flattened", "active"),
@@ -519,23 +519,24 @@ def _strategy_in(tmp_path: Path, state: str, reason: str) -> StatePersistence:
 
 
 @pytest.mark.parametrize(
-    ("state", "reason", "active"),
+    ("state", "reason", "runs", "after"),
     [
-        ("active", "", True),
-        ("paused", "graceful_shutdown", True),
-        ("paused", "graceful_pause", False),
-        ("paused", "position_without_stop", False),
-        ("isolated", "strategy_exception", False),
-        ("disabled", "drift", False),
+        ("active", "", True, "active"),
+        ("paused", "graceful_shutdown", True, "active"),
+        ("paused", "graceful_pause", True, "paused"),
+        ("paused", "position_without_stop", True, "paused"),
+        ("isolated", "strategy_exception", False, "isolated"),
+        ("disabled", "drift", False, "disabled"),
     ],
 )
 def test_activation_after_a_restart(
-    tmp_path: Path, caplog: pytest.LogCaptureFixture, state: str, reason: str, active: bool
+    tmp_path: Path, caplog: pytest.LogCaptureFixture, state: str, reason: str, runs: bool, after: str
 ) -> None:
+    """A paused strategy goes on closing its positions, so it runs, but it stays paused."""
     sp = _strategy_in(tmp_path, state, reason)
-    assert sp.activate_strategy("trend") is active
-    assert sp.get_state("trend") == ("active" if active else state)
-    assert ("resume --strategy trend" in caplog.text) is not active
+    assert sp.activate_strategy("trend") is runs
+    assert sp.get_state("trend") == after
+    assert ("resume --strategy trend" in caplog.text) is (after != "active")
 
 
 @pytest.mark.parametrize("state", ["paused", "isolated"])

@@ -46,8 +46,6 @@ Single codebase, two independent entry points, unified strategy directory. No mi
 - `research.py` MUST NOT establish live TWS connections, submit real orders, or import from `src/gateway/` or `src/execution/`.
 - `live.py` MUST NOT run parameter sweeps, invoke backtest pipelines, or import from `src/backtest/`.
 
-Exception: `src/cli/research/registry_commands.py` and `src/cli/research/data_commands.py` may import `TheoreticalPerformanceMonitor` from `src.execution.theoretical_monitor` for the finalize-cycle and stale-cycle-repair codepaths. This is a read-only, offline access pattern documented in Feature 9A.
-
 ---
 
 ## 2. Project Layout
@@ -163,7 +161,7 @@ project-root/
 | `research/data_commands.py` | Data management commands — download, update, normalize, ingest, reconcile |
 | `research/sweep_commands.py` | Sweep, pipeline, and ad-hoc backtest commands |
 | `research/analysis_commands.py` | Analysis commands — evaluate, report, sensitivity, stress-test, correlation |
-| `research/registry_commands.py` | Registry and execution report commands — set-timing, execution-report |
+| `research/registry_commands.py` | Registry commands — set-timing |
 | `research/advanced_commands.py` | Advanced analysis commands — monte-carlo, walk-forward, trade-analysis, simulate |
 | `research/universe_commands.py` | Universe strategy commands — universe-backtest |
 | `research/strategy_backtest_commands.py` | `strategy-backtest`: arguments, output, stop signals and exit codes |
@@ -211,6 +209,7 @@ Decomposed into 5 cohesive subpackages plus 2 cross-cutting root modules. The ro
 
 | File | Responsibility |
 |------|---------------|
+| `release_loader.py` | Loads the releases named in `execution.strategies`, refuses the rest, says why a strategy opens no positions |
 | `dispatcher.py` | Strategy dispatcher & computation budget enforcement (Phase 5.1) |
 | `schedule.py` | Market calendar from IBKR, morning run times (daily, weekly, monthly) |
 | `daily_runner.py` | Morning run of daily and weekly single-symbol strategies |
@@ -241,8 +240,7 @@ Decomposed into 5 cohesive subpackages plus 2 cross-cutting root modules. The ro
 | File | Responsibility |
 |------|---------------|
 | `shutdown.py` | Graceful shutdown logic (SD-01–SD-05) |
-| `theoretical_monitor.py` | Theoretical performance observer — paper execution tracking (Phase 9B) |
-| `__init__.py` | Public API exports via `__all__` — re-exports all 45 names from subpackages |
+| `__init__.py` | Public API exports via `__all__` — re-exports all 44 names from subpackages |
 
 - Knows about strategies, signals, and orders. Knows nothing about wire protocols.
 - One-way dependency: `src/execution/` → `src/gateway/` (calls gateway to place orders), never the reverse.
@@ -363,7 +361,7 @@ src/notifications/ ← imported by execution, dashboard
 
 | Database | Location | Accessed By | Purpose |
 |----------|----------|-------------|---------|
-| `strategy_registry.sqlite` | `./research/` | `research.py`, `src/backtest/`. Live trading only reads the accepted jumps | Strategy lineage, backtest metrics, accepted price jumps |
+| `strategy_registry.sqlite` | `./research/` | `research.py`, `src/backtest/`. Live trading only reads the releases and the accepted jumps | Strategy lineage, backtest metrics, releases, accepted price jumps |
 | `live_state.sqlite` | `./data/` | `live.py`, `src/execution/` | Positions, orders, PnL, PermIds |
 | `audit.sqlite` | `./data/` | `live.py`, `src/execution/` | Signal history, fills, risk events |
 
