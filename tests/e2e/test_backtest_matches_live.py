@@ -368,7 +368,7 @@ def _trade_backtest(
 ) -> tuple[Records, StrategyBacktestResult]:
     """The run of all strategies, or of *name* alone over its *past*."""
     config = load_and_validate_config(harness.folder / "config.yaml")
-    equity = Decimal(str(config.risk.initial_equity_usd)) if past is None else past.terms[past.start].account_equity
+    equity = Decimal(str(config.risk.initial_equity)) if past is None else past.terms[past.start].account_equity
     tester = StrategyBacktester(config, ExchangeRates({}), initial_equity=equity, currencies=["USD"])
     records = Records()
     rules = {"ruled": market.closing_rule(records.told)}
@@ -424,10 +424,10 @@ def _short_waits(monkeypatch: pytest.MonkeyPatch) -> None:
 def _settings(harness: Harness) -> None:
     harness.config["risk"] |= {
         "kill_switch_max_drawdown_pct": 100.0,
-        "daily_loss_limit_usd": 1e9,
-        "initial_equity_usd": 50_000.0,
-        "max_position_size_usd": 20_000.0,
-        "per_strategy_max_notional_usd": 12_000.0,
+        "daily_loss_limit": 1e9,
+        "initial_equity": 50_000.0,
+        "max_position_size": 20_000.0,
+        "per_strategy_max_notional": 12_000.0,
         "per_strategy_max_contracts": 150,
         "concentration_limit_pct": 30.0,
     }

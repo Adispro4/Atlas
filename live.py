@@ -25,6 +25,7 @@ import asyncio
 import logging
 import re
 import sys
+from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
@@ -39,6 +40,7 @@ logger = logging.getLogger(__name__)
 _DOMAIN: dict[str, str] = {"domain": "[SYSTEM.CORE]"}
 
 _KILL_SWITCH_EXIT_TIMEOUT_SECONDS = 45.0
+_ACCOUNT_CURRENCY_TIMEOUT_SECONDS = 60.0
 """Longest wait for the kill switch to finish liquidating before disconnecting."""
 
 
@@ -195,6 +197,7 @@ async def _run_gateway(config: SystemConfig, config_path: Path) -> None:  # noqa
 
     from src.core.bar_checks import BarChecker
     from src.core.context import LiveContext
+    from src.core.currency import MissingRateError
     from src.core.errors import IBKRError
     from src.core.precision import to_execution_decimal
     from src.core.request_ids import RequestIdDispenser
@@ -212,6 +215,7 @@ async def _run_gateway(config: SystemConfig, config_path: Path) -> None:  # noqa
     from src.execution.orders.broker_events import BrokerEventProcessor
     from src.execution.orders.execution import ExecutionManager, VirtualLedger
     from src.execution.orders.prices import PriceBook
+    from src.execution.orders.rates import LiveRates
     from src.execution.orders.risk import (
         DailyCircuitBreaker,
         KillSwitchMonitor,
@@ -222,6 +226,7 @@ async def _run_gateway(config: SystemConfig, config_path: Path) -> None:  # noqa
     from src.execution.orders.trading_hours import TradingHours
     from src.execution.shutdown import ShutdownManager
     from src.execution.state.history import EquityRecorder, TradingTerms, report_failure
+    from src.execution.state.rate_history import complete_trades
     from src.execution.state.reconciliation import BootReconciler, ReconciliationResult
     from src.execution.state.reconnection import watch_reconnections
     from src.execution.state.state import StatePersistence
@@ -230,6 +235,14 @@ async def _run_gateway(config: SystemConfig, config_path: Path) -> None:  # noqa
     from src.gateway.order_ids import OrderIdDispenser
     from src.gateway.rate_limiter import AsyncTokenBucketRateLimiter
 
+    if left_out := config.risk.amounts_left_out:
+        logger.critical(
+            "Refusing to start: the config does not say risk.%s. Amounts are in %s.",
+            ", risk.".join(left_out),
+            config.risk.base_currency,
+            extra=_DOMAIN,
+        )
+        sys.exit(1)
     try:
         releases = load_releases(config)
     except ConfigurationError as exc:
@@ -278,8 +291,19 @@ async def _run_gateway(config: SystemConfig, config_path: Path) -> None:  # noqa
         feed_manager = FeedManager(gateway=gateway, context=context)
 
         # ── Feature 4.5: State persistence lifecycle ─────────────────
-        ledger = VirtualLedger()
+        base_currency = config.risk.base_currency
+        requests = BrokerRequests(gateway, context.request_id_dispenser)
+        rates = LiveRates(base_currency, lambda symbol: config.execution.listing(symbol).currency, requests)
+        ledger = VirtualLedger(rates)
         async with StatePersistence(context, ledger, release_ids=releases.ids) as state_persistence:
+            state_persistence.use_base_currency(base_currency)
+            try:
+                await rates.start(state_persistence)
+            except MissingRateError as exc:
+                logger.critical("Refusing to start: %s", exc, extra=_DOMAIN)
+                sys.exit(1)
+            await complete_trades(state_persistence, requests)
+
             # Rehydrate positions from live_state.sqlite (Feature 4.5)
             loaded = state_persistence.rehydrate_positions(ledger)
             logger.info("Rehydrated %d positions from state DB", loaded, extra=_DOMAIN)
@@ -297,6 +321,18 @@ async def _run_gateway(config: SystemConfig, config_path: Path) -> None:  # noqa
             )
             daily_breaker.restore()
             prices = PriceBook(gateway=gateway)
+            prices_task = asyncio.create_task(prices.run(), name="prices")
+            account_currency = await prices.wait_for_account_currency(_ACCOUNT_CURRENCY_TIMEOUT_SECONDS)
+            if account_currency != base_currency:
+                logger.critical(
+                    "Refusing to start: risk.base_currency is %s, and %s",
+                    base_currency,
+                    f"the base currency of the IBKR account is {account_currency}"
+                    if account_currency is not None
+                    else "IBKR did not say what the base currency of the account is",
+                    extra=_DOMAIN,
+                )
+                sys.exit(1)
 
             # ── Feature 5.2: Capital Allocator ──────────────────────
             capital_allocator = CapitalAllocator(
@@ -313,8 +349,7 @@ async def _run_gateway(config: SystemConfig, config_path: Path) -> None:  # noqa
 
             # ── Feature 4.4: Risk Gate (wired into ExecutionManager) ─
             trading_hours = TradingHours()
-            requests = BrokerRequests(gateway, context.request_id_dispenser)
-            schedule = MorningSchedule(requests, trading_hours, config.execution)
+            schedule = MorningSchedule(requests, trading_hours, config.execution, rates)
             registry = Path(config.storage.strategy_registry_db)
             bar_checker = BarChecker(config.data, lambda: read_accepted_jumps(registry))
             risk_gate = RiskGate(
@@ -327,6 +362,7 @@ async def _run_gateway(config: SystemConfig, config_path: Path) -> None:  # noqa
                 equity_provider=lambda: capital_allocator.account_equity,
                 halt_checker=lambda: daily_breaker.is_halted,
                 entry_block=lambda name: releases.why_no_entry(name, state_persistence),
+                rates=rates,
             )
 
             # ── Feature 9.2: Shared symbol adjustment locks ────────────
@@ -350,8 +386,6 @@ async def _run_gateway(config: SystemConfig, config_path: Path) -> None:  # noqa
             execution_manager.initialize_audit_db()
             order_events = BrokerEventProcessor(gateway=gateway, execution_manager=execution_manager)
             order_events_task = asyncio.create_task(order_events.run(), name="order_events")
-
-            prices_task = asyncio.create_task(prices.run(), name="prices")
 
             reconciler = BootReconciler(
                 context=context,
@@ -388,7 +422,7 @@ async def _run_gateway(config: SystemConfig, config_path: Path) -> None:  # noqa
 
             # ── Feature 5.4: Kill Switch & Circuit Breakers ──────────
             # Load persisted HWM from previous session (if available)
-            starting_equity = to_execution_decimal(config.risk.initial_equity_usd)
+            starting_equity = to_execution_decimal(config.risk.initial_equity)
             state_persistence.align_hwm_with_capital(starting_equity)
             persisted_hwm = state_persistence.load_hwm()
             initial_hwm = persisted_hwm if persisted_hwm is not None and persisted_hwm > 0 else None
@@ -397,8 +431,9 @@ async def _run_gateway(config: SystemConfig, config_path: Path) -> None:  # noqa
             equity_provider = TickBasedEquityProvider(
                 ledger=ledger,
                 initial_equity=starting_equity,
+                currency=base_currency,
                 prices=prices,
-                total_commission=state_persistence.get_total_commission,
+                total_commission=lambda: sum(state_persistence.get_commissions(base_currency).values(), Decimal(0)),
             )
 
             # Create lockfile trigger for this trading mode
@@ -481,6 +516,7 @@ async def _run_gateway(config: SystemConfig, config_path: Path) -> None:  # noqa
                 schedule=schedule,
                 requests=requests,
                 prices=prices,
+                rates=rates,
                 equity_provider=equity_provider,
                 kill_switch_event=kill_switch_event,
                 checker=bar_checker,
@@ -518,6 +554,7 @@ async def _run_gateway(config: SystemConfig, config_path: Path) -> None:  # noqa
                 releases=releases.trading,
                 capital_allocator=capital_allocator,
                 equity_provider=equity_provider,
+                rates=rates,
                 notifier=context.notifier,
             )
             await releases.alert(context.notifier)
@@ -567,7 +604,7 @@ async def _run_gateway(config: SystemConfig, config_path: Path) -> None:  # noqa
                 ledger=ledger,
                 allocator=capital_allocator,
                 initial_equity=starting_equity,
-                commissions=state_persistence.get_commissions,
+                commissions=lambda: state_persistence.get_commissions(base_currency),
                 broker_net_liquidation=lambda: prices.broker_net_liquidation,
             )
             equity_history_task = asyncio.create_task(
@@ -595,6 +632,7 @@ async def _run_gateway(config: SystemConfig, config_path: Path) -> None:  # noqa
                     shutdown_manager.set_dispatcher_task(sd_task)
                     us_task = tg.create_task(universe_scheduler.run(shutdown_event))  # noqa: F841
                     eod_task = tg.create_task(eod_refresh_task.run(shutdown_event))  # noqa: F841
+                    tg.create_task(rates.run(shutdown_event, kill_switch_event))
                     tg.create_task(hold_run_windows(config, shutdown_event, kill_switch_event))
 
                     # Feature 9.2: API server + position monitor

@@ -39,6 +39,11 @@ class PriceBook:
         self._prices: dict[str, tuple[Decimal, datetime]] = {}
         self._changed = asyncio.Event()
         self.broker_net_liquidation: Decimal | None = None
+        """What IBKR says the account is worth, in the account's base currency."""
+        self.account_currency: str | None = None
+        """The base currency of the account at IBKR."""
+        self.cash: dict[str, Decimal] = {}
+        """Cash by currency. Negative is a loan from IBKR."""
         gateway.register_consumer(_CONSUMER_NAME, self._queue, _EVENT_TYPES)
 
     async def run(self) -> None:
@@ -49,9 +54,27 @@ class PriceBook:
             if event["type"] == "reconnection_complete":
                 await self._subscribe()
             elif event["type"] == "account_value":
-                self.broker_net_liquidation = to_execution_decimal(event["value"])
+                self._take_account_value(event["key"], event["currency"], to_execution_decimal(event["value"]))
             elif event["position"] != 0:
                 self.update(event["contract"]["symbol"], event["market_price"], event["timestamp"])
+
+    def _take_account_value(self, key: str, currency: str, value: Decimal) -> None:
+        if key == "NetLiquidation":
+            self.broker_net_liquidation, self.account_currency = value, currency
+            self._changed.set()
+        else:
+            self.cash[currency] = value
+
+    async def wait_for_account_currency(self, timeout: float) -> str | None:
+        """The base currency of the account at IBKR, or ``None`` if it does not arrive in time."""
+        deadline = asyncio.get_running_loop().time() + timeout
+        while self.account_currency is None:
+            self._changed.clear()
+            try:
+                await asyncio.wait_for(self._changed.wait(), deadline - asyncio.get_running_loop().time())
+            except TimeoutError:
+                break
+        return self.account_currency
 
     async def _subscribe(self) -> None:
         try:

@@ -33,9 +33,9 @@ def _make_context(tmp_path: Path) -> LiveContext:
     """Build a minimal LiveContext for ExecutionManager construction."""
     config = SystemConfig(
         risk={
-            "per_strategy_max_notional_usd": 250000,
+            "per_strategy_max_notional": 250000,
             "per_strategy_max_contracts": 10000,
-            "max_position_size_usd": 500000,
+            "max_position_size": 500000,
             "concentration_limit_pct": 100.0,
         },
     )
@@ -444,9 +444,9 @@ def _make_dry_run_context(tmp_path: Path) -> LiveContext:
             "audit_db": str(tmp_path / "dry_audit.sqlite"),
         },
         risk={
-            "per_strategy_max_notional_usd": 250000,
+            "per_strategy_max_notional": 250000,
             "per_strategy_max_contracts": 10000,
-            "max_position_size_usd": 500000,
+            "max_position_size": 500000,
             "concentration_limit_pct": 100.0,
         },
     )

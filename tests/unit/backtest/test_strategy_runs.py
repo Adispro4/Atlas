@@ -216,7 +216,7 @@ def test_a_finished_run_is_saved_in_both_currencies(folder: Folder) -> None:
     )[0]
     assert (status, label, error) == ("finished", "first", None)
     assert (first, last, progress) == ("2026-02-02", "2026-03-13", "2026-03-13")  # today is left out
-    assert equity == pytest.approx(100_000 / 1.25, rel=0.01)
+    assert equity == 100_000.0  # risk.initial_equity is in the base currency
     assert folder.one("notices", run_id) == "[]"
     assert set(json.loads(folder.one("settings", run_id))) == {"risk", "execution", "backtest", "data"}
     assert json.loads(folder.one("request", run_id))["strategies"][0]["symbol"] == "AAA"

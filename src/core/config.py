@@ -186,29 +186,60 @@ class PortfolioRiskConfig(BaseModel):
         return self
 
 
+_AMOUNTS_IN_BASE_CURRENCY: tuple[str, ...] = (
+    "initial_equity",
+    "daily_loss_limit",
+    "max_position_size",
+    "per_strategy_max_notional",
+    "margin_excess_liquidity_floor",
+)
+"""Settings of ``risk`` that are amounts of money."""
+
+
 class RiskConfig(BaseModel):
-    """Risk management thresholds."""
+    """Risk management thresholds. Amounts are in ``base_currency``."""
 
     model_config = {"frozen": True}
+
+    base_currency: Literal["GBP", "USD"] = "GBP"
+    """The base currency of the IBKR account. ``live.py`` compares them and does not start if they differ."""
 
     kill_switch_max_drawdown_pct: float = Field(default=5.0, gt=0, le=100)
     drawdown_reference: Literal["high_water_mark", "session_start"] = "high_water_mark"
     daily_drawdown_reference: Literal["session_start", "high_water_mark"] = "session_start"
-    max_position_size_usd: float = Field(default=50000, gt=0)
-    daily_loss_limit_usd: float = Field(default=10000, gt=0)
-    per_strategy_max_notional_usd: float = Field(default=25000, gt=0)
+    max_position_size: float = Field(default=50000, gt=0)
+    daily_loss_limit: float = Field(default=10000, gt=0)
+    per_strategy_max_notional: float = Field(default=25000, gt=0)
     per_strategy_max_contracts: int = Field(default=100, ge=1)
     concentration_limit_pct: float = Field(default=30.0, gt=0, le=100)
-    margin_excess_liquidity_floor_usd: float = Field(default=5000, ge=0)
+    margin_excess_liquidity_floor: float = Field(default=5000, ge=0)
     gap_scenario_action: Literal["flatten_and_halt", "alert_only"] = "flatten_and_halt"
     reconciliation_policy: Literal["halt_and_alert", "auto_adopt"] = "auto_adopt"
-    initial_equity_usd: float = Field(default=100_000.0, gt=0)
+    initial_equity: float = Field(default=100_000.0, gt=0)
     price_cap_pct: float = Field(default=0.5, ge=0.1, le=5.0)
     entry_collar_pct: float = Field(default=2.0, ge=0.1, le=20.0)
     liquidation_limit_steps_pct: list[Annotated[float, Field(ge=0.1, le=20.0)]] = Field(
         default=[1.0, 3.0, 5.0], min_length=1, max_length=5
     )
     portfolio: PortfolioRiskConfig = Field(default_factory=PortfolioRiskConfig)
+
+    @property
+    def amounts_left_out(self) -> list[str]:
+        """Amounts that the config file does not name, so that nobody chose them. ``live.py`` needs them all."""
+        return [name for name in _AMOUNTS_IN_BASE_CURRENCY if name not in self.model_fields_set]
+
+    @model_validator(mode="before")
+    @classmethod
+    def _refuse_amounts_in_dollars(cls, values: Any) -> Any:
+        """10,000 USD must not silently become 10,000 GBP."""
+        old = [name for name in _AMOUNTS_IN_BASE_CURRENCY if isinstance(values, dict) and f"{name}_usd" in values]
+        if old:
+            msg = (
+                f"Settings of risk were in dollars and now count in risk.base_currency. Convert these amounts and "
+                f"remove _usd from their names: {', '.join(f'{name}_usd' for name in old)}"
+            )
+            raise ValueError(msg)
+        return values
 
 
 class CapitalConfig(BaseModel):

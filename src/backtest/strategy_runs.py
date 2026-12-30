@@ -33,7 +33,7 @@ from src.backtest.strategy_backtest import StrategyBacktester, TradedStrategy
 from src.core.bar_checks import usable_bars
 from src.core.config import ExecutionConfig, SystemConfig
 from src.core.const import EXTRA_BARS, NAME_MAX_LENGTH, NAME_PATTERN, RTH_MINUTES_PER_DAY, SYMBOL_PATTERN
-from src.core.currency import MissingRateError
+from src.core.currency import VIEW_CURRENCIES, MissingRateError
 from src.core.errors import StrategyBacktestError
 from src.core.precision import to_execution_decimal
 from src.core.releases import ReleaseError, TestedForm, brackets_of, shared_code_hash, trade_settings
@@ -71,7 +71,6 @@ __all__: list[str] = [
 logger = logging.getLogger(__name__)
 _DOMAIN: dict[str, str] = {"domain": "[SYSTEM.DATA]"}
 
-_VIEWS = ("GBP", "USD")
 _SEC_TYPE = "STK"
 _BAR_SIZE = "1 day"
 _TIMEOUT_SECONDS = 5.0
@@ -167,7 +166,7 @@ class StrategyBacktestRequest(BaseModel):
     end: date | None = None
     """``None``: up to the newest stored bar."""
     initial_equity: float | None = Field(default=None, gt=0, allow_inf_nan=False)
-    """In GBP. ``None``: ``risk.initial_equity_usd`` at the rate of the first day."""
+    """In the base currency. ``None``: ``risk.initial_equity``."""
     label: str | None = None
     unseen_from: date | None = None
     """First day that was not looked at while the strategies were developed."""
@@ -213,7 +212,7 @@ class RunPlan:
     """From the first day of the bars to the last day of the run."""
     first_day: date
     initial_equity: Decimal
-    """In GBP."""
+    """In the base currency."""
     notices: list[str]
     past: TradedPast | None = None
     """What the account did on the same days, if the run goes over the days that a release traded."""
@@ -300,8 +299,8 @@ def run_backtest(
     Raises ``sqlite3.Error`` or ``OSError`` only if the run cannot be saved at all.
     """
 
-    def plan(parquet: ParquetStore, rates: ExchangeRates) -> RunPlan:
-        return _plan(request, config, _source_reader(implementations), parquet, rates)
+    def plan(parquet: ParquetStore) -> RunPlan:
+        return _plan(request, config, _source_reader(implementations), parquet)
 
     return _run_and_save(request, config, plan, on_event, stop_requested)
 
@@ -341,20 +340,19 @@ def replay_release(
         label=f"{release.name} as traded",
     )
 
-    def plan(parquet: ParquetStore, rates: ExchangeRates) -> RunPlan:
-        made = _plan(request, config, lambda _name: form.source, parquet, rates)
+    def plan(parquet: ParquetStore) -> RunPlan:
+        made = _plan(request, config, lambda _name: form.source, parquet)
         if made.first_day != past.start:
             msg = (
                 f"{release.name} first traded on {past.start}, but the stored daily bars allow a start on "
                 f"{made.first_day} only. Download earlier data with `research.py download`"
             )
             raise StrategyBacktestError(msg)
-        before = max(day for day in made.sessions if day < made.first_day)
         return replace(
             made,
             strategies=[replace(item, release=release.name) for item in made.strategies],
             forms=[form],
-            initial_equity=rates.convert(first.account_equity, "USD", "GBP", before),
+            initial_equity=first.account_equity,
             past=past,
         )
 
@@ -364,7 +362,7 @@ def replay_release(
 def _run_and_save(
     request: StrategyBacktestRequest,
     config: SystemConfig,
-    make_plan: Callable[[ParquetStore, ExchangeRates], RunPlan],
+    make_plan: Callable[[ParquetStore], RunPlan],
     on_event: Callable[[RunEvent], None],
     stop_requested: Callable[[], bool],
     release_id: str | None = None,
@@ -402,14 +400,14 @@ def _run(
     run_id: str,
     config: SystemConfig,
     store: RunStore,
-    make_plan: Callable[[ParquetStore, ExchangeRates], RunPlan],
+    make_plan: Callable[[ParquetStore], RunPlan],
     on_event: Callable[[RunEvent], None],
     stop_requested: Callable[[], bool],
 ) -> bool:
     """Plan, trade and save. ``False`` if the run was stopped."""
     parquet = ParquetStore(Path(config.storage.historical_data_path).resolve())
     rates = load_rates(parquet, [("GBP", "USD")])
-    plan = make_plan(parquet, rates)
+    plan = make_plan(parquet)
     for notice in plan.notices:
         on_event(RunEvent("notice", run_id, notice))
     if stop_requested():
@@ -438,10 +436,16 @@ def _run(
     return True
 
 
+def _views(config: SystemConfig) -> tuple[str, ...]:
+    """The currencies to report in, the base currency of the account first."""
+    base = config.risk.base_currency
+    return (base, *(view for view in VIEW_CURRENCIES if view != base))
+
+
 def _trade(
     plan: RunPlan, config: SystemConfig, rates: ExchangeRates, on_day: Callable[[date], bool] | None = None
 ) -> StrategyBacktestResult:
-    tester = StrategyBacktester(config, rates, initial_equity=plan.initial_equity, currencies=_VIEWS)
+    tester = StrategyBacktester(config, rates, initial_equity=plan.initial_equity, currencies=_views(config))
     return tester.run(
         plan.strategies,
         {symbol: data.bars for symbol, data in plan.symbols.items()},
@@ -492,7 +496,7 @@ def repeat_run(run_id: str, strategy: str, config: SystemConfig) -> str | None:
     then = _settings_of(json.loads(run["settings"]), config)
     parquet = ParquetStore(Path(config.storage.historical_data_path).resolve())
     rates = load_rates(parquet, [("GBP", "USD")])
-    plan = _plan(request, then, lambda name: forms[name].source, parquet, rates)
+    plan = _plan(request, then, lambda name: forms[name].source, parquet)
     changed = [symbol for symbol, data in plan.symbols.items() if _data_hash(data) != data_hashes.get(symbol)]
     if changed or plan.first_day != request.start or plan.sessions[-1] != request.end:
         msg = f"the stored prices{' of ' + ', '.join(changed) if changed else ''} have changed since run {run_id}"
@@ -568,7 +572,6 @@ def _plan(
     config: SystemConfig,
     read_source: Callable[[str], str],
     parquet: ParquetStore,
-    rates: ExchangeRates,
 ) -> RunPlan:
     strategies: list[TradedStrategy] = []
     forms: list[TestedForm] = []
@@ -633,8 +636,7 @@ def _plan(
     if request.initial_equity is not None:
         initial_equity = to_execution_decimal(request.initial_equity)
     else:
-        dollars = to_execution_decimal(config.risk.initial_equity_usd)
-        initial_equity = rates.convert(dollars, "USD", "GBP", sessions[first])
+        initial_equity = to_execution_decimal(config.risk.initial_equity)
     return RunPlan(
         strategies=strategies,
         forms=forms,
@@ -902,7 +904,7 @@ def _trade_row(number: int, trade: ClosedTrade) -> dict[str, Any]:
         "exit_reason": trade.exit_reason,
         "commission": float(trade.commission),
     }
-    for view in _VIEWS:
+    for view in VIEW_CURRENCIES:
         suffix = view.lower()
         row[f"price_pnl_{suffix}"] = float(trade.profits[view].price)
         row[f"currency_pnl_{suffix}"] = float(trade.profits[view].currency)

@@ -180,7 +180,7 @@ def test_a_failed_run_an_unknown_run_and_an_unknown_strategy(folder: Folder) -> 
 def test_a_strategy_that_answers_differently_is_refused(folder: Folder) -> None:
     source = (folder.implementations / "buyer.py").read_text()
     folder.write_strategy(
-        "buyer", "_calls = []\n" + source.replace("len(data) % 7", "(_calls.append(1) or id(data)) % 7")
+        "buyer", "import random\n\n" + source.replace("len(data) % 7", "random.SystemRandom().randrange(7)")
     )
     run_id, ended = folder.run()
     assert ended == "finished"

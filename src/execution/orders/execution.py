@@ -26,12 +26,13 @@ from collections import deque
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from decimal import Decimal
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Protocol
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from pydantic import ValidationError as _PydanticValidationError
 
 from src.core.const import ORPHAN_STRATEGY_NAME, WORKING_ORDER_STATUSES
+from src.core.currency import NO_PROFIT, VIEW_CURRENCIES, FillInViews, MissingRateError, Profit, split_profit
 from src.core.errors import PrecisionError, StateTransitionError
 from src.core.events import ErrorEvent, ExecDetailsEvent, OrderStatusEvent
 from src.core.order_rules import brackets_fit, derived_entry_price, to_tick, whole_shares
@@ -55,6 +56,7 @@ _DOMAIN: dict[str, str] = {"domain": "[ORDER.MGMT]"}
 """Logging domain tag for execution operations (product_requirements.md §3)."""
 
 _ZERO: Decimal = Decimal("0")
+_ONE: Decimal = Decimal(1)
 """Reusable zero constant for Decimal comparisons and defaults."""
 
 
@@ -121,6 +123,30 @@ class VirtualPosition:
     realized_pnl: Decimal
     close_reason: str | None = None
     sec_type: str = "STK"
+    currency: str = "USD"
+    """Of the prices and of the profit in this record."""
+    entry_rates: Mapping[str, Decimal] | None = None
+    """What one unit of ``currency`` was worth in each view currency at entry, weighted by cost."""
+
+
+@dataclass(frozen=True)
+class Valuation:
+    """Positions and results of a strategy since its start, all in one view currency."""
+
+    realized: Profit = NO_PROFIT
+    unrealized: Profit = NO_PROFIT
+    market_value: Decimal = _ZERO
+    exposure: Decimal = _ZERO
+    """Value of the positions, long and short added up."""
+    open_positions: int = 0
+
+
+class LedgerRates(Protocol):
+    """Currencies and rates for the ledger. ``LiveRates`` implements it."""
+
+    def currency_of(self, symbol: str) -> str: ...
+
+    def in_views(self, currency: str) -> Mapping[str, Decimal]: ...
 
 
 # ── OrderResult ──────────────────────────────────────────────────────────────
@@ -182,6 +208,7 @@ class _FillLot:
 
     price: Decimal
     remaining: Decimal  # unsigned; decremented as lots are consumed
+    rates: Mapping[str, Decimal]  # when it was bought, for each view currency
 
 
 class VirtualLedger:
@@ -195,13 +222,27 @@ class VirtualLedger:
     ``float`` never appears in any intermediate computation
     (``tech_constraints.md`` §1, Property 3).
 
-    SQLite persistence is deferred to Feature 4.5.  This class is
-    purely in-memory.
+    Prices and profit of a position are in the currency it trades in.
+    ``valuation()`` gives them in a view currency, with the exchange rates of
+    each entry. Without *rates*, everything is in dollars at a rate of 1.
     """
 
-    def __init__(self) -> None:
+    def __init__(self, rates: LedgerRates | None = None) -> None:
+        self._rates = rates
         self._positions: dict[str, dict[str, VirtualPosition]] = {}
         self._fill_lots: dict[str, dict[str, deque[_FillLot]]] = {}
+        self._realized: dict[tuple[str, str], dict[str, Profit]] = {}
+
+    def currency_of(self, symbol: str) -> str:
+        """The currency that *symbol* trades in."""
+        return "USD" if self._rates is None else self._rates.currency_of(symbol)
+
+    def _rates_now(self, symbol: str) -> Mapping[str, Decimal]:
+        return self.in_views(self.currency_of(symbol))
+
+    def in_views(self, currency: str) -> Mapping[str, Decimal]:
+        """What one unit of *currency* is worth now in each view currency."""
+        return dict.fromkeys(VIEW_CURRENCIES, _ONE) if self._rates is None else self._rates.in_views(currency)
 
     # ── Public read API ──────────────────────────────────────────────────
 
@@ -264,8 +305,11 @@ class VirtualLedger:
     # ── Rehydration API ────────────────────────────────────────────────
 
     def restore_position(
-        self, position: VirtualPosition, lots: Iterable[tuple[Decimal, Decimal]] | None = None
-    ) -> None:
+        self,
+        position: VirtualPosition,
+        lots: Iterable[tuple[Decimal, Decimal, Mapping[str, Decimal] | None]] | None = None,
+        realized: Mapping[str, Profit] | None = None,
+    ) -> VirtualPosition:
         """Inject a persisted position during startup rehydration.
 
         Called exclusively by ``StatePersistence.rehydrate_positions()``
@@ -276,9 +320,14 @@ class VirtualLedger:
         ``price=position.avg_entry_price`` and
         ``remaining=abs(position.quantity)`` so that subsequent
         ``on_fill()`` calls compute correct FIFO cost basis against
-        the rehydrated entry price.  With *lots*, the price and size of
-        each entry that is still open, oldest first, cost basis and average
-        entry price go on exactly as before the restart.
+        the rehydrated entry price.  With *lots*, the price, size and
+        exchange rates of each entry that is still open, oldest first, cost
+        basis and average entry price go on exactly as before the restart.
+
+        Without entry rates, those of the position it replaces count, else
+        today's. *realized* replaces the profit taken so far, for each view
+        currency. Without it that profit stays, and for a new position it is
+        worked out from ``realized_pnl``. Returns the position as the ledger holds it.
 
         Does NOT trigger any persistence operations — this IS the
         rehydration path.
@@ -303,8 +352,17 @@ class VirtualLedger:
             self._positions[strategy] = {}
             self._fill_lots[strategy] = {}
 
-        # Inject the position snapshot
-        self._positions[strategy][symbol] = position
+        rates = position.entry_rates
+        if rates is None and symbol in self._positions[strategy]:
+            rates = self._positions[strategy][symbol].entry_rates
+        if rates is None:
+            rates = self._rates_now(symbol)
+        if realized is not None:
+            self._realized[strategy, symbol] = dict(realized)
+        elif (strategy, symbol) not in self._realized and position.realized_pnl:
+            self._realized[strategy, symbol] = {
+                view: Profit(position.realized_pnl * rate, _ZERO) for view, rate in rates.items()
+            }
 
         # Create a single synthetic FIFO lot from the persisted average
         # entry price so subsequent on_fill() calls compute correct
@@ -312,8 +370,12 @@ class VirtualLedger:
         if position.quantity == _ZERO:
             lots = ()
         elif lots is None:
-            lots = [(position.avg_entry_price, abs(position.quantity))]
-        self._fill_lots[strategy][symbol] = deque(_FillLot(price=price, remaining=size) for price, size in lots)
+            lots = [(position.avg_entry_price, abs(position.quantity), rates)]
+        restored = deque(_FillLot(price=price, remaining=size, rates=known or rates) for price, size, known in lots)
+        self._fill_lots[strategy][symbol] = restored
+        position = replace(position, currency=self.currency_of(symbol), entry_rates=_entry_rates(restored) or rates)
+        self._positions[strategy][symbol] = position
+        return position
 
     # ── Valuation ────────────────────────────────────────────────────────
 
@@ -337,6 +399,34 @@ class VirtualLedger:
                 if price is not None:
                     profit = (price - position.avg_entry_price) * position.quantity
                     positions[symbol] = replace(position, unrealized_pnl=profit)
+
+    def realized(self, strategy_name: str, symbol: str) -> Mapping[str, Profit]:
+        """Profit taken so far, for each view currency."""
+        return self._realized.get((strategy_name, symbol), dict.fromkeys(VIEW_CURRENCIES, NO_PROFIT))
+
+    def valuation(self, strategy_name: str, view: str) -> Valuation:
+        """Results of a strategy in *view*, at the prices of the last ``mark_to_market()`` and today's rates."""
+        realized = unrealized = NO_PROFIT
+        market_value = exposure = _ZERO
+        count = 0
+        for symbol, position in self._positions.get(strategy_name, {}).items():
+            realized += self.realized(strategy_name, symbol)[view]
+            if position.quantity == _ZERO:
+                continue
+            rate = self._rates_now(symbol)[view]
+            price = position.avg_entry_price + position.unrealized_pnl / position.quantity
+            sign = 1 if position.quantity > _ZERO else -1
+            for lot in self._fill_lots[strategy_name][symbol]:
+                unrealized += split_profit(sign * lot.remaining, lot.price, price, lot.rates[view], rate)
+            value = position.quantity * price * rate
+            market_value += value
+            exposure += abs(value)
+            count += 1
+        return Valuation(realized, unrealized, market_value, exposure, count)
+
+    def valuations(self, view: str) -> dict[str, Valuation]:
+        """``valuation()`` of every strategy that has, or had, a position."""
+        return {name: self.valuation(name, view) for name in self._positions}
 
     # ── Fill processing ──────────────────────────────────────────────────
 
@@ -409,6 +499,7 @@ class VirtualLedger:
                 unrealized_pnl=_ZERO,
                 realized_pnl=_ZERO,
                 sec_type=sec_type,
+                currency=self.currency_of(symbol),
             )
             self._fill_lots[strategy_name][symbol] = deque()
 
@@ -420,25 +511,26 @@ class VirtualLedger:
 
         # Determine if this fill increases, reduces, or reverses the position
         realized_delta = _ZERO
+        rates = self._rates_now(symbol)
 
         if old_qty == _ZERO:
             # ── Opening from FLAT: pure entry ────────────────────────────
-            lots.append(_FillLot(price=fill_price, remaining=abs(fill_qty)))
+            lots.append(_FillLot(price=fill_price, remaining=abs(fill_qty), rates=rates))
 
         elif _same_sign(old_qty, fill_qty):
             # ── Increasing: add to position ──────────────────────────────
-            lots.append(_FillLot(price=fill_price, remaining=abs(fill_qty)))
+            lots.append(_FillLot(price=fill_price, remaining=abs(fill_qty), rates=rates))
 
         else:
             # ── Reducing, closing, or reversing ──────────────────────────
             closing_qty = min(abs(fill_qty), abs(old_qty))
-            realized_delta = self._realize_fifo(lots, closing_qty, fill_price, old_qty)
+            realized_delta = self._realize_fifo((strategy_name, symbol), closing_qty, fill_price, old_qty, rates)
 
             remainder = abs(fill_qty) - closing_qty
             if remainder > _ZERO:
                 # Direction reversal — open new position with remainder
                 lots.clear()
-                lots.append(_FillLot(price=fill_price, remaining=remainder))
+                lots.append(_FillLot(price=fill_price, remaining=remainder, rates=rates))
 
         # ── Compute new avg_entry_price from remaining lots ──────────────
         avg_entry = self._compute_avg_entry(lots)
@@ -475,6 +567,8 @@ class VirtualLedger:
             realized_pnl=total_realized,
             close_reason=effective_close_reason,
             sec_type=sec_type,
+            currency=self.currency_of(symbol),
+            entry_rates=_entry_rates(lots),
         )
         self._positions[strategy_name][symbol] = updated
         return updated
@@ -533,6 +627,7 @@ class VirtualLedger:
             realized_pnl=current.realized_pnl,
             close_reason=close_reason,
             sec_type=current.sec_type,
+            currency=current.currency,
         )
 
         # Replace in ledger and clear FIFO lots
@@ -545,12 +640,13 @@ class VirtualLedger:
 
     # ── FIFO internals ───────────────────────────────────────────────────
 
-    @staticmethod
     def _realize_fifo(
-        lots: deque[_FillLot],
+        self,
+        key: tuple[str, str],
         closing_qty: Decimal,
         fill_price: Decimal,
         old_qty: Decimal,
+        rates: Mapping[str, Decimal],
     ) -> Decimal:
         """Consume FIFO lots and compute realized PnL delta.
 
@@ -564,20 +660,26 @@ class VirtualLedger:
 
         Parameters
         ----------
-        lots : deque[_FillLot]
-            The FIFO entry lot queue (mutated in-place).
+        key : tuple[str, str]
+            Strategy and symbol, whose lots are consumed.
         closing_qty : Decimal
             Unsigned quantity to close.
         fill_price : Decimal
             Execution price of the closing fill.
         old_qty : Decimal
             Signed position quantity before this fill (for PnL sign).
+        rates : Mapping[str, Decimal]
+            Exchange rates of this fill, for each view currency.
 
         Returns
         -------
         Decimal
-            Realized PnL delta from this closing operation.
+            Realized PnL delta from this closing operation, in the currency
+            of the prices. ``realized()`` has it in the view currencies.
         """
+        lots = self._fill_lots[key[0]][key[1]]
+        in_views = dict(self.realized(*key))
+        sign = 1 if old_qty > _ZERO else -1
         remaining_to_close = closing_qty
         realized = _ZERO
 
@@ -585,12 +687,11 @@ class VirtualLedger:
             lot = lots[0]
             consumed = min(lot.remaining, remaining_to_close)
 
-            if old_qty > _ZERO:
-                # Closing a LONG: sold at fill_price, bought at lot.price
-                realized += (fill_price - lot.price) * consumed
-            else:
-                # Closing a SHORT: bought at fill_price, sold at lot.price
-                realized += (lot.price - fill_price) * consumed
+            realized += sign * (fill_price - lot.price) * consumed
+            for view, taken in in_views.items():
+                in_views[view] = taken + split_profit(
+                    sign * consumed, lot.price, fill_price, lot.rates[view], rates[view]
+                )
 
             lot.remaining -= consumed
             remaining_to_close -= consumed
@@ -598,6 +699,7 @@ class VirtualLedger:
             if lot.remaining == _ZERO:
                 lots.popleft()
 
+        self._realized[key] = in_views
         return realized
 
     @staticmethod
@@ -614,6 +716,15 @@ class VirtualLedger:
         if total_qty == _ZERO:
             return _ZERO
         return total_cost / total_qty
+
+
+def _entry_rates(lots: Iterable[_FillLot]) -> dict[str, Decimal] | None:
+    """Average exchange rates of *lots*, weighted by cost. ``None`` without any cost."""
+    costs = [(lot.price * lot.remaining, lot.rates) for lot in lots]
+    total = sum((cost for cost, _rates in costs), _ZERO)
+    if total == _ZERO:
+        return None
+    return {view: sum((cost * rates[view] for cost, rates in costs), _ZERO) / total for view in VIEW_CURRENCIES}
 
 
 def _same_sign(a: Decimal, b: Decimal) -> bool:
@@ -776,7 +887,7 @@ class ExecutionManager:
         # database holds the same IDs and is asked too, because a restart
         # empties this set.
         self._applied_exec_ids: set[str] = set()
-        self._early_commissions: dict[str, Decimal] = {}
+        self._early_commissions: dict[str, tuple[Decimal, str]] = {}
 
         # Expiry monitor tasks for time_bound orders
         self._expiry_tasks: dict[int, asyncio.Task[None]] = {}
@@ -1237,7 +1348,7 @@ class ExecutionManager:
     def reserved_capital(self, strategy_name: str, *, except_symbol: str) -> Decimal:
         """Capital that a strategy's working entries will use, leaving out one symbol."""
         pending = self._risk_gate.pending_exposure(self.working_orders(strategy_name), self._ledger)
-        return sum((usd for (_name, symbol), usd in pending.items() if symbol != except_symbol), _ZERO)
+        return sum((amount for (_name, symbol), amount in pending.items() if symbol != except_symbol), _ZERO)
 
     async def finish_position_changes(self, timeout: float) -> None:
         """Wait for exits that are under way, so that no position is left without its stop."""
@@ -2116,17 +2227,18 @@ class ExecutionManager:
         callback: dict[str, object],
         trade_time: datetime | None = None,
         exec_id: str | None = None,
-        commission: Decimal = _ZERO,
+        commission: tuple[Decimal, str] | None = None,
         exit_reason: str | None = None,
         release_id: str | None = None,
     ) -> None:
         """Apply one fill to the ledger, store it, and tell the strategy.
 
-        *fill_qty* is signed. *callback* holds the order fields that the
+        *fill_qty* is signed, and *commission* an amount and its currency. *callback* holds the order fields that the
         strategy's ``on_fill`` receives beside those of the fill.
         """
         when = trade_time if trade_time is not None else datetime.now(UTC)
         previous_realized = self._ledger.get_position(strategy_name, symbol).realized_pnl
+        before = self._ledger.realized(strategy_name, symbol)
         position = self._ledger.on_fill(
             strategy_name=strategy_name,
             symbol=symbol,
@@ -2138,6 +2250,8 @@ class ExecutionManager:
         )
 
         if self._state_persistence is not None:
+            amount, currency = commission or (_ZERO, position.currency)
+            after = self._ledger.realized(strategy_name, symbol)
             try:
                 self._state_persistence.persist_fill(
                     position,
@@ -2146,10 +2260,16 @@ class ExecutionManager:
                     fill_qty=abs(fill_qty),
                     fill_price=fill_price,
                     perm_id=perm_id,
-                    commission=commission,
+                    commission=amount,
                     realized_pnl_delta=position.realized_pnl - previous_realized,
                     exec_id=exec_id,
                     exit_reason=exit_reason,
+                    in_views=FillInViews(
+                        rates=self._ledger.in_views(position.currency),
+                        profit={view: after[view] - taken for view, taken in before.items()},
+                        commission_currency=currency,
+                        commission=self._commission_in_views(amount, currency),
+                    ),
                     release_id=release_id,
                 )
             except sqlite3.Error:
@@ -2262,7 +2382,7 @@ class ExecutionManager:
             sec_type=str(execution.contract.get("secType") or self._order_sec_types.get(order.order_id, "STK")),
             trade_time=_parse_execution_time(execution.time),
             exec_id=exec_id,
-            commission=self._early_commissions.pop(exec_id, _ZERO),
+            commission=self._early_commissions.pop(exec_id, None),
             exit_reason=order.exit_reason,
             release_id=order.release_id,
             callback={
@@ -2321,16 +2441,30 @@ class ExecutionManager:
         )
         return False
 
-    def apply_commission(self, exec_id: str, commission: float) -> None:
+    def _commission_in_views(self, amount: Decimal, currency: str) -> dict[str, Decimal]:
+        """A commission in each view currency. One without a known rate counts one to one, with an error in the log."""
+        try:
+            return {view: amount * rate for view, rate in self._ledger.in_views(currency).items()}
+        except MissingRateError:
+            logger.critical(
+                "A commission of %s is in %s, for which there is no exchange rate. It counts as if it were pounds or dollars.",
+                amount,
+                currency,
+                extra=_DOMAIN,
+            )
+            return dict.fromkeys(VIEW_CURRENCIES, amount)
+
+    def apply_commission(self, exec_id: str, commission: float, currency: str) -> None:
         """Store the commission of an execution. It may arrive before the execution."""
         # IBKR uses the largest float for "not set".
         if not math.isfinite(commission) or abs(commission) >= _UNSET_AMOUNT:
             return
         amount = to_execution_decimal(commission)
         state = self._state_persistence
-        stored = state is not None and state.persist_commission(exec_id, amount)
+        in_views = self._commission_in_views(amount, currency)
+        stored = state is not None and state.persist_commission(exec_id, amount, currency, in_views)
         if not stored and exec_id not in self._applied_exec_ids:
-            self._early_commissions[exec_id] = amount
+            self._early_commissions[exec_id] = (amount, currency)
 
     def _update_audit_from_execution(self, order: AuditedOrder, execution: ExecDetailsEvent) -> tuple[float, float]:
         """Record the filled size on the order, and return filled and remaining.
@@ -2810,9 +2944,9 @@ class ExecutionManager:
                 "Config caps: per_strategy_notional=%s, per_strategy_contracts=%s, global=%s",
                 order_id,
                 error_string,
-                self._config.risk.per_strategy_max_notional_usd,
+                self._config.risk.per_strategy_max_notional,
                 self._config.risk.per_strategy_max_contracts,
-                self._config.risk.max_position_size_usd,
+                self._config.risk.max_position_size,
                 extra=_DOMAIN,
             )
             self._update_audit_error(order_id, error_code, error_string, now_iso)

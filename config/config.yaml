@@ -35,12 +35,14 @@ risk:
   kill_switch_max_drawdown_pct: 5.0
   drawdown_reference: "high_water_mark"       # Global kill switch reference (KS-04)
   daily_drawdown_reference: "session_start"   # Daily circuit breaker reference
-  max_position_size_usd: 50000
-  daily_loss_limit_usd: 10000
-  per_strategy_max_notional_usd: 25000
+  base_currency: "GBP"                        # Base currency of the IBKR account. All amounts below are in it
+  initial_equity: 78000                       # What Atlas trades with
+  max_position_size: 39000
+  daily_loss_limit: 7800
+  per_strategy_max_notional: 19500
   per_strategy_max_contracts: 100
   concentration_limit_pct: 30.0
-  margin_excess_liquidity_floor_usd: 5000
+  margin_excess_liquidity_floor: 3900
   gap_scenario_action: "flatten_and_halt"
   reconciliation_policy: "halt_and_alert"     # "halt_and_alert" | "auto_adopt"
   price_cap_pct: 0.5                          # Max entry limit deviation from market (0.1-5.0%)

@@ -50,6 +50,7 @@ _DOMAIN: dict[str, str] = {"domain": "[ORDER.MGMT]"}
 """Logging domain tag for risk gate operations (product_requirements.md §3)."""
 
 _ZERO: Decimal = Decimal("0")
+_ONE: Decimal = Decimal("1")
 """Reusable zero constant for Decimal comparisons."""
 
 _LIQUIDATION_TIMEOUT_SECONDS: float = 35.0
@@ -251,7 +252,7 @@ class CircuitBreakerState:
         session_start_equity: Account equity captured at the start of
             the trading session (first drawdown evaluation after RTH
             open or process start).
-        daily_loss_limit: The configured ``risk.daily_loss_limit_usd``
+        daily_loss_limit: The configured ``risk.daily_loss_limit``
             converted to ``Decimal`` at construction time.
         triggered: Whether the daily loss limit has been breached
             this session.  Once ``True``, remains ``True`` until
@@ -301,10 +302,19 @@ class LockfileTrigger:
             await asyncio.sleep(self._POLL_INTERVAL_SECONDS)
 
 
+class BaseRates(Protocol):
+    """Converts prices into the account's base currency. ``LiveRates`` implements it."""
+
+    def to_base(self, symbol: str) -> Decimal: ...
+
+    def can_open(self, symbol: str) -> bool: ...
+
+
 class TickBasedEquityProvider:
     """Account equity from Atlas's own records.
 
-    ``starting equity + realised profit - commissions + unrealised profit``
+    ``starting equity + realised profit - commissions + unrealised profit``,
+    all in the account's base currency, with open positions at today's exchange rate.
 
     Without *prices*, the unrealised profit is whatever the ledger holds.
     IBKR's net liquidation value is logged beside the result as a check. It
@@ -319,11 +329,13 @@ class TickBasedEquityProvider:
         ledger: VirtualLedger,
         initial_equity: Decimal,
         *,
+        currency: str,
         prices: PriceBook | None = None,
         total_commission: Callable[[], Decimal] | None = None,
     ) -> None:
         self._ledger = ledger
         self._initial_equity = initial_equity
+        self._currency = currency
         self._prices = prices
         self._total_commission = total_commission
         self._last_cross_check: datetime | None = None
@@ -333,11 +345,8 @@ class TickBasedEquityProvider:
         if self._prices is not None:
             self._ledger.mark_to_market(self._prices.get_last_price)
         equity = self._initial_equity
-        for symbols in self._ledger.get_all_positions().values():
-            for position in symbols.values():
-                equity += position.realized_pnl
-                if position.quantity != _ZERO:
-                    equity += position.unrealized_pnl
+        for result in self._ledger.valuations(self._currency).values():
+            equity += result.realized.total + result.unrealized.total
         if self._total_commission is not None:
             equity -= self._total_commission()
         self._log_cross_check(equity)
@@ -375,7 +384,7 @@ class DailyCircuitBreaker:
     """Session-scoped daily loss limit state machine.
 
     Tracks intraday PnL against session-start equity and triggers a
-    trading halt when the configured ``risk.daily_loss_limit_usd`` is
+    trading halt when the configured ``risk.daily_loss_limit`` is
     breached.  Preserves bracket children (stops/TPs) on the exchange
     while cancelling non-bracket working orders.
 
@@ -399,7 +408,7 @@ class DailyCircuitBreaker:
         self._state_persistence = state_persistence
         self._notifier = notifier
 
-        self._daily_loss_limit: Decimal = to_execution_decimal(config.risk.daily_loss_limit_usd)
+        self._daily_loss_limit: Decimal = to_execution_decimal(config.risk.daily_loss_limit)
         self._state: CircuitBreakerState | None = None
         self._daily_halt_active: bool = False
         self._halt_date: date | None = None
@@ -1241,7 +1250,7 @@ class KillSwitchMonitor:
                 "positions": serialized_positions,
                 "config_snapshot": {
                     "kill_switch_max_drawdown_pct": self._config.risk.kill_switch_max_drawdown_pct,
-                    "daily_loss_limit_usd": self._config.risk.daily_loss_limit_usd,
+                    "daily_loss_limit": self._config.risk.daily_loss_limit,
                     "gap_scenario_action": self._config.risk.gap_scenario_action,
                     "trading_mode": self._config.ibkr.trading_mode,
                 },
@@ -1285,7 +1294,7 @@ class KillSwitchMonitor:
                 "session_start_equity": str(session_start_equity),
                 "current_equity": str(current_equity),
                 "loss_amount": str(loss_amount),
-                "daily_loss_limit_usd": str(self._config.risk.daily_loss_limit_usd),
+                "daily_loss_limit": str(self._config.risk.daily_loss_limit),
                 "trading_mode": self._config.ibkr.trading_mode,
             }
             incident_path.write_text(json.dumps(incident, indent=2), encoding="utf-8")
@@ -1463,8 +1472,9 @@ def _pending_exposure(
     orders: Sequence[AuditedOrder],
     ledger: VirtualLedger | None,
     prices: SymbolPriceProvider | None,
+    rates: BaseRates | None,
 ) -> dict[tuple[str, str], Decimal]:
-    """USD that working orders could still add to each strategy's position in each symbol.
+    """What working orders could still add to each strategy's position in each symbol, in the base currency.
 
     Exits add nothing. Stops and targets are left out while attached to their
     entry, because they can only close what it opens.
@@ -1487,7 +1497,8 @@ def _pending_exposure(
     for key, price in price_of.items():
         held = ledger.get_position(*key).quantity if ledger is not None else _ZERO
         largest = max(abs(held + buys.get(key, _ZERO)), abs(held - sells.get(key, _ZERO)))
-        exposure[key] = max(largest - abs(held), _ZERO) * price
+        rate = rates.to_base(key[1]) if rates is not None else _ONE
+        exposure[key] = max(largest - abs(held), _ZERO) * price * rate
     return exposure
 
 
@@ -1524,6 +1535,7 @@ class RiskGate:
         equity_provider: Callable[[], Decimal | None] | None = None,
         halt_checker: Callable[[], bool] | None = None,
         entry_block: Callable[[str], str | None] | None = None,
+        rates: BaseRates | None = None,
     ) -> None:
         from src.core.config import SystemConfig
 
@@ -1540,13 +1552,15 @@ class RiskGate:
         self._price_provider: SymbolPriceProvider | None = price_provider
         self._equity_provider = equity_provider
         self._halt_checker = halt_checker
+        self._rates = rates
+        """Without rates, every price counts as an amount in the base currency."""
         self._entry_block = entry_block
         """Why a strategy may not open positions now, by its name. ``None`` if it may."""
 
         # Pre-extract risk config values as Decimal for gate computations
-        self._per_strategy_max_notional: Decimal = to_execution_decimal(config.risk.per_strategy_max_notional_usd)
+        self._per_strategy_max_notional: Decimal = to_execution_decimal(config.risk.per_strategy_max_notional)
         self._per_strategy_max_contracts: Decimal = to_execution_decimal(float(config.risk.per_strategy_max_contracts))
-        self._max_position_size: Decimal = to_execution_decimal(config.risk.max_position_size_usd)
+        self._max_position_size: Decimal = to_execution_decimal(config.risk.max_position_size)
         self._concentration_limit_pct: Decimal = to_execution_decimal(config.risk.concentration_limit_pct)
         self._price_cap_ratio: Decimal = to_execution_decimal(config.risk.price_cap_pct) / Decimal("100")
         self._entry_collar_ratio: Decimal = to_execution_decimal(config.risk.entry_collar_pct) / Decimal("100")
@@ -1554,8 +1568,8 @@ class RiskGate:
     def pending_exposure(
         self, working_orders: Sequence[AuditedOrder], ledger: VirtualLedger | None
     ) -> dict[tuple[str, str], Decimal]:
-        """USD that working orders could still add, for each strategy and symbol."""
-        return _pending_exposure(working_orders, ledger, self._price_provider)
+        """What working orders could still add in the base currency, for each strategy and symbol."""
+        return _pending_exposure(working_orders, ledger, self._price_provider, self._rates)
 
     def evaluate(  # noqa: PLR0911, PLR0912, PLR0913, PLR0915
         self,
@@ -1673,6 +1687,16 @@ class RiskGate:
             )
             return GateResult(outcome="rejected", gate_number=1, rejection_reason=blocked)
 
+        # Beside Gate 1: limits need the value in the base currency, and an old rate gives a wrong one
+        if not is_exit_order and self._rates is not None and not self._rates.can_open(symbol):
+            logger.critical(
+                "Gate 1 REJECT: the exchange rate is too old — strategy=%s symbol=%s",
+                strategy_name,
+                symbol,
+                extra=_DOMAIN,
+            )
+            return GateResult(outcome="rejected", gate_number=1, rejection_reason="exchange_rate_too_old")
+
         # ── Gate 2: RTH check ───────────────────────────────────────
         if (
             not allow_outside_rth
@@ -1748,10 +1772,12 @@ class RiskGate:
                     )
 
         # ── Gate 5: Static size cap ─────────────────────────────────
-        notional = current_qty * last_price
+        # Limits, equity and capital are in the base currency. Gate 8 compares prices as they are quoted.
+        base_price = last_price * self._rates.to_base(symbol) if self._rates is not None else last_price
+        notional = current_qty * base_price
 
         ceiling = largest_size(
-            last_price,
+            base_price,
             max_shares=self._per_strategy_max_contracts,
             max_amounts=(self._per_strategy_max_notional, self._max_position_size),
         )
@@ -1784,14 +1810,14 @@ class RiskGate:
 
         # ── Gate 6: Portfolio concentration ──────────────────────────
         pending = self.pending_exposure(working_orders, virtual_ledger)
-        order_notional = current_qty * last_price
+        order_notional = current_qty * base_price
         if not is_exit_order and self._equity_provider is not None:
             equity = self._equity_provider()
             exposure = order_notional + sum((n for (_, sym), n in pending.items() if sym == symbol), _ZERO)
             if virtual_ledger is not None:
                 for strat_positions in virtual_ledger.get_all_positions().values():
                     if symbol in strat_positions:
-                        exposure += abs(strat_positions[symbol].quantity) * last_price
+                        exposure += abs(strat_positions[symbol].quantity) * base_price
             reason = concentration_problem(exposure, equity, self._concentration_limit_pct)
             if reason is not None:
                 logger.warning(

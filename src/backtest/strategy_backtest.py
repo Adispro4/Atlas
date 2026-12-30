@@ -74,9 +74,6 @@ __all__: list[str] = [
 ]
 
 _USD = "USD"
-_LIMITS_CURRENCY = _USD
-"""The limits of ``config.yaml`` are in dollars until the London work (``docs/specs/london-etfs/spec.md``)."""
-
 _PRICES = ("open", "high", "low", "close")
 _RECENT_SESSIONS = 31
 _ZERO = Decimal(0)
@@ -387,12 +384,12 @@ class _Run:
         risk = config.risk
         self._max_shares = Decimal(risk.per_strategy_max_contracts)
         self._max_amounts = [
-            to_execution_decimal(risk.per_strategy_max_notional_usd),
-            to_execution_decimal(risk.max_position_size_usd),
+            to_execution_decimal(risk.per_strategy_max_notional),
+            to_execution_decimal(risk.max_position_size),
         ]
         self._concentration_pct = to_execution_decimal(risk.concentration_limit_pct)
         self._collar_pct = to_execution_decimal(risk.entry_collar_pct)
-        self._daily_loss_limit = to_execution_decimal(risk.daily_loss_limit_usd)
+        self._daily_loss_limit = to_execution_decimal(risk.daily_loss_limit)
         self._max_drawdown_pct = to_execution_decimal(risk.kill_switch_max_drawdown_pct)
         self._marks: dict[str, Decimal] = {}
         """The prices that Atlas would know now."""
@@ -429,7 +426,7 @@ class _Run:
         if self.past is not None:
             self._terms = self.past.terms_on(day)
             self._capital = self._terms.capital
-            self._equity = self._rates.convert(self._terms.account_equity, _LIMITS_CURRENCY, self._base, rates_of)
+            self._equity = self._terms.account_equity
         due = [
             item
             for item in self._strategies
@@ -574,8 +571,8 @@ class _Run:
         return shares_for_capital(
             signal.signal,
             to_execution_decimal(signal.capital_share),
-            self._allocated(position.strategy, position.symbol, rates_of),
-            last_close,
+            self._allocated(position.strategy),
+            last_close * self._into_base(position.symbol, rates_of),
             held=position.quantity,
         )
 
@@ -643,13 +640,14 @@ class _Run:
         orders = RebalanceOrders.compute(
             portfolio_target=target,
             snapshot_prices=closes,
-            portfolio_equity=self._allocated(item.name, item.symbols[0], newest),
+            portfolio_equity=self._allocated(item.name),
             current_positions={
                 position.symbol: position
                 for position in self._account.positions
                 if position.strategy == item.name and position.symbol in closes  # missing data is no reason to sell
             },
             rebalance_id="",
+            rates={symbol: self._into_base(symbol, newest) for symbol in closes},
         )
         if not orders:
             self._record(day, item.name, None, "no_signal").reason = "the portfolio already matches the target"
@@ -668,18 +666,19 @@ class _Run:
         if buys.orders:
             waiting.append(buys)
 
-    def _allocated(self, name: str, symbol: str, rates_of: date) -> Decimal:
-        """The strategy's share of the equity, in the currency of its prices."""
-        currency = self._price_currency[symbol]
-        if self.past is not None:
-            return self._rates.convert(self._capital, _LIMITS_CURRENCY, currency, rates_of)
-        return self._equity * self._weights[name] * self._rates.rate(self._base, currency, rates_of).value
+    def _into_base(self, symbol: str, rates_of: date) -> Decimal:
+        """What one unit of the currency of *symbol*'s prices is worth in the base currency."""
+        return self._rates.rate(self._price_currency[symbol], self._base, rates_of).value
+
+    def _allocated(self, name: str) -> Decimal:
+        """The strategy's share of the equity, in the base currency like all limits."""
+        return self._capital if self.past is not None else self._equity * self._weights[name]
 
     def _affordable(self, order: DeltaOrder, name: str, rates_of: date, others: Sequence[_Change]) -> Decimal:
         """Whole shares that the free capital of the strategy covers."""
         used = sum(
             (
-                abs(held.quantity) * self._marks[held.symbol]
+                abs(held.quantity) * self._marks[held.symbol] * self._into_base(held.symbol, rates_of)
                 for held in self._account.positions
                 if held.strategy == name
             ),
@@ -688,13 +687,13 @@ class _Run:
         reserved = sum(
             (
                 amount
-                for (other, symbol), amount in self._pending(others).items()
+                for (other, symbol), amount in self._pending(others, rates_of).items()
                 if other == name and symbol != order.symbol
             ),
             _ZERO,
         )
-        free = max(self._allocated(name, order.symbol, rates_of) - used, _ZERO) - reserved
-        return affordable_shares(free, order.limit_price)
+        free = max(self._allocated(name) - used, _ZERO) - reserved
+        return affordable_shares(free, order.limit_price * self._into_base(order.symbol, rates_of))
 
     def _send_delta(
         self,
@@ -786,28 +785,24 @@ class _Run:
         change.record.orders.append(order)
         change.order = None if order.refused else order
 
-    def _pending(self, changes: Sequence[_Change]) -> dict[tuple[str, str], Decimal]:
-        """What entries that still work could add, by strategy and symbol, in the currency of the prices."""
+    def _pending(self, changes: Sequence[_Change], rates_of: date) -> dict[tuple[str, str], Decimal]:
+        """What entries that still work could add in the base currency, by strategy and symbol."""
         pending: dict[tuple[str, str], Decimal] = defaultdict(Decimal)
         for change in changes:
             if change.order is not None and change.order.order_type == "LMT":
-                position = change.position
-                pending[position.strategy, position.symbol] += change.order.quantity * self._marks[position.symbol]
+                name, symbol = change.position.strategy, change.position.symbol
+                price = self._marks[symbol] * self._into_base(symbol, rates_of)
+                pending[name, symbol] += change.order.quantity * price
         return pending
 
     def _check(
         self, change: _Change, order: SimulatedOrder, limit: Decimal, rates_of: date, others: list[_Change]
     ) -> None:
         """Gates 5 to 9 of the risk gate. Shortens the order, or notes why it is refused."""
-        name, symbol, price = change.position.strategy, change.position.symbol, change.last_close
-        into_price = self._rates.rate(_LIMITS_CURRENCY, change.position.currency, rates_of).value
-        size = min(
-            order.quantity,
-            largest_size(
-                price, max_shares=self._max_shares, max_amounts=[amount * into_price for amount in self._max_amounts]
-            ),
-        )
-        pending = self._pending([other for other in others if other is not change])
+        name, symbol = change.position.strategy, change.position.symbol
+        price = change.last_close * self._into_base(symbol, rates_of)
+        size = min(order.quantity, largest_size(price, max_shares=self._max_shares, max_amounts=self._max_amounts))
+        pending = self._pending([other for other in others if other is not change], rates_of)
         in_symbol = size * price + sum((amount for (_, other), amount in pending.items() if other == symbol), _ZERO)
         of_strategy = size * price + sum((amount for (other, _), amount in pending.items() if other == name), _ZERO)
         for position in self._account.positions:
@@ -815,9 +810,8 @@ class _Run:
             if position.symbol == symbol:
                 in_symbol += held * price
             if position.strategy == name:
-                of_strategy += held * self._marks[position.symbol]
-        equity, action = self._rates.convert(self._equity, self._base, change.position.currency, rates_of), order.action
-        concentration = concentration_problem(in_symbol, equity, self._concentration_pct)
+                of_strategy += held * self._marks[position.symbol] * self._into_base(position.symbol, rates_of)
+        concentration = concentration_problem(in_symbol, self._equity, self._concentration_pct)
 
         if self._terms is not None and self._terms.entry_block is not None:
             order.refused = self._terms.entry_block
@@ -825,13 +819,13 @@ class _Run:
             order.refused = "truncated_to_zero"
         elif concentration is not None:
             order.refused = concentration
-        elif of_strategy > self._allocated(name, symbol, rates_of):
+        elif of_strategy > self._allocated(name):
             order.refused = "insufficient_capital"
-        elif not price_is_acceptable(action, limit, price, self._collar_pct / 100, at_the_open=True):
+        elif not price_is_acceptable(order.action, limit, change.last_close, self._collar_pct / 100, at_the_open=True):
             order.refused = "price_cap_exceeded"
         elif whole_shares(size) <= _ZERO:
             order.refused = "less_than_one_share"
-        elif change.brackets is not None and not brackets_fit(action, limit, *change.brackets):
+        elif change.brackets is not None and not brackets_fit(order.action, limit, *change.brackets):
             order.refused = "invalid_bracket_prices"
         else:
             order.quantity = whole_shares(size)
@@ -978,8 +972,7 @@ class _Run:
         equity = self.result.portfolio[-len(self._currencies)].equity
         if self.past is not None:
             return
-        loss_limit = self._rates.convert(self._daily_loss_limit, _LIMITS_CURRENCY, self._base, day)
-        if self.result.loss_limit_day is None and self._last_equity - equity >= loss_limit:
+        if self.result.loss_limit_day is None and self._last_equity - equity >= self._daily_loss_limit:
             self.result.loss_limit_day = day
         self._equity = self._last_equity = equity
         self._highest_equity = max(self._highest_equity, equity)

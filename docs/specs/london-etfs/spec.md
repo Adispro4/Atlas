@@ -83,8 +83,8 @@ All read in the code.
 
 **Currency P&L and currency risk** (added by Adam)
 
-- R19. Each fill SHALL be stored with its currency and the exchange rate at that time. A position SHALL keep its average entry rate, weighted by cost.
-- R20. P&L SHALL be reported in the base currency and split into two parts that add up to it exactly: price, `quantity x (price now - entry price) x entry rate`, and currency, `quantity x price now x (rate now - entry rate)`. For a closed position the rate of the closing fill counts, and the result stays fixed.
+- R19. Each fill SHALL be stored with its currency and the exchange rate at that time. Each entry that is still open SHALL keep its own rate, and the position shows the average, weighted by cost.
+- R20. P&L SHALL be reported in the base currency and split into two parts that add up to it exactly: price, `quantity x (price now - entry price) x entry rate`, and currency, `quantity x price now x (rate now - entry rate)`. A position with several entries is split entry by entry, first in first out, as in the backtest. For a closed position the rate of the closing fill counts, and the result stays fixed.
 - R21. The daily loss limit, the kill switch, capital, drawdown and all returns SHALL use the full P&L, currency included.
 - R22. Atlas SHALL report its exposure to each currency, in the base currency and as a share of equity, and what a move of 1% and 5% in the rate would cost or bring. Exposure follows what a fund holds, not what it is priced in: `exposure` in the listing says so, and is the listing's currency if left out.
 - R23. Currency exposure SHALL be shown, not limited. A limit, `risk.max_currency_exposure_pct`, exists and is off by default, because nearly everything Atlas trades counts as dollar risk for an account in GBP. If Adam sets it, entries above it are refused and exits always pass.
@@ -176,11 +176,11 @@ risk:
 **Currencies**
 
 - [x] 1. `[opus]` Listings, and every contract built from them. R1 to R3, R11. L4. `ExecutionConfig.contract()` is the one place. Until task 9 a release with a London symbol is refused at start (`release_loader.py`)
-- [ ] 2. `[opus]` Exchange rates in the live process. R13, R14. (`src/core/currency.py` and the daily history come with the strategy backtest)
-- [ ] 3. `[opus]` Reconciliation matches broker positions by ticker and currency, not by ticker alone. Ledger with currencies, migration, commissions, P&L split. R12, R15, R19, R20
-- [ ] 4. `[opus]` Equity, gates, capital, sizes and loss limits in GBP, renamed settings, account check. R12, R21. L7
+- [x] 2. `[opus]` Exchange rates in the live process (`src/execution/orders/rates.py`). R13, R14. (`src/core/currency.py` and the daily history come with the strategy backtest)
+- [x] 3. `[opus]` Reconciliation matches broker positions by ticker and currency, not by ticker alone. Ledger with currencies, migration, commissions, P&L split. R12, R15, R19, R20
+- [x] 4. `[opus]` Equity, gates, capital, sizes and loss limits in GBP, renamed settings, account check. R12, R21. L7. Adam chose on 30 December 2026 to convert the old amounts and round them down: at 1.2705 dollars to the pound (IBKR, 18:00 UTC that day) 50,000 became 39,000, 10,000 became 7,800, 25,000 became 19,500, 5,000 became 3,900 and 100,000 became 78,000
 - [ ] 5. `[opus]` Currency exposure, cash by currency, daily records in GBP and USD. R22 to R24, R26, R27
-- [ ] 6. `[opus]` E7 to E12
+- [ ] 6. `[sonnet]` E7 to E12, checked by Opus
 
 **London**
 

@@ -12,6 +12,7 @@ Requirements traced: Req 1.7, 2.5, 6.4, 6.5.
 from __future__ import annotations
 
 import asyncio
+from decimal import Decimal
 from typing import Any
 from unittest.mock import MagicMock
 
@@ -64,6 +65,7 @@ def _make_scheduler(
     ca.validate_activation = MagicMock()
 
     sched = UniverseRebalanceScheduler(
+        rates=MagicMock(to_base=MagicMock(return_value=Decimal(1))),
         context=ctx,
         execution_manager=em,
         state_persistence=sp,

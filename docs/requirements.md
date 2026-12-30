@@ -40,15 +40,15 @@ risk:
   kill_switch_max_drawdown_pct: 5.0
   drawdown_reference: "high_water_mark"
   daily_drawdown_reference: "session_start"
-  max_position_size_usd: 50000
-  daily_loss_limit_usd: 10000
-  per_strategy_max_notional_usd: 25000
+  max_position_size: 50000
+  daily_loss_limit: 10000
+  per_strategy_max_notional: 25000
   per_strategy_max_contracts: 100
   concentration_limit_pct: 30.0
-  margin_excess_liquidity_floor_usd: 5000
+  margin_excess_liquidity_floor: 5000
   gap_scenario_action: "flatten_and_halt"
   reconciliation_policy: "halt_and_alert"  # halt_and_alert | auto_adopt
-  initial_equity_usd: 100000.0
+  initial_equity: 100000.0
   price_cap_pct: 0.5  # Max deviation of entry limit from market (0.1-5.0%)
   entry_collar_pct: 2.0  # Worst entry price for orders before the open, relative to the last close
   liquidation_limit_steps_pct: [1.0, 3.0, 5.0]  # Kill switch: distance through the latest price (1-5 steps, 0.1-20.0%)

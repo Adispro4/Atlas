@@ -51,7 +51,9 @@ def test_short_position_loses_when_the_price_rises() -> None:
     ledger, prices = VirtualLedger(), PriceBook(gateway=MagicMock())
     _fill(ledger, -10, 100)
     prices.update("AAPL", 103.0, NOW)
-    provider = TickBasedEquityProvider(ledger, Decimal(1000), prices=prices, total_commission=lambda: Decimal("1.5"))
+    provider = TickBasedEquityProvider(
+        ledger, Decimal(1000), prices=prices, total_commission=lambda: Decimal("1.5"), currency="GBP"
+    )
     assert asyncio.run(provider.get_equity()) == Decimal("968.5")
     assert ledger.get_position("s", "AAPL").unrealized_pnl == Decimal(-30)
 

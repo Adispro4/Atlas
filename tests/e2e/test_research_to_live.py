@@ -61,6 +61,7 @@ _FIRST_BAR = date(2026, 6, 1)
 _FIRST_DAY = date(2026, 9, 15)
 _LAST_DAY = date(2026, 10, 9)
 _LABOR_DAY = date(2026, 9, 7)
+_RATE = 1.25
 _PAUSED, _OFF, _FLATTENED = date(2026, 9, 17), date(2026, 9, 22), date(2026, 9, 25)
 """Days on which the operator pauses the strategy, leaves Atlas off, and closes the position."""
 
@@ -82,7 +83,7 @@ def _store(harness: Harness, prices: pd.DataFrame) -> None:
     """What ``research.py download`` and ``research.py rates`` would leave."""
     store = ParquetStore(harness.folder / "historical")
     store.write(prices, "KO", "STK", "1 day")
-    rates = pd.DataFrame(dict.fromkeys(("open", "high", "low", "close"), 1.25) | {"volume": 0.0}, index=prices.index)
+    rates = pd.DataFrame(dict.fromkeys(("open", "high", "low", "close"), _RATE) | {"volume": 0.0}, index=prices.index)
     store.write(rates, "GBP.USD", "CASH", "1 day")
     metadata = MetadataIndex(harness.folder / "historical" / "metadata.sqlite")
     metadata.update_last_downloaded("KO", "STK", "SMART", "USD", "1 day", datetime.now(UTC))
@@ -112,6 +113,7 @@ def _trade(harness: Harness, prices: pd.DataFrame) -> None:
     """Run ``live.py`` once on every day but one."""
     broker = harness.broker
     broker.holidays.add(_LABOR_DAY)
+    broker.pound_in_dollars = _RATE
     for day in us_sessions(_FIRST_DAY, _LAST_DAY):
         past = prices[prices.index < pd.Timestamp(day, tz="UTC")]
         today = prices.loc[pd.Timestamp(day, tz="UTC")]

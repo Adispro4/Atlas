@@ -58,7 +58,7 @@ if TYPE_CHECKING:
     from src.execution.orders.execution import ExecutionManager, OrderResult
     from src.execution.orders.prices import PriceBook
     from src.execution.orders.ranking import SignalRanker
-    from src.execution.orders.risk import DrawdownMonitor
+    from src.execution.orders.risk import BaseRates, DrawdownMonitor
     from src.execution.positions.portfolio_risk import PortfolioRiskPolicy
     from src.execution.state.state import StatePersistence
     from src.strategy.base_universe import BaseUniverseStrategy
@@ -825,6 +825,7 @@ class UniverseRebalanceScheduler:
         schedule: MorningSchedule,
         requests: BrokerRequests,
         prices: PriceBook,
+        rates: BaseRates,
         equity_provider: DrawdownMonitor,
         kill_switch_event: asyncio.Event,
         checker: BarChecker,
@@ -841,6 +842,7 @@ class UniverseRebalanceScheduler:
         self._schedule = schedule
         self._requests = requests
         self._prices = prices
+        self._rates = rates
         self._equity_provider = equity_provider
         self._kill_switch_event = kill_switch_event
         self._releases = releases
@@ -1417,12 +1419,12 @@ class UniverseRebalanceScheduler:
         """The part of a buy that the strategy's capital covers now, or ``None`` if that is not one share.
 
         Prices move between the close and the open, so a fully invested
-        portfolio rarely fits to the dollar.
+        portfolio rarely fits exactly.
         """
         free = self._capital_allocator.get_capital_summary(
             strategy_name
         ).available - self._execution_manager.reserved_capital(strategy_name, except_symbol=buy.symbol)
-        affordable = affordable_shares(free, buy.limit_price)
+        affordable = affordable_shares(free, buy.limit_price * self._rates.to_base(buy.symbol))
         if affordable >= buy.quantity:
             return buy
         logger.info(
@@ -1568,7 +1570,9 @@ class UniverseRebalanceScheduler:
             validation_result = self._portfolio_risk_policy.validate(
                 strategy_name=name,
                 portfolio_target=portfolio_target,
-                snapshot_prices=closes,
+                snapshot_prices={
+                    symbol: close * float(self._rates.to_base(symbol)) for symbol, close in closes.items()
+                },
                 portfolio_equity=portfolio_equity,
             )
         except (PrecisionError, _PydanticValidationError):
@@ -1678,6 +1682,7 @@ class UniverseRebalanceScheduler:
             portfolio_equity=portfolio_equity,
             current_positions=current_positions,
             rebalance_id=rebalance_id,
+            rates={symbol: self._rates.to_base(symbol) for symbol in closes},
         )
 
         if not delta_orders:

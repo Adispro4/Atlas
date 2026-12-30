@@ -113,8 +113,8 @@ def test_a_rebalance_records_every_order(harness: Harness) -> None:
     weights = {"AAA": 0.5, "BBB": 0.5}
     harness.config["risk"] |= {
         "per_strategy_max_contracts": 5_000,
-        "per_strategy_max_notional_usd": 100_000,
-        "max_position_size_usd": 100_000,
+        "per_strategy_max_notional": 100_000,
+        "max_position_size": 100_000,
         "concentration_limit_pct": 100.0,
     }
     symbols = ["AAA", "BBB", "CCC"]

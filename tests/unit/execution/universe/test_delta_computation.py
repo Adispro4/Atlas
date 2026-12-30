@@ -1,6 +1,6 @@
 # Feature: universe-live-execution-path
 # Task 5.4: Unit tests for _DeltaComputationEngine
-"""Unit tests for ``_DeltaComputationEngine.compute()``.
+"""Unit tests for ``_DeltaComputationEngine.compute(, rates={})``.
 
 Tests verify: basic weight→share conversion, delta=target-current,
 partial/full exit, exit with avg_entry_price fallback, floor-zero skip,
@@ -68,7 +68,7 @@ class TestDeltaComputationBasicWeightToShares:
         target = _make_target({"AAPL": 0.5})
         prices = {"AAPL": 150.0}
         equity = Decimal("100000")
-        result = _DeltaComputationEngine.compute(target, prices, equity, {}, "rb-1")
+        result = _DeltaComputationEngine.compute(target, prices, equity, {}, "rb-1", rates={})
 
         assert len(result) == 1
         order = result[0]
@@ -87,7 +87,7 @@ class TestDeltaComputationDelta:
         prices = {"AAPL": 150.0}
         equity = Decimal("100000")
         current = {"AAPL": _make_position("AAPL", Decimal("200"))}
-        result = _DeltaComputationEngine.compute(target, prices, equity, current, "rb-2")
+        result = _DeltaComputationEngine.compute(target, prices, equity, current, "rb-2", rates={})
 
         assert len(result) == 1
         order = result[0]
@@ -103,7 +103,7 @@ class TestDeltaComputationPartialExit:
         prices = {"AAPL": 150.0}
         equity = Decimal("100000")
         current = {"AAPL": _make_position("AAPL", Decimal("500"))}
-        result = _DeltaComputationEngine.compute(target, prices, equity, current, "rb-3")
+        result = _DeltaComputationEngine.compute(target, prices, equity, current, "rb-3", rates={})
 
         assert len(result) == 1
         order = result[0]
@@ -119,7 +119,7 @@ class TestDeltaComputationFullExit:
         prices = {"MSFT": 400.0, "AAPL": 150.0}
         equity = Decimal("100000")
         current = {"AAPL": _make_position("AAPL", Decimal("200"))}
-        result = _DeltaComputationEngine.compute(target, prices, equity, current, "rb-4")
+        result = _DeltaComputationEngine.compute(target, prices, equity, current, "rb-4", rates={})
 
         symbols_and_actions = [(o.symbol, o.action) for o in result]
         assert ("AAPL", "SELL") in symbols_and_actions
@@ -137,7 +137,7 @@ class TestDeltaComputationExitNoSnapshot:
         current = {"AAPL": _make_position("AAPL", Decimal("100"), avg_entry=Decimal("145"))}
 
         with caplog.at_level(logging.WARNING):
-            result = _DeltaComputationEngine.compute(target, prices, equity, current, "rb-5")
+            result = _DeltaComputationEngine.compute(target, prices, equity, current, "rb-5", rates={})
 
         aapl_order = next(o for o in result if o.symbol == "AAPL")
         assert aapl_order.action == "SELL"
@@ -156,7 +156,7 @@ class TestDeltaComputationFloorZero:
         equity = Decimal("1000")
 
         with caplog.at_level(logging.WARNING):
-            result = _DeltaComputationEngine.compute(target, prices, equity, {}, "rb-6")
+            result = _DeltaComputationEngine.compute(target, prices, equity, {}, "rb-6", rates={})
 
         assert len(result) == 0
 
@@ -172,7 +172,7 @@ class TestDeltaComputationGoToCash:
             "AAPL": _make_position("AAPL", Decimal("200")),
             "MSFT": _make_position("MSFT", Decimal("50")),
         }
-        result = _DeltaComputationEngine.compute(target, prices, equity, current, "rb-7")
+        result = _DeltaComputationEngine.compute(target, prices, equity, current, "rb-7", rates={})
 
         assert len(result) == 2
         assert all(o.action == "SELL" for o in result)
@@ -188,7 +188,7 @@ class TestDeltaComputationZeroEquity:
         prices = {"AAPL": 150.0}
 
         with caplog.at_level(logging.ERROR):
-            result = _DeltaComputationEngine.compute(target, prices, Decimal("0"), {}, "rb-8")
+            result = _DeltaComputationEngine.compute(target, prices, Decimal("0"), {}, "rb-8", rates={})
 
         assert result == []
         assert any("non-positive" in r.message for r in caplog.records)
@@ -203,7 +203,7 @@ class TestDeltaComputationSellBeforeBuy:
         equity = Decimal("100000")
         # MSFT in positions but not in target → SELL; AAPL target 333, no current → BUY.
         current = {"MSFT": _make_position("MSFT", Decimal("50"))}
-        result = _DeltaComputationEngine.compute(target, prices, equity, current, "rb-9")
+        result = _DeltaComputationEngine.compute(target, prices, equity, current, "rb-9", rates={})
 
         actions = [o.action for o in result]
         # All SELLs must precede all BUYs.
@@ -223,7 +223,7 @@ class TestDeltaComputationDecimalIsolation:
         prices = {"AAPL": 150.0, "MSFT": 400.0, "GOOG": 170.0}
         equity = Decimal("100000")
         current = {"GOOG": _make_position("GOOG", Decimal("100"))}
-        result = _DeltaComputationEngine.compute(target, prices, equity, current, "rb-10")
+        result = _DeltaComputationEngine.compute(target, prices, equity, current, "rb-10", rates={})
 
         for order in result:
             assert isinstance(order.quantity, Decimal), f"{order.symbol}.quantity is not Decimal"

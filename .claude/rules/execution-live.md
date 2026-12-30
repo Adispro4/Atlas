@@ -20,7 +20,7 @@ paths:
 
 ### Pre-Trade Static Matrix (from config.yaml → risk)
 - Per-strategy per-instrument caps (`risk.strategy_limits`: `max_shares`, `max_notional_usd`, `max_contracts`) are planned; the config model does not have them yet.
-- Global caps: `max_position_size_usd`, `per_strategy_max_notional_usd`, `concentration_limit_pct`.
+- Global caps: `max_position_size`, `per_strategy_max_notional`, `concentration_limit_pct`.
 - Loaded at startup, treated as immutable.
 
 ### Truncation Behavior
@@ -396,7 +396,7 @@ CREATE TABLE IF NOT EXISTS order_audit (
 ## 13. Margin Monitoring (required, not yet built)
 
 - Track IBKR-reported `ExcessLiquidity` in real-time.
-- Below `risk.margin_excess_liquidity_floor_usd` → alert (Telegram + dashboard) + begin orderly position reduction before broker liquidation.
+- Below `risk.margin_excess_liquidity_floor` → alert (Telegram + dashboard) + begin orderly position reduction before broker liquidation.
 
 ---
 

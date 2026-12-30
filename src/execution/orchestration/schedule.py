@@ -24,6 +24,7 @@ if TYPE_CHECKING:
 
     from src.core.config import ExecutionConfig
     from src.execution.orchestration.broker_requests import BrokerRequests
+    from src.execution.orders.rates import LiveRates
     from src.execution.orders.trading_hours import TradingHours
 
 
@@ -45,7 +46,10 @@ _SATURDAY = 5
 class MorningSchedule:
     """The market calendar, and the times of each morning's run."""
 
-    def __init__(self, requests: BrokerRequests, hours: TradingHours, config: ExecutionConfig) -> None:
+    def __init__(
+        self, requests: BrokerRequests, hours: TradingHours, config: ExecutionConfig, rates: LiveRates | None = None
+    ) -> None:
+        self._rates = rates
         self._requests = requests
         self._hours = hours
         self._wake = _parse_time(config.daily_wake_time_et)
@@ -147,6 +151,8 @@ class MorningSchedule:
                 return None
             if day == _today() and await self._refreshed(*stop) and self.is_trading_day(day):
                 if not self.is_past_deadline():
+                    if self._rates is not None:
+                        await self._rates.refresh()
                     return day
                 if not already_ran(day):
                     self._report_missed(day)

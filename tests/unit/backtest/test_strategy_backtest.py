@@ -91,8 +91,8 @@ def frame(rows: Sequence[Row], days: Sequence[date] | None = None) -> pd.DataFra
 def config(**risk: Any) -> SystemConfig:
     """No costs and wide limits, so that each test sees only what it is about."""
     limits = {
-        "max_position_size_usd": 1e6,
-        "per_strategy_max_notional_usd": 1e6,
+        "max_position_size": 1e6,
+        "per_strategy_max_notional": 1e6,
         "per_strategy_max_contracts": 10_000,
         "concentration_limit_pct": 100.0,
     }
@@ -281,7 +281,7 @@ def test_the_opening_side_of_a_reversal_can_wait_or_be_refused() -> None:
         ({"concentration_limit_pct": 0.5}, want(10), "concentration_limit"),
         ({}, want(1001), "concentration_limit"),
         ({}, want(10, limit=102.01), "price_cap_exceeded"),
-        ({"max_position_size_usd": 99.0}, want(10), "less_than_one_share"),
+        ({"max_position_size": 99.0}, want(10), "less_than_one_share"),
         ({}, want(0.5), None),
         ({}, want(10, stop=102), "invalid_bracket_prices"),
         ({}, want(10, target=101.99), "invalid_bracket_prices"),
@@ -296,7 +296,7 @@ def test_refusals(risk: dict[str, Any], signal: dict[str, Any], reason: str | No
 
 @pytest.mark.parametrize(
     "risk",
-    [{"per_strategy_max_contracts": 7}, {"max_position_size_usd": 799.0}, {"per_strategy_max_notional_usd": 700.0}],
+    [{"per_strategy_max_contracts": 7}, {"max_position_size": 799.0}, {"per_strategy_max_notional": 700.0}],
 )
 def test_an_order_above_the_size_limit_is_shortened(risk: dict[str, Any]) -> None:
     result = run(script(want(10)), [FLAT, FLAT], settings=config(**risk))
@@ -663,7 +663,7 @@ def test_no_exchange_rate_fails_the_run() -> None:
 
 
 def test_the_days_on_which_live_would_stop_are_marked_and_the_run_goes_on() -> None:
-    settings = config(daily_loss_limit_usd=1500.0, kill_switch_max_drawdown_pct=2.0)
+    settings = config(daily_loss_limit=1500.0, kill_switch_max_drawdown_pct=2.0)
     rows = [FLAT, FLAT, (99, 99, 99, 99), (97.5, 97.5, 97.5, 97.5), (95.5, 96, 95, 95.5), FLAT]
     result = run(script(want(1000, stop=50)), rows, settings=settings)
     days = weekdays(6)

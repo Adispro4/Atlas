@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 from datetime import UTC, datetime, timedelta
+from decimal import Decimal
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock
 
@@ -54,6 +55,7 @@ def _make_scheduler(
     gw.deregister_consumer = MagicMock()
 
     return UniverseRebalanceScheduler(
+        rates=MagicMock(to_base=MagicMock(return_value=Decimal(1))),
         context=ctx,
         execution_manager=MagicMock(),
         state_persistence=MagicMock(),

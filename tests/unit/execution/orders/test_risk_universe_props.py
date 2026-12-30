@@ -31,9 +31,9 @@ _ET = ZoneInfo("US/Eastern")
 def _make_config(**overrides: Any) -> SystemConfig:
     """Create a minimal SystemConfig with optional risk overrides."""
     risk = {
-        "per_strategy_max_notional_usd": 25000,
+        "per_strategy_max_notional": 25000,
         "per_strategy_max_contracts": 100,
-        "max_position_size_usd": 50000,
+        "max_position_size": 50000,
         "concentration_limit_pct": 30.0,
         **overrides,
     }

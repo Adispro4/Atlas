@@ -127,8 +127,7 @@ async def _build_shutdown_manager_live(
     shutdown_event = asyncio.Event()
 
     equity_provider = TickBasedEquityProvider(
-        ledger=ledger,
-        initial_equity=to_execution_decimal(config.risk.initial_equity_usd),
+        ledger=ledger, initial_equity=to_execution_decimal(config.risk.initial_equity), currency="GBP"
     )
 
     execution_manager = ExecutionManager(
@@ -161,7 +160,7 @@ async def _build_shutdown_manager_live(
         gateway=gateway,
         state_persistence=sp,
         daily_circuit_breaker=daily_breaker,
-        initial_hwm=to_execution_decimal(config.risk.initial_equity_usd),
+        initial_hwm=to_execution_decimal(config.risk.initial_equity),
     )
 
     # Transition session to operational

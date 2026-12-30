@@ -437,7 +437,7 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     sb.add_argument("--start", type=str, help="First day to trade (YYYYMMDD)")
     sb.add_argument("--end", type=str, help="Last day (YYYYMMDD, default: newest stored bar)")
-    sb.add_argument("--initial-equity", type=float, help="In GBP (default: risk.initial_equity_usd converted)")
+    sb.add_argument("--initial-equity", type=float, help="In the base currency (default: risk.initial_equity)")
     sb.add_argument("--label", type=str, help="Name of the run")
     sb.add_argument("--json", action="store_true", help="Write each event as one JSON object per line")
     sb.add_argument("--config", type=str, default=argparse.SUPPRESS, help="Path to config.yaml")

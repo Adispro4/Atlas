@@ -38,9 +38,9 @@ def _make_em(tmp_path: Path) -> ExecutionManager:
     """Create a fully wired ExecutionManager for order status tests."""
     config = SystemConfig(
         risk={
-            "per_strategy_max_notional_usd": 250000,
+            "per_strategy_max_notional": 250000,
             "per_strategy_max_contracts": 10000,
-            "max_position_size_usd": 500000,
+            "max_position_size": 500000,
             "concentration_limit_pct": 100.0,
         },
     )

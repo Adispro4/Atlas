@@ -54,6 +54,13 @@ if TYPE_CHECKING:
     from src.strategy.models import PositionView
 
 REPO_CONFIG = "config/config.yaml"
+AMOUNTS = {
+    "initial_equity": 100_000,
+    "daily_loss_limit": 10_000,
+    "max_position_size": 50_000,
+    "per_strategy_max_notional": 25_000,
+}
+"""Round numbers that the tests calculate with. They do not follow the amounts in the operator's config."""
 
 _STRATEGY = '''
 """Test strategy. The harness supplies its signals."""
@@ -258,6 +265,7 @@ class Workspace:
         self.config: dict[str, Any] = yaml.safe_load((repo_root / REPO_CONFIG).read_text(encoding="utf-8"))
         self.config["storage"]["historical_data_path"] = str(folder / "historical")
         self.config["capital"]["strategy_weights"] = {}
+        self.config["risk"] |= AMOUNTS
         self.config.setdefault("monitoring", {})
         (folder / "src/strategy/implementations").mkdir(parents=True, exist_ok=True)
         self._capture(monkeypatch)

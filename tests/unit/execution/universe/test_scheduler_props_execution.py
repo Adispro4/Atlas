@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import asyncio
 import uuid
+from decimal import Decimal
 from typing import Any
 from unittest.mock import MagicMock
 
@@ -43,6 +44,7 @@ def _make_scheduler(
     ctx.config.backtest.universe_computation_timeout_sec = 10
 
     sched = UniverseRebalanceScheduler(
+        rates=MagicMock(to_base=MagicMock(return_value=Decimal(1))),
         context=ctx,
         execution_manager=MagicMock(),
         state_persistence=MagicMock(),

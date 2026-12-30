@@ -14,10 +14,23 @@ from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
-    from datetime import date
+    from datetime import date, datetime
 
 
-__all__: list[str] = ["ExchangeRates", "MissingRateError", "Profit", "Rate", "split_profit"]
+__all__: list[str] = [
+    "NO_PROFIT",
+    "VIEW_CURRENCIES",
+    "ExchangeRates",
+    "FillInViews",
+    "MissingRateError",
+    "NewestRate",
+    "Profit",
+    "Rate",
+    "split_profit",
+]
+
+VIEW_CURRENCIES = ("GBP", "USD")
+"""Every result is worked out in both, each as if it were the account's own currency."""
 
 _ONE = Decimal(1)
 
@@ -86,6 +99,15 @@ class Profit:
         """Both parts together."""
         return self.price + self.currency
 
+    def __add__(self, other: Profit) -> Profit:
+        return Profit(self.price + other.price, self.currency + other.currency)
+
+    def __sub__(self, other: Profit) -> Profit:
+        return Profit(self.price - other.price, self.currency - other.currency)
+
+
+NO_PROFIT = Profit(Decimal(0), Decimal(0))
+
 
 def split_profit(quantity: Decimal, entry_price: Decimal, price: Decimal, entry_rate: Decimal, rate: Decimal) -> Profit:
     """Split the profit of a position. *quantity* is negative for a short one.
@@ -94,3 +116,35 @@ def split_profit(quantity: Decimal, entry_price: Decimal, price: Decimal, entry_
     The price part counts at the entry rate, the currency part on today's value.
     """
     return Profit(price=quantity * (price - entry_price) * entry_rate, currency=quantity * price * (rate - entry_rate))
+
+
+@dataclass(frozen=True)
+class NewestRate:
+    """What one pound cost in dollars, and when."""
+
+    value: Decimal
+    as_of: datetime
+
+
+@dataclass(frozen=True)
+class FillInViews:
+    """What a fill means in each view currency."""
+
+    rates: Mapping[str, Decimal]
+    """Worth of one unit of the currency that the symbol trades in."""
+    profit: Mapping[str, Profit]
+    """What this fill realised, before commission."""
+    commission_currency: str
+    commission: Mapping[str, Decimal]
+
+    def values(self) -> tuple[float, ...]:
+        """In the order of the rate, profit and commission columns."""
+        return (
+            *(float(self.rates[view]) for view in VIEW_CURRENCIES),
+            *(
+                float(part)
+                for view in VIEW_CURRENCIES
+                for part in (self.profit[view].price, self.profit[view].currency)
+            ),
+            *(float(self.commission[view]) for view in VIEW_CURRENCIES),
+        )

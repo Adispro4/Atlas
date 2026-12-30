@@ -103,6 +103,7 @@ def _make_scheduler(
     gw.cancel_market_data = AsyncMock()
 
     return UniverseRebalanceScheduler(
+        rates=MagicMock(to_base=MagicMock(return_value=Decimal(1))),
         context=ctx,
         execution_manager=em,
         state_persistence=sp,

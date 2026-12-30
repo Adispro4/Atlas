@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from datetime import date
+from decimal import Decimal
 from typing import TYPE_CHECKING, Any
 from unittest.mock import MagicMock
 
@@ -59,6 +60,7 @@ def _load(store: Any, broker: _Broker, symbols: list[str], *, needed: float = 90
     context = MagicMock()
     context.config.execution = ExecutionConfig(min_fresh_data_pct=needed)
     scheduler = UniverseRebalanceScheduler(
+        rates=MagicMock(to_base=MagicMock(return_value=Decimal(1))),
         context=context,
         execution_manager=MagicMock(),
         state_persistence=MagicMock(),

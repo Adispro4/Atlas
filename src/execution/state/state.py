@@ -40,6 +40,7 @@ from decimal import Decimal
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from src.core.currency import VIEW_CURRENCIES, FillInViews, NewestRate, Profit
 from src.core.errors import PrecisionError, StateCorruptionError, StateError, StateTransitionError
 from src.core.precision import to_execution_decimal
 from src.execution.state.history import HISTORY_DDLS, HistoryStore
@@ -253,14 +254,16 @@ _STATE_DB_DDLS: tuple[str, ...] = (
 
 # ── Schema versioning (C-26) ─────────────────────────────────────────────────
 
-CURRENT_SCHEMA_VERSION: int = 3
+CURRENT_SCHEMA_VERSION: int = 4
 """Current schema version for ``live_state.sqlite``.
 
 Version 1 represents the full schema including all tables, columns,
 and indexes as of the C-26 introduction.  Version 2 adds execution IDs
 to trades and the daily halt to the session.  Version 3 adds the exit
 reason and the release to trades, and removes the table of rebalance
-cycles, which nothing filled.  Future features that modify the schema increment this and add a migration function to
+cycles, which nothing filled.  Version 4 adds currencies and exchange
+rates to positions and trades, and the results of each trade in every view
+currency.  Future features that modify the schema increment this and add a migration function to
 ``_STATE_DB_MIGRATIONS``.
 """
 
@@ -338,11 +341,37 @@ def _migrate_v2_to_v3(conn: sqlite3.Connection) -> None:
     conn.execute("DROP TABLE IF EXISTS rebalance_cycles")
 
 
+def _migrate_v3_to_v4(conn: sqlite3.Connection) -> None:
+    """Add currencies. What is stored so far was all in dollars.
+
+    The rates of old trades stay empty until ``rate_history.py`` fills them in.
+    """
+    for table in ("strategy_positions", "strategy_trades"):
+        _idempotent_add_column(conn, table, "currency", "TEXT NOT NULL DEFAULT 'USD'")
+        for column in ("gbp_rate", "usd_rate"):
+            _idempotent_add_column(conn, table, column, "REAL")
+    _idempotent_add_column(conn, "strategy_trades", "commission_currency", "TEXT NOT NULL DEFAULT 'USD'")
+    for column in (
+        "price_pnl_gbp",
+        "currency_pnl_gbp",
+        "price_pnl_usd",
+        "currency_pnl_usd",
+        "commission_gbp",
+        "commission_usd",
+    ):
+        _idempotent_add_column(conn, "strategy_trades", column, "REAL")
+    _idempotent_add_column(conn, "session_state", "base_currency", "TEXT NOT NULL DEFAULT 'USD'")
+    conn.execute(
+        "CREATE TABLE IF NOT EXISTS exchange_rates (pair TEXT PRIMARY KEY, rate TEXT NOT NULL, as_of TEXT NOT NULL)"
+    )
+
+
 # Migration registry: version_number → migration function
 _STATE_DB_MIGRATIONS: dict[int, object] = {
     1: _migrate_v0_to_v1,
     2: _migrate_v1_to_v2,
     3: _migrate_v2_to_v3,
+    4: _migrate_v3_to_v4,
 }
 
 
@@ -393,6 +422,11 @@ _AUDIT_DB_MIGRATIONS: dict[int, object] = {
 
 
 # ── StatePersistence ─────────────────────────────────────────────────────────
+
+
+def _rate_values(position: VirtualPosition) -> tuple[float | None, ...]:
+    rates = position.entry_rates
+    return tuple(float(rates[view]) if rates is not None else None for view in VIEW_CURRENCIES)
 
 
 @dataclass(frozen=True)
@@ -1286,8 +1320,57 @@ class StatePersistence:
             )
             return None
 
+    def use_base_currency(self, currency: str) -> None:
+        """Forget amounts that were stored in another base currency: the equity peak and the day's starting equity.
+
+        Compared with an equity in pounds, a peak in dollars would look like a
+        loss. A day on which the loss limit was reached stays as it is, so the
+        change does not lift the halt.
+        """
+        conn = self._check_conn()
+        row = conn.execute("SELECT base_currency, high_water_mark_equity FROM session_state WHERE id = 1").fetchone()
+        if row is None or row[0] == currency:
+            return
+        logger.log(
+            logging.INFO if row[1] is None else logging.WARNING,
+            "The base currency is now %s and was %s. The equity peak %s and the start of the daily loss limit "
+            "begin again.",
+            currency,
+            row[0],
+            row[1],
+            extra=_DOMAIN,
+        )
+        conn.execute(
+            "UPDATE session_state SET base_currency = ?, high_water_mark_equity = NULL, hwm_initial_capital = NULL, "
+            "daily_session_date = CASE WHEN daily_halt_date IS NULL THEN NULL ELSE daily_session_date END, "
+            "daily_session_start_equity = CASE WHEN daily_halt_date IS NULL THEN NULL ELSE daily_session_start_equity "
+            "END WHERE id = 1",
+            (currency,),
+        )
+        conn.commit()
+
+    # ── Exchange rates ─────────────────────────────────────────────────
+
+    def load_rate(self, pair: tuple[str, str]) -> NewestRate | None:
+        """The rate that was last saved."""
+        row = (
+            self._check_conn()
+            .execute("SELECT rate, as_of FROM exchange_rates WHERE pair = ?", (".".join(pair),))
+            .fetchone()
+        )
+        return NewestRate(Decimal(row[0]), datetime.fromisoformat(row[1])) if row is not None else None
+
+    def save_rate(self, pair: tuple[str, str], rate: NewestRate) -> None:
+        """Replace the saved rate of *pair*."""
+        conn = self._check_conn()
+        conn.execute(
+            "INSERT OR REPLACE INTO exchange_rates (pair, rate, as_of) VALUES (?, ?, ?)",
+            (".".join(pair), str(rate.value), rate.as_of.isoformat()),
+        )
+        conn.commit()
+
     def align_hwm_with_capital(self, starting_equity: Decimal) -> None:
-        """Move the equity peak by any change to ``risk.initial_equity_usd``.
+        """Move the equity peak by any change to ``risk.initial_equity``.
 
         The peak includes the starting equity from the config. Without this,
         lowering that setting would look like a loss and could liquidate the
@@ -1571,7 +1654,7 @@ class StatePersistence:
             rows = conn.execute(
                 "SELECT strategy_name, symbol, side, quantity, avg_entry_price, "
                 "entry_time, last_update_time, perm_id, unrealized_pnl, realized_pnl, "
-                "close_reason, sec_type "
+                "close_reason, sec_type, currency, gbp_rate, usd_rate "
                 "FROM strategy_positions"
             ).fetchall()
         except sqlite3.Error as exc:
@@ -1595,9 +1678,14 @@ class StatePersistence:
                 raw_realized,
                 close_reason,
                 raw_sec_type,
+                currency,
+                *raw_rates,
             ) = row
 
             try:
+                entry_rates = None
+                if None not in raw_rates:
+                    entry_rates = dict(zip(VIEW_CURRENCIES, map(to_execution_decimal, raw_rates), strict=True))
                 quantity = to_execution_decimal(raw_qty)
                 avg_entry_price = to_execution_decimal(raw_avg_price)
                 realized_pnl = to_execution_decimal(raw_realized)
@@ -1634,11 +1722,21 @@ class StatePersistence:
                 realized_pnl=realized_pnl,
                 close_reason=close_reason,
                 sec_type=raw_sec_type if raw_sec_type else "STK",
+                currency=currency,
+                entry_rates=entry_rates,
             )
 
             # A closed position is restored too, because its realised profit
             # is part of the account's equity.
-            ledger.restore_position(position, self._open_lots(position))
+            restored = ledger.restore_position(
+                position, self._open_lots(position), self._realized_in_views(strategy_name, symbol)
+            )
+            if quantity and restored.currency != currency:
+                msg = (
+                    f"{strategy_name} holds {symbol} in {currency}, but execution.listings now says "
+                    f"{restored.currency}. Undo that change until the position is closed"
+                )
+                raise StateError(msg)
             if quantity != Decimal("0"):
                 loaded += 1
                 strategies_seen.add(strategy_name)
@@ -1651,8 +1749,25 @@ class StatePersistence:
         )
         return loaded
 
-    def _open_lots(self, position: VirtualPosition) -> list[tuple[Decimal, Decimal]] | None:
-        """Price and size of each entry that *position* still consists of, worked out from its trades.
+    def _realized_in_views(self, strategy_name: str, symbol: str) -> dict[str, Profit]:
+        """What the trades of a position have realised so far, for each view currency."""
+        row = (
+            self._check_conn()
+            .execute(
+                "SELECT COALESCE(SUM(price_pnl_gbp), 0), COALESCE(SUM(currency_pnl_gbp), 0), "
+                "COALESCE(SUM(price_pnl_usd), 0), COALESCE(SUM(currency_pnl_usd), 0) "
+                "FROM strategy_trades WHERE strategy_name = ? AND symbol = ?",
+                (strategy_name, symbol),
+            )
+            .fetchone()
+        )
+        amounts = iter([to_execution_decimal(value) for value in row])
+        return {view: Profit(price=next(amounts), currency=next(amounts)) for view in VIEW_CURRENCIES}
+
+    def _open_lots(
+        self, position: VirtualPosition
+    ) -> list[tuple[Decimal, Decimal, Mapping[str, Decimal] | None]] | None:
+        """Price, size and exchange rates of each entry that *position* still consists of, worked out from its trades.
 
         ``None`` if the trades do not add up to the position, for example
         because it was changed outside Atlas. Its average price then counts.
@@ -1660,23 +1775,27 @@ class StatePersistence:
         if not position.quantity:
             return None
         rows = self._check_conn().execute(
-            "SELECT side, quantity, fill_price FROM strategy_trades WHERE strategy_name = ? AND symbol = ? ORDER BY id",
+            "SELECT side, quantity, fill_price, gbp_rate, usd_rate FROM strategy_trades "
+            "WHERE strategy_name = ? AND symbol = ? ORDER BY id",
             (position.strategy_name, position.symbol),
         )
-        lots: deque[tuple[Decimal, Decimal]] = deque()
+        lots: deque[tuple[Decimal, Decimal, Mapping[str, Decimal] | None]] = deque()
         sign = 0
-        for side, quantity, price in rows:
+        for side, quantity, price, *raw_rates in rows:
             left, trade_sign = to_execution_decimal(quantity), 1 if side == "BUY" else -1
             while left and lots and trade_sign != sign:
-                lot_price, size = lots.popleft()
+                lot_price, size, rates = lots.popleft()
                 if size > left:
-                    lots.appendleft((lot_price, size - left))
+                    lots.appendleft((lot_price, size - left, rates))
                 left = max(left - size, Decimal(0))
             if left:
-                lots.append((to_execution_decimal(price), left))
+                bought_at = None
+                if None not in raw_rates:
+                    bought_at = dict(zip(VIEW_CURRENCIES, map(to_execution_decimal, raw_rates), strict=True))
+                lots.append((to_execution_decimal(price), left, bought_at))
                 sign = trade_sign
-        size = sum((size for _price, size in lots), Decimal(0))
-        cost = sum((price * size for price, size in lots), Decimal(0))
+        size = sum((size for _price, size, _rates in lots), Decimal(0))
+        cost = sum((price * size for price, size, _rates in lots), Decimal(0))
         if sign * size != position.quantity:
             return None
         return list(lots) if math.isclose(cost / size, position.avg_entry_price, rel_tol=1e-9) else None
@@ -1705,8 +1824,7 @@ class StatePersistence:
             *extra,
         ) = row
 
-        # sec_type is appended by migration — may be absent in pre-migration DBs
-        raw_sec_type = extra[0] if extra else "STK"
+        raw_sec_type, currency, *_rates = extra
 
         try:
             quantity = to_execution_decimal(raw_qty)
@@ -1737,6 +1855,7 @@ class StatePersistence:
             realized_pnl=realized_pnl,
             close_reason=close_reason,
             sec_type=raw_sec_type if raw_sec_type else "STK",
+            currency=str(currency),
         )
 
     def get_all_positions(self) -> dict[str, dict[str, VirtualPosition]]:
@@ -2648,8 +2767,8 @@ class StatePersistence:
             "INSERT OR REPLACE INTO strategy_positions "
             "(strategy_name, symbol, side, quantity, avg_entry_price, "
             "entry_time, last_update_time, perm_id, unrealized_pnl, realized_pnl, "
-            "close_reason, sec_type) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            "close_reason, sec_type, currency, gbp_rate, usd_rate) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (
                 position.strategy_name,
                 position.symbol,
@@ -2663,6 +2782,8 @@ class StatePersistence:
                 float(position.realized_pnl),
                 position.close_reason,
                 position.sec_type,
+                position.currency,
+                *_rate_values(position),
             ),
         )
         conn.commit()
@@ -2742,26 +2863,27 @@ class StatePersistence:
         )
         return row is not None
 
-    def persist_commission(self, exec_id: str, commission: Decimal) -> bool:
+    def persist_commission(
+        self, exec_id: str, commission: Decimal, currency: str, in_views: Mapping[str, Decimal]
+    ) -> bool:
         """Store the commission of a recorded execution. ``False`` if it is not recorded."""
         conn = self._check_conn()
         cursor = conn.execute(
-            "UPDATE strategy_trades SET commission = ? WHERE exec_id = ?", (float(commission), exec_id)
+            "UPDATE strategy_trades SET commission = ?, commission_currency = ?, commission_gbp = ?, "
+            "commission_usd = ? WHERE exec_id = ?",
+            (float(commission), currency, *(float(in_views[view]) for view in VIEW_CURRENCIES), exec_id),
         )
         conn.commit()
         return cursor.rowcount > 0
 
-    def get_total_commission(self) -> Decimal:
-        """Sum of all commissions paid since the start."""
-        row = self._check_conn().execute("SELECT COALESCE(SUM(commission), 0) FROM strategy_trades").fetchone()
-        return to_execution_decimal(row[0])
-
-    def get_commissions(self) -> dict[str, Decimal]:
-        """All commissions paid since the start, per strategy."""
+    def get_commissions(self, view: str) -> dict[str, Decimal]:
+        """All commissions paid since the start in a view currency, per strategy."""
         rows = self._check_conn().execute(
-            "SELECT strategy_name, SUM(commission) FROM strategy_trades GROUP BY strategy_name"
+            "SELECT strategy_name, COALESCE(SUM(commission_gbp), 0), COALESCE(SUM(commission_usd), 0) "
+            "FROM strategy_trades GROUP BY strategy_name"
         )
-        return {name: to_execution_decimal(total) for name, total in rows}
+        column = VIEW_CURRENCIES.index(view)
+        return {name: to_execution_decimal(totals[column]) for name, *totals in rows}
 
     def persist_fill(  # noqa: PLR0913 — one row in each of two tables
         self,
@@ -2777,6 +2899,7 @@ class StatePersistence:
         exec_id: str | None = None,
         exit_reason: str | None = None,
         release_id: str | None = None,
+        in_views: FillInViews | None = None,
     ) -> None:
         """Atomically persist a position update and trade record.
 
@@ -2788,6 +2911,9 @@ class StatePersistence:
 
         Non-SQLite exceptions (e.g. ``TypeError``) propagate normally.
 
+        Without *in_views* the rates and results in the view currencies stay
+        empty, and ``rate_history.py`` fills them in at the next start.
+
         After successful commit, triggers ``create_backup()`` (no-op
         placeholder until Layer 8).
         """
@@ -2797,8 +2923,8 @@ class StatePersistence:
             conn.execute(
                 "INSERT OR REPLACE INTO strategy_positions "
                 "(strategy_name, symbol, side, quantity, avg_entry_price, "
-                "entry_time, last_update_time, perm_id, unrealized_pnl, realized_pnl, close_reason, sec_type) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                "entry_time, last_update_time, perm_id, unrealized_pnl, realized_pnl, close_reason, sec_type, "
+                "currency, gbp_rate, usd_rate) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (
                     position.strategy_name,
                     position.symbol,
@@ -2812,13 +2938,17 @@ class StatePersistence:
                     float(position.realized_pnl),
                     position.close_reason,
                     position.sec_type,
+                    position.currency,
+                    *_rate_values(position),
                 ),
             )
             conn.execute(
                 "INSERT INTO strategy_trades "
                 "(strategy_name, symbol, trade_time, side, quantity, fill_price, "
-                "perm_id, commission, realized_pnl_delta, exec_id, exit_reason, release_id) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                "perm_id, commission, realized_pnl_delta, exec_id, exit_reason, release_id, currency, "
+                "commission_currency, gbp_rate, usd_rate, price_pnl_gbp, currency_pnl_gbp, price_pnl_usd, currency_pnl_usd, "
+                "commission_gbp, commission_usd) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (
                     position.strategy_name,
                     position.symbol,
@@ -2832,6 +2962,9 @@ class StatePersistence:
                     exec_id,
                     exit_reason,
                     release_id,
+                    position.currency,
+                    in_views.commission_currency if in_views is not None else position.currency,
+                    *(in_views.values() if in_views is not None else [None] * 8),
                 ),
             )
             conn.execute("COMMIT")

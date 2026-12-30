@@ -27,6 +27,7 @@ logger = logging.getLogger(__name__)
 _DOMAIN: dict[str, str] = {"domain": "[STRATEGY.EXEC]"}
 
 _ZERO = Decimal("0")
+_ONE = Decimal("1")
 
 
 class HeldPosition(Protocol):
@@ -103,6 +104,7 @@ class RebalanceOrders:
         portfolio_equity: Decimal,
         current_positions: Mapping[str, HeldPosition],
         rebalance_id: str,
+        rate: Decimal,
     ) -> DeltaOrder | None:
         """Compute a delta order for *symbol* with a non-zero target weight.
 
@@ -125,7 +127,7 @@ class RebalanceOrders:
             )
             return None
 
-        target_shares = to_execution_decimal(float(math.floor(weight_dec * portfolio_equity / price_dec)))
+        target_shares = to_execution_decimal(float(math.floor(weight_dec * portfolio_equity / (price_dec * rate))))
         current_qty = current_positions[symbol].quantity if symbol in current_positions else _ZERO
         delta = target_shares - current_qty
 
@@ -161,6 +163,7 @@ class RebalanceOrders:
         portfolio_equity: Decimal,
         current_positions: Mapping[str, HeldPosition],
         rebalance_id: str,
+        rates: Mapping[str, Decimal],
     ) -> list[DeltaOrder]:
         """Compute rebalance deltas from target weights vs current positions.
 
@@ -176,6 +179,9 @@ class RebalanceOrders:
             Symbol → ``HeldPosition`` from virtual ledger.
         rebalance_id:
             UUID linking all orders in this rebalance cycle.
+        rates:
+            What one unit of each symbol's price currency is worth in the
+            currency of *portfolio_equity*. A symbol left out has the same currency.
 
         Returns
         -------
@@ -221,6 +227,7 @@ class RebalanceOrders:
                 portfolio_equity,
                 current_positions,
                 rebalance_id,
+                rates.get(symbol, _ONE),
             )
             if order is not None:
                 (sells if order.action == "SELL" else buys).append(order)

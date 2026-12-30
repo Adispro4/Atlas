@@ -50,6 +50,7 @@ def _make_scheduler(
     sp.transition_state = MagicMock()
 
     scheduler = UniverseRebalanceScheduler(
+        rates=MagicMock(to_base=MagicMock(return_value=Decimal(1))),
         context=ctx,
         execution_manager=em,
         state_persistence=sp,

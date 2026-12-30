@@ -10,7 +10,8 @@ and start it again.
 
 What it models: orders and brackets, one-cancels-other groups, the opening
 auction, day orders expiring, partial fills, positions, executions with IDs and
-commissions, historical daily bars, trading hours and account marks. It has no
+commissions, historical daily bars, trading hours, account marks and values, and
+the exchange rate between GBP and USD, which is 1 unless a test sets it. It has no
 market data subscription, so ``reqMktData`` answers with error 10089, as Adam's
 account does.
 """
@@ -133,6 +134,13 @@ class SimBroker:
     unknown_symbols: set[str] = field(default_factory=set)
     faults: Faults = field(default_factory=Faults)
     account: str = ACCOUNT
+    base_currency: str = "GBP"
+    net_liquidation: float = 100_000.0
+    cash: dict[str, float] = field(default_factory=dict)
+    pound_in_dollars: float | None = 1.0
+    """The exchange rate now. ``None``: IBKR sends none."""
+    past_pound_in_dollars: dict[date, float] = field(default_factory=dict)
+    """The rate at the end of past days, where it was not the one of now."""
 
     def __post_init__(self) -> None:
         self._lock = threading.RLock()
@@ -310,6 +318,9 @@ class SimBroker:
         if whatToShow == "SCHEDULE":
             self._send(client, "historicalSchedule", reqId, "", "", "US/Eastern", self._past_sessions(durationStr))
             return
+        if contract.secType == "CASH":
+            self._send_rates(client, reqId, contract, durationStr, barSizeSetting, whatToShow, formatDate)
+            return
         rows = self.bars.get(contract.symbol)
         if not rows or barSizeSetting != "1 day":
             self._send(client, "error", reqId, 0, 162, "Historical Market Data Service error message: no data")
@@ -323,6 +334,36 @@ class SimBroker:
             bar.barCount = 100
             self._send(client, "historicalData", reqId, bar)
         self._send(client, "historicalDataEnd", reqId, "", "")
+
+    def _send_rates(
+        self, client: Any, req_id: int, contract: Any, duration: str, bar_size: str, what: str, format_date: int
+    ) -> None:
+        assert (contract.symbol, contract.currency, contract.exchange) == ("GBP", "USD", "IDEALPRO")
+        assert what == "MIDPOINT"
+        if self.pound_in_dollars is None:
+            self._send(client, "error", req_id, 0, 162, "Historical Market Data Service error message: no data")
+            return
+        now = datetime.now(UTC)
+        if bar_size == "1 day":
+            count, unit = duration.split()
+            days = int(count) * (365 if unit == "Y" else 1)
+            past = [now.date() - timedelta(days=back) for back in range(days, 0, -1)]
+            closes = [(f"{day:%Y%m%d}", self.past_pound_in_dollars.get(day, self.pound_in_dollars)) for day in past]
+        else:
+            assert (bar_size, format_date) == ("1 hour", 2)
+            hour = now.replace(minute=0, second=0, microsecond=0)
+            closes = [
+                (str(int((hour - timedelta(hours=back)).timestamp())), self.pound_in_dollars)
+                for back in range(3, -1, -1)
+            ]
+        for stamp, rate in closes:
+            bar = BarData()
+            bar.date = stamp
+            bar.open = bar.high = bar.low = bar.close = rate
+            bar.volume = bar.wap = Decimal(-1)
+            bar.barCount = -1
+            self._send(client, "historicalData", req_id, bar)
+        self._send(client, "historicalDataEnd", req_id, "", "")
 
     def _past_sessions(self, duration: str) -> list[HistoricalSession]:
         count, unit = duration.split()
@@ -356,6 +397,11 @@ class SimBroker:
                 self._account_subscribers.discard(id(client))
 
     def _send_portfolio(self, client: Any) -> None:
+        self._send(
+            client, "updateAccountValue", "NetLiquidation", str(self.net_liquidation), self.base_currency, ACCOUNT
+        )
+        for currency, amount in self.cash.items():
+            self._send(client, "updateAccountValue", "CashBalance", str(amount), currency, ACCOUNT)
         for symbol, pos in self.positions.items():
             price = self.prices.get(symbol, pos.avg_cost)
             self._send(

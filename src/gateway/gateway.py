@@ -738,11 +738,23 @@ class IBKRGateway(EWrapper, EClient):  # type: ignore[misc]
         currency: str,
         accountName: str,  # noqa: N803, ARG002
     ) -> None:
-        """An account figure. Only the net liquidation value in USD is passed on."""
-        if key != "NetLiquidation" or currency != "USD":
+        """An account figure. The net liquidation value and the cash of each currency are passed on.
+
+        IBKR gives the net liquidation value in the account's base currency. The
+        cash total over all currencies has the currency ``BASE`` and is left out.
+        """
+        if key not in {"NetLiquidation", "CashBalance"} or currency in {"", "BASE"}:
             return
         try:
-            self._push_event({"type": "account_value", "timestamp": self._now_utc(), "key": key, "value": float(val)})
+            self._push_event(
+                {
+                    "type": "account_value",
+                    "timestamp": self._now_utc(),
+                    "key": key,
+                    "currency": currency,
+                    "value": float(val),
+                }
+            )
         except Exception:
             logger.exception("updateAccountValue callback failed", extra=_DOMAIN)
 

@@ -1,4 +1,4 @@
-"""One-off questions to IBKR: contract details, daily bars and past sessions.
+"""One-off questions to IBKR: contract details, daily bars, past sessions and exchange rates.
 
 Every request listens on a queue of its own, so requests that run at the same
 time never take each other's answers.
@@ -11,11 +11,14 @@ import logging
 from datetime import UTC, date, datetime
 from typing import TYPE_CHECKING, Any
 
+from src.core.currency import NewestRate
 from src.core.errors import IBKRError
+from src.core.precision import to_execution_decimal
 
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable
+    from decimal import Decimal
 
     from src.core.request_ids import RequestIdDispenser
 
@@ -81,8 +84,41 @@ class BrokerRequests:
         }
         return {day for day in sessions if day >= since}
 
+    async def newest_rate(self, contract: Any) -> NewestRate:
+        """The newest exchange rate, halfway between bid and ask. It is at most an hour old while currencies trade."""
+        answers = await self._ask_history(
+            contract, "5 D", "MIDPOINT", "historical_data", "historical_data_end", bar_size="1 hour", all_hours=True
+        )
+        if not answers:
+            raise IBKRError(0, "transient", "IBKR sent no exchange rate")
+        newest = max((answer["bar"] for answer in answers), key=lambda bar: int(bar["date"]))
+        if not newest["close"] > 0:
+            raise IBKRError(0, "transient", f"IBKR sent an exchange rate of {newest['close']}")
+        return NewestRate(to_execution_decimal(newest["close"]), datetime.fromtimestamp(int(newest["date"]), UTC))
+
+    async def daily_rates(self, contract: Any, since: date) -> dict[date, Decimal]:
+        """The exchange rate at the end of each day from *since* until now."""
+        days = (datetime.now(UTC).date() - since).days + 1
+        answers = await self._ask_history(
+            contract, _duration(days), "MIDPOINT", "historical_data", "historical_data_end", all_hours=True
+        )
+        return {
+            datetime.strptime(answer["bar"]["date"][:8], "%Y%m%d").replace(tzinfo=UTC).date(): to_execution_decimal(
+                answer["bar"]["close"]
+            )
+            for answer in answers
+        }
+
     async def _ask_history(
-        self, contract: Any, duration: str, what: str, answer: str, end: str | None
+        self,
+        contract: Any,
+        duration: str,
+        what: str,
+        answer: str,
+        end: str | None,
+        *,
+        bar_size: str = "1 day",
+        all_hours: bool = False,
     ) -> list[dict[str, Any]]:
         async with self._history_lock:
             loop = asyncio.get_running_loop()
@@ -90,7 +126,15 @@ class BrokerRequests:
             try:
                 return await self._ask(
                     lambda req_id: self._gateway.request_historical_data(
-                        req_id, contract, "", duration, "1 day", what, 1, 1, False
+                        req_id,
+                        contract,
+                        "",
+                        duration,
+                        bar_size,
+                        what,
+                        0 if all_hours else 1,
+                        1 if bar_size == "1 day" else 2,  # as a date, or in seconds since 1970
+                        False,
                     ),
                     answer=answer,
                     end=end,
