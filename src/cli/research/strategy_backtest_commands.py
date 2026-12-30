@@ -1,4 +1,4 @@
-"""The ``strategy-backtest`` command: arguments, output, signals and exit codes."""
+"""The commands ``strategy-backtest`` and ``replay``: arguments, output, signals and exit codes."""
 
 from __future__ import annotations
 
@@ -13,8 +13,10 @@ from datetime import datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from src.backtest.strategy_runs import RunEvent, StrategyBacktestRequest, StrategyRun, run_backtest
+from src.backtest.strategy_runs import RunEvent, StrategyBacktestRequest, StrategyRun, replay_release, run_backtest
 from src.cli.shared import _DOMAIN
+from src.core.releases import ReleaseError, ReleaseStore
+from src.core.traded_past import read_traded_past
 
 
 if TYPE_CHECKING:
@@ -34,6 +36,35 @@ _SINGLE_OPTIONS = ("symbol", "params", "schedule", "start", "end", "initial_equi
 
 def _cmd_strategy_backtest(args: argparse.Namespace, config: SystemConfig) -> int:
     """Run a strategy backtest. Returns 0 if it finished, 1 if it failed and 3 if it was stopped."""
+
+    def run(report: Callable[[RunEvent], None], stop_requested: Callable[[], bool]) -> None:
+        run_backtest(
+            _request(args), config, implementations=_IMPLEMENTATIONS, on_event=report, stop_requested=stop_requested
+        )
+
+    return _report(args, run)
+
+
+def _cmd_replay(args: argparse.Namespace, config: SystemConfig) -> int:
+    """Run a release over the days that it traded in the account of *config*. Returns the same as a backtest."""
+
+    def run(report: Callable[[RunEvent], None], stop_requested: Callable[[], bool]) -> None:
+        storage = config.storage
+        release = ReleaseStore(Path(storage.strategy_registry_db)).get(args.name)
+        past = read_traded_past(
+            release.name,
+            release.release_id,
+            Path(storage.live_state_db),
+            Path(storage.audit_db),
+            start=None if args.start is None else _day(args.start),
+        )
+        replay_release(release, past, config, on_event=report, stop_requested=stop_requested)
+
+    return _report(args, run)
+
+
+def _report(args: argparse.Namespace, run: Callable[[Callable[[RunEvent], None], Callable[[], bool]], None]) -> int:
+    """Run it, print what it tells, and return the exit code."""
     ended = "failed"
 
     def report(event: RunEvent) -> None:
@@ -48,16 +79,9 @@ def _cmd_strategy_backtest(args: argparse.Namespace, config: SystemConfig) -> in
         sys.stdout.flush()
 
     try:
-        request = _request(args)
         with _stop_signals() as stop_requested:
-            run_backtest(
-                request,
-                config,
-                implementations=_IMPLEMENTATIONS,
-                on_event=report,
-                stop_requested=stop_requested,
-            )
-    except (ValueError, OSError, sqlite3.Error) as exc:
+            run(report, stop_requested)
+    except (ValueError, OSError, sqlite3.Error, ReleaseError) as exc:
         logger.error("Strategy backtest not run or not saved: %s", exc, extra=_DOMAIN)
         report(RunEvent("failed", "", str(exc)))
     return _EXIT_CODES[ended]

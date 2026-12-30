@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+from dataclasses import replace
 from datetime import date, timedelta
 from decimal import Decimal
 from typing import TYPE_CHECKING, Any
@@ -17,6 +18,7 @@ from src.core.config import SystemConfig
 from src.core.const import EXTRA_BARS
 from src.core.currency import ExchangeRates, MissingRateError
 from src.core.errors import StrategyBacktestError
+from src.core.traded_past import DayTerms, HeldLot, HeldPosition, OutsideClose, TradedPast
 from src.strategy.base import BaseStrategy
 from src.strategy.base_universe import BaseUniverseStrategy
 from src.strategy.decision import LESS_THAN_ONE_SHARE
@@ -765,3 +767,71 @@ def test_the_books_always_balance(rows: list[Row], wishes: list[int], own_price:
     assert bought - by_bracket == (held.quantity if held else 0)
     for day, before in zip(result.strategies[1:], result.portfolio, strict=False):
         assert day.cost <= before.equity * Decimal("1.2")
+
+
+# ── A release over the days it traded ────────────────────────────────────────
+
+
+def replay(past: TradedPast, rows: Sequence[Row], *signals: dict[str, Any] | None) -> StrategyBacktestResult:
+    """Run one strategy on X from the third row on, with 200 dollars of the account's 1000."""
+    days = weekdays(len(rows))
+    tester = StrategyBacktester(config(), ExchangeRates({}), initial_equity=Decimal(1000), currencies=["USD"])
+    item = TradedStrategy(Scripted("one", script(*signals)), 0.2, "X", release="one_x")
+    return tester.run([item], {"X": frame(rows, days)}, days, past.start, past=past)
+
+
+def past_of(terms: dict[int, DayTerms], **values: Any) -> TradedPast:
+    days = weekdays(10)
+    return TradedPast(days[2], {days[number]: term for number, term in terms.items()}, **values)
+
+
+TERMS = DayTerms(Decimal(200), Decimal(200), Decimal(1000))
+
+
+def held_x(*brackets: tuple[int, int, int]) -> HeldPosition:
+    lot = HeldLot(Decimal(2), Decimal(80), MONDAY, Decimal(1))
+    return HeldPosition("X", 1, MONDAY, [lot], [(Decimal(q), Decimal(s), Decimal(t)) for q, s, t in brackets])
+
+
+def test_it_begins_with_the_position_and_the_equity_of_the_account() -> None:
+    past = past_of({2: TERMS}, positions=[held_x((2, 90, 120))])
+    result = replay(past, [FLAT, FLAT, FLAT, (100, 100, 89, 95)])
+    assert trades(result) == [("long", Decimal(2), Decimal(80), Decimal(90), "stop_loss")]
+    # The gain from 80 to 100 was made before, so 1000 dollars have it already.
+    assert equity(result) == [1000, 980]
+    assert {record.strategy for record in result.signals} == {"one_x"}
+
+
+def test_the_capital_and_the_block_of_each_day_count() -> None:
+    blocked = replace(TERMS, entry_block="the strategy is paused")
+    past = past_of({2: blocked, 3: TERMS, 4: replace(TERMS, capital=Decimal(500))})
+    wish = want(5)
+    result = replay(past, [FLAT] * 6, wish, wish, wish, want(0))
+    assert [(record.outcome, record.reason) for record in result.signals] == [
+        ("rejected", "the strategy is paused"),
+        ("rejected", "insufficient_capital"),
+        ("submitted", None),
+        ("skipped", "not run live: live trading has no record of a run"),
+    ]
+    assert result.open_positions[0].quantity == 5
+
+
+def test_what_the_operator_closed_is_closed() -> None:
+    days = weekdays(5)
+    close = OutsideClose("X", "SELL", Decimal(1), Decimal(101), "operator")
+    past = past_of(
+        {2: TERMS},
+        positions=[held_x((1, 90, 120), (1, 85, 130))],
+        outside_closes={days[2]: [close], days[3]: [close, close]},
+    )
+    result = replay(past, [FLAT] * 3)
+    assert trades(result) == [("long", Decimal(1), Decimal(80), Decimal(101), "operator")]
+    assert [(b.quantity, b.stop, b.target) for b in result.open_positions[0].brackets] == [(1, 85, 130)]
+    result = replay(past, [FLAT] * 4)
+    assert [trade.exit_reason for trade in result.trades] == ["operator", "operator"], "the third has nothing to close"
+
+
+def test_a_position_that_the_release_does_not_trade_is_an_error() -> None:
+    past = past_of({2: TERMS}, positions=[replace(held_x(), symbol="Y")])
+    with pytest.raises(StrategyBacktestError, match="began with a position in Y"):
+        replay(past, [FLAT] * 4)

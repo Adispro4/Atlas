@@ -16,6 +16,8 @@ from decimal import Decimal
 from typing import TYPE_CHECKING
 from zoneinfo import ZoneInfo
 
+from src.core.errors import StateError
+
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterable, Mapping
@@ -57,7 +59,10 @@ HISTORY_DDLS: tuple[str, ...] = (
         reason TEXT,
         order_id INTEGER,
         rebalance_id TEXT,
-        release_id TEXT
+        release_id TEXT,
+        capital REAL,
+        account_equity REAL,
+        entry_block TEXT
     )
     """,
     "CREATE INDEX IF NOT EXISTS idx_strategy_signals_strategy ON strategy_signals (strategy_name, recorded_at)",
@@ -100,11 +105,25 @@ execution manager, else one of:
 - ``waiting``: a buy that waits for the sells of its rebalance. A second row follows.
 - ``queued``: handed to the signal ranker, which decides.
 
+``capital``, ``account_equity`` and ``entry_block`` are the ``TradingTerms`` of
+that moment. A backtest of the same days needs them (``src/core/traded_past.py``).
+
 The equity tables hold the newest values of each day in New York. ``as_of``
 says when they were taken: Atlas may not have run until the close. Amounts are
 in USD. ``portfolio_equity.equity`` is ``initial_equity`` plus, over all
 strategies, ``realized_pnl + unrealized_pnl - commission``.
 """
+
+
+@dataclass(frozen=True)
+class TradingTerms:
+    """What a strategy could work with at the moment of a signal, in USD."""
+
+    capital: Decimal
+    """Its share of the equity."""
+    account_equity: Decimal | None
+    entry_block: str | None
+    """Why it could not open or enlarge a position, if so."""
 
 
 @dataclass(frozen=True)
@@ -124,9 +143,15 @@ class StrategyEquity:
 class HistoryStore:
     """Writes the history tables. Without a path it does nothing."""
 
-    def __init__(self, audit_db_path: Path | None, release_ids: Mapping[str, str] | None = None) -> None:
+    def __init__(
+        self,
+        audit_db_path: Path | None,
+        release_ids: Mapping[str, str] | None = None,
+        terms_of: Callable[[str], TradingTerms] | None = None,
+    ) -> None:
         self._path = audit_db_path
         self._release_ids = release_ids or {}
+        self._terms_of = terms_of
 
     def record_signal(  # noqa: PLR0913 — one argument for each fact about a signal
         self,
@@ -148,6 +173,8 @@ class HistoryStore:
         *target_quantity* is the signed position it wanted. It is needed only without a *signal*.
         """
         metadata = signal.metadata if signal is not None else None
+        terms = self._terms(strategy_name)
+        equity = terms.account_equity if terms is not None else None
         if signal is not None and signal.signal != 0:
             target_quantity = signal.signal * signal.target_position_size
         row = (
@@ -168,6 +195,9 @@ class HistoryStore:
             order_id,
             rebalance_id,
             self._release_ids.get(strategy_name),
+            float(terms.capital) if terms is not None and equity is not None else None,
+            float(equity) if equity is not None else None,
+            terms.entry_block if terms is not None else None,
         )
         self._write(
             f"signal of {strategy_name}",
@@ -175,12 +205,21 @@ class HistoryStore:
                 (
                     "INSERT INTO strategy_signals (recorded_at, bar_time, strategy_name, strategy_type, symbol, "
                     "signal, target_quantity, confidence, limit_price, stop_price, target_price, last_price, "
-                    "outcome, reason, order_id, rebalance_id, release_id) "
-                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    "outcome, reason, order_id, rebalance_id, release_id, capital, account_equity, entry_block) "
+                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                     row,
                 )
             ],
         )
+
+    def _terms(self, strategy_name: str) -> TradingTerms | None:
+        if self._terms_of is None:
+            return None
+        try:
+            return self._terms_of(strategy_name)
+        except (sqlite3.Error, StateError, KeyError) as exc:  # a strategy without a weight, or no database
+            logger.warning("Could not read the capital of '%s' for the records: %s", strategy_name, exc, extra=_DOMAIN)
+            return None
 
     def record_equity(
         self,

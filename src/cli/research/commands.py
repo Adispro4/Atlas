@@ -74,6 +74,7 @@ from src.cli.research.release_commands import (
     _cmd_retire,
 )
 from src.cli.research.strategy_backtest_commands import (
+    _cmd_replay,
     _cmd_strategy_backtest,
 )
 from src.cli.research.sweep_commands import (
@@ -112,6 +113,7 @@ __all__: list[str] = [
     "_cmd_rates",
     "_cmd_recheck",
     "_cmd_reconcile_metadata",
+    "_cmd_replay",
     "_cmd_report",
     "_cmd_retire",
     "_cmd_sensitivity",
@@ -440,7 +442,7 @@ def _build_parser() -> argparse.ArgumentParser:
     sb.add_argument("--json", action="store_true", help="Write each event as one JSON object per line")
     sb.add_argument("--config", type=str, default=argparse.SUPPRESS, help="Path to config.yaml")
 
-    # --- promote, recheck and retire subcommands ---
+    # --- promote, recheck, replay and retire subcommands ---
     pr = subparsers.add_parser("promote", help="Let exactly what a strategy backtest tested trade on paper")
     pr.add_argument("--run", required=True, help="ID of the finished run")
     pr.add_argument("--strategy", required=True, help="Strategy of that run")
@@ -450,10 +452,18 @@ def _build_parser() -> argparse.ArgumentParser:
     rc = subparsers.add_parser("recheck", help="Repeat the backtests of releases after a change of code or settings")
     rc.add_argument("names", nargs="*", metavar="NAME", help="Releases (default: all in use)")
     rc.add_argument("--dry-run", action="store_true", help="Only list which would open no positions, and why")
+    rp = subparsers.add_parser("replay", help="Run a release over the days that it traded, to compare the two")
+    rp.add_argument("name", metavar="NAME")
+    rp.add_argument(
+        "--start",
+        default=None,
+        metavar="YYYYMMDD",
+        help="Begin later than its first day, with the position it had then",
+    )
     rt = subparsers.add_parser("retire", help="Take a release out of use")
     rt.add_argument("name", metavar="NAME")
     rt.add_argument("--reason", default="retired by the operator")
-    for command in (pr, rc, rt):
+    for command in (pr, rc, rp, rt):
         command.add_argument("--json", action="store_true", help="Write one JSON object per line")
         command.add_argument("--config", type=str, default=argparse.SUPPRESS, help="Path to config.yaml")
 
@@ -663,6 +673,8 @@ def main() -> None:
         sys.exit(_cmd_promote(args, config))
     elif args.command == "recheck":
         sys.exit(_cmd_recheck(args, config))
+    elif args.command == "replay":
+        sys.exit(_cmd_replay(args, config))
     elif args.command == "retire":
         sys.exit(_cmd_retire(args, config))
     elif args.command == "monte-carlo":

@@ -23,6 +23,7 @@ import pytest
 from src.backtest.strategy_backtest import StrategyBacktester, TradedStrategy
 from src.core.config import load_and_validate_config
 from src.core.currency import ExchangeRates
+from src.core.traded_past import read_traded_past
 from src.execution.orders import position_changes
 from src.strategy.base import BaseStrategy
 from src.strategy.base_universe import BaseUniverseStrategy
@@ -34,6 +35,7 @@ if TYPE_CHECKING:
     from collections.abc import Callable
 
     from src.backtest.strategy_backtest import StrategyBacktestResult
+    from src.core.traded_past import TradedPast
     from src.strategy.models import PositionView
     from tests.e2e.harness import Atlas, Harness
 
@@ -108,6 +110,8 @@ UNIVERSES = {
 """Symbols, schedule and weight. ``guarded`` has a stop-loss and target for each entry."""
 
 SHARED = {"KO", "MCD"}
+ALONE = {"trend", "slow", "ruled"}
+"""The strategies that share no symbol."""
 JUMP = ("PG", HISTORY + 12)
 GAP = ("NKE", HISTORY + 22)
 """Symbol and session of the bars that a strategy must not act on."""
@@ -359,9 +363,12 @@ class _SameUniverse(BaseUniverseStrategy):
         pass
 
 
-def _trade_backtest(harness: Harness, market: Market) -> tuple[Records, StrategyBacktestResult]:
+def _trade_backtest(
+    harness: Harness, market: Market, name: str | None = None, past: TradedPast | None = None
+) -> tuple[Records, StrategyBacktestResult]:
+    """The run of all strategies, or of *name* alone over its *past*."""
     config = load_and_validate_config(harness.folder / "config.yaml")
-    equity = Decimal(str(config.risk.initial_equity_usd))
+    equity = Decimal(str(config.risk.initial_equity_usd)) if past is None else past.terms[past.start].account_equity
     tester = StrategyBacktester(config, ExchangeRates({}), initial_equity=equity, currencies=["USD"])
     records = Records()
     rules = {"ruled": market.closing_rule(records.told)}
@@ -376,7 +383,11 @@ def _trade_backtest(harness: Harness, market: Market) -> tuple[Records, Strategy
         index = pd.DatetimeIndex([datetime(row[0].year, row[0].month, row[0].day, tzinfo=UTC) for row in rows])
         columns = ["open", "high", "low", "close", "volume"]
         frames[symbol] = pd.DataFrame([row[1:] for row in rows], columns=columns, index=index)
-    result = tester.run(items, frames, market.days, market.days[HISTORY])
+    if past is None:
+        result = tester.run(items, frames, market.days, market.days[HISTORY])
+    else:
+        items = [item for item in items if item.name == name]
+        result = tester.run(items, frames, market.days, past.start, past=past)
 
     for record in result.signals:
         wanted = float(record.wanted or 0)
@@ -452,6 +463,43 @@ def test_backtest_and_live_make_the_same_trades(harness: Harness, seed: int) -> 
     }
     assert LESS_THAN_ONE_SHARE in reasons
     assert {trade.side for trade in result.trades} == {"long", "short"}
+
+    _check_replays(harness, market, live)
+
+
+def _check_replays(harness: Harness, market: Market, live: Records) -> None:
+    """Each release alone over the days it traded does the same again, also from a later day with its position.
+
+    Alone, it does not see that another strategy fills the limit for one
+    symbol. From such a day on, the two cannot be compared.
+    """
+    databases = harness.folder / "data/live_state.sqlite", harness.folder / "data/audit.sqlite"
+    began_with = days = 0
+    for name in STRATEGIES | UNIVERSES:
+        release_id = harness.releases().get(name).release_id
+        for start in (None, market.days[HISTORY + 9], market.days[HISTORY + 24]):
+            past = read_traded_past(name, release_id, *databases, start=start)
+            began_with += len(past.positions)
+            replayed, _result = _trade_backtest(harness, market, name, past)
+            traded = [record for record in live.signals if record[1] == name and record[0] >= past.start]
+            for day in market.days[market.days.index(past.start) :]:
+                same = _of_day(replayed.signals, day), _of_day(traded, day)
+                if name not in ALONE and any(reason == "concentration_limit" for *_, reason, _ in same[1]):
+                    break
+                days += 1
+                assert same[0] == same[1], f"{name} from {past.start}, signals of {day}"
+                fills = _of_day(replayed.fills, day), _of_day(_fills_of(harness, name), day)
+                assert fills[0] == fills[1], f"{name} from {past.start}, fills of {day}"
+    assert began_with > 5
+    assert days > 300
+
+
+def _fills_of(harness: Harness, name: str) -> dict[Fill, float]:
+    fills: dict[Fill, float] = defaultdict(float)
+    query = "SELECT trade_time, symbol, side, fill_price, quantity FROM strategy_trades WHERE strategy_name = ?"
+    for at, symbol, side, price, quantity in harness.rows("live_state", query, name):
+        fills[datetime.fromisoformat(at).date(), symbol, side, price] += quantity
+    return fills
 
 
 def _shares_by_reason(records: Records) -> dict[tuple[str, str, str], float]:

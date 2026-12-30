@@ -390,7 +390,8 @@ class Workspace:
 
         def register(instance: ExecutionManager, name: str, strategy: Any) -> None:
             method = "generate_portfolio" if hasattr(strategy, "generate_portfolio") else "generate_signals"
-            setattr(strategy, method, self.plans[name])
+            if name in self.plans:  # else its own code decides
+                setattr(strategy, method, self.plans[name])
             if (closes := self.closing_rules.get(name)) is not None:
                 strategy.exit_reason = lambda data: closes(data, strategy.position)
             original_register(instance, name, strategy)

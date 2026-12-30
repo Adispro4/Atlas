@@ -244,12 +244,17 @@ def _read_run(config: SystemConfig, run_id: str, strategy: str) -> _Run:
     with closing(sqlite3.connect(database)) as connection:
         tables = {name for (name,) in connection.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
         run = (
-            connection.execute("SELECT status, request FROM backtest_runs WHERE run_id = ?", (run_id,)).fetchone()
+            connection.execute(
+                "SELECT status, request, release_id FROM backtest_runs WHERE run_id = ?", (run_id,)
+            ).fetchone()
             if "backtest_runs" in tables
             else None
         )
         if run is None:
             msg = f"there is no run {run_id}"
+            raise ReleaseError(msg)
+        if run[2] is not None:
+            msg = f"run {run_id} repeats what release {run[2]} traded. Only a backtest can be promoted"
             raise ReleaseError(msg)
         status, request = run[0], json.loads(run[1])
         if strategy not in {item["name"] for item in request["strategies"]}:

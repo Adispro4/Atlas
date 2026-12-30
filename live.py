@@ -221,7 +221,7 @@ async def _run_gateway(config: SystemConfig, config_path: Path) -> None:  # noqa
     )
     from src.execution.orders.trading_hours import TradingHours
     from src.execution.shutdown import ShutdownManager
-    from src.execution.state.history import EquityRecorder, report_failure
+    from src.execution.state.history import EquityRecorder, TradingTerms, report_failure
     from src.execution.state.reconciliation import BootReconciler, ReconciliationResult
     from src.execution.state.reconnection import watch_reconnections
     from src.execution.state.state import StatePersistence
@@ -303,6 +303,12 @@ async def _run_gateway(config: SystemConfig, config_path: Path) -> None:  # noqa
                 config=config,
                 ledger=ledger,
                 kill_switch_event=kill_switch_event,
+            )
+
+            state_persistence.terms_of = lambda name: TradingTerms(
+                capital=capital_allocator.get_capital_summary(name).allocated,
+                account_equity=capital_allocator.account_equity,
+                entry_block=releases.why_no_entry(name, state_persistence),
             )
 
             # ── Feature 4.4: Risk Gate (wired into ExecutionManager) ─

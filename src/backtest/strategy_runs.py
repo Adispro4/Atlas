@@ -17,7 +17,7 @@ import subprocess  # noqa: TID251 - asks git for the code version of a research 
 import time
 from collections import defaultdict
 from contextlib import closing
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
@@ -31,7 +31,7 @@ from src.backtest.metrics import MetricsCalculator
 from src.backtest.sessions import us_sessions
 from src.backtest.strategy_backtest import StrategyBacktester, TradedStrategy
 from src.core.bar_checks import usable_bars
-from src.core.config import SystemConfig
+from src.core.config import ExecutionConfig, SystemConfig
 from src.core.const import EXTRA_BARS, NAME_MAX_LENGTH, NAME_PATTERN, RTH_MINUTES_PER_DAY, SYMBOL_PATTERN
 from src.core.currency import MissingRateError
 from src.core.errors import StrategyBacktestError
@@ -52,6 +52,8 @@ if TYPE_CHECKING:
     from src.backtest.simulated_account import ClosedTrade, StrategyDay
     from src.backtest.strategy_backtest import StrategyBacktestResult
     from src.core.currency import ExchangeRates
+    from src.core.releases import Release
+    from src.core.traded_past import TradedPast
     from src.strategy.base import BaseStrategy
 
 
@@ -62,6 +64,7 @@ __all__: list[str] = [
     "StrategyBacktestRequest",
     "StrategyRun",
     "repeat_run",
+    "replay_release",
     "run_backtest",
 ]
 
@@ -80,7 +83,7 @@ CREATE TABLE IF NOT EXISTS backtest_runs (
     run_id TEXT PRIMARY KEY, label TEXT, status TEXT NOT NULL, error TEXT, notices TEXT,
     created_at TEXT NOT NULL, finished_at TEXT, progress_day TEXT, first_day TEXT, last_day TEXT,
     code_version TEXT, request TEXT NOT NULL, settings TEXT NOT NULL, initial_equity REAL, metrics TEXT,
-    loss_limit_day TEXT, kill_switch_day TEXT
+    loss_limit_day TEXT, kill_switch_day TEXT, release_id TEXT
 );
 CREATE TABLE IF NOT EXISTS backtest_strategies (
     run_id TEXT, position INTEGER, strategy TEXT, kind TEXT, source_hash TEXT, parameters TEXT, symbols TEXT,
@@ -212,6 +215,8 @@ class RunPlan:
     initial_equity: Decimal
     """In GBP."""
     notices: list[str]
+    past: TradedPast | None = None
+    """What the account did on the same days, if the run goes over the days that a release traded."""
 
 
 class RunStore:
@@ -223,7 +228,7 @@ class RunStore:
         with closing(self._connect()) as connection:
             connection.executescript(_TABLES)
 
-    def begin(self, request: StrategyBacktestRequest, settings: dict[str, Any]) -> str:
+    def begin(self, request: StrategyBacktestRequest, settings: dict[str, Any], release_id: str | None = None) -> str:
         """Save a new run as running and return its ID."""
         run_id = secrets.token_hex(6)
         row = {
@@ -234,6 +239,7 @@ class RunStore:
             "code_version": _code_version(),
             "request": request.model_dump_json(),
             "settings": json.dumps(settings, sort_keys=True),
+            "release_id": release_id,
         }
         with closing(self._connect()) as connection, connection:
             _insert(connection, "backtest_runs", [row])
@@ -293,11 +299,82 @@ def run_backtest(
 
     Raises ``sqlite3.Error`` or ``OSError`` only if the run cannot be saved at all.
     """
+
+    def plan(parquet: ParquetStore, rates: ExchangeRates) -> RunPlan:
+        return _plan(request, config, _source_reader(implementations), parquet, rates)
+
+    return _run_and_save(request, config, plan, on_event, stop_requested)
+
+
+def replay_release(
+    release: Release,
+    past: TradedPast,
+    config: SystemConfig,
+    *,
+    on_event: Callable[[RunEvent], None],
+    stop_requested: Callable[[], bool],
+) -> str:
+    """Run *release* over the days that it traded, and save that like a backtest, with the ID of the release.
+
+    It begins with the position of the account, has the capital of each day,
+    and carries the name of the release. So its signals, orders and trades
+    can be compared with what the account did. It ends with the newest stored
+    bar. ``run_backtest()`` says more.
+    """
+    form = release.form
+    first = past.terms[past.start]
+    brackets = {} if form.brackets is None else {release.name: form.brackets}
+    execution = ExecutionConfig.model_validate(config.execution.model_dump() | {"universe_bracket_overrides": brackets})
+    config = config.model_copy(update={"execution": execution})
+    single = form.kind == "single"
+    request = StrategyBacktestRequest(
+        strategies=[
+            StrategyRun(
+                name=form.strategy,
+                symbol=form.symbols[0] if single else "",
+                schedule=form.schedule if single else "daily",  # type: ignore[arg-type]  # checked when it runs
+                weight=min(float(first.capital / first.account_equity), 1.0),
+                parameters=dict(form.parameters),
+            )
+        ],
+        start=past.start,
+        label=f"{release.name} as traded",
+    )
+
+    def plan(parquet: ParquetStore, rates: ExchangeRates) -> RunPlan:
+        made = _plan(request, config, lambda _name: form.source, parquet, rates)
+        if made.first_day != past.start:
+            msg = (
+                f"{release.name} first traded on {past.start}, but the stored daily bars allow a start on "
+                f"{made.first_day} only. Download earlier data with `research.py download`"
+            )
+            raise StrategyBacktestError(msg)
+        before = max(day for day in made.sessions if day < made.first_day)
+        return replace(
+            made,
+            strategies=[replace(item, release=release.name) for item in made.strategies],
+            forms=[form],
+            initial_equity=rates.convert(first.account_equity, "USD", "GBP", before),
+            past=past,
+        )
+
+    return _run_and_save(request, config, plan, on_event, stop_requested, release.release_id)
+
+
+def _run_and_save(
+    request: StrategyBacktestRequest,
+    config: SystemConfig,
+    make_plan: Callable[[ParquetStore, ExchangeRates], RunPlan],
+    on_event: Callable[[RunEvent], None],
+    stop_requested: Callable[[], bool],
+    release_id: str | None = None,
+) -> str:
     store = RunStore(Path(config.storage.strategy_registry_db))
-    run_id = store.begin(request, config.model_dump(mode="json", include={"risk", "execution", "backtest", "data"}))
+    settings = config.model_dump(mode="json", include={"risk", "execution", "backtest", "data"})
+    run_id = store.begin(request, settings, release_id)
     try:
         on_event(RunEvent("started", run_id, f"run {run_id} started"))
-        finished = _run(run_id, request, config, store, implementations, on_event, stop_requested)
+        finished = _run(run_id, config, store, make_plan, on_event, stop_requested)
     except (StrategyBacktestError, MissingRateError) as exc:
         text = str(exc)
         if isinstance(exc, MissingRateError):
@@ -323,17 +400,16 @@ def run_backtest(
 
 def _run(
     run_id: str,
-    request: StrategyBacktestRequest,
     config: SystemConfig,
     store: RunStore,
-    implementations: Path,
+    make_plan: Callable[[ParquetStore, ExchangeRates], RunPlan],
     on_event: Callable[[RunEvent], None],
     stop_requested: Callable[[], bool],
 ) -> bool:
     """Plan, trade and save. ``False`` if the run was stopped."""
     parquet = ParquetStore(Path(config.storage.historical_data_path).resolve())
     rates = load_rates(parquet, [("GBP", "USD")])
-    plan = _plan(request, config, _source_reader(implementations), parquet, rates)
+    plan = make_plan(parquet, rates)
     for notice in plan.notices:
         on_event(RunEvent("notice", run_id, notice))
     if stop_requested():
@@ -374,6 +450,7 @@ def _trade(
         on_progress=on_day,
         price_currencies={symbol: data.currency for symbol, data in plan.symbols.items()},
         accepted_jumps=read_accepted_jumps(Path(config.storage.strategy_registry_db)),
+        past=plan.past,
     )
 
 
@@ -392,7 +469,7 @@ def repeat_run(run_id: str, strategy: str, config: SystemConfig) -> str | None:
     with closing(sqlite3.connect(database, timeout=_TIMEOUT_SECONDS)) as connection:
         connection.row_factory = sqlite3.Row
         run = connection.execute(
-            "SELECT * FROM backtest_runs WHERE run_id = ? AND status = 'finished'", (run_id,)
+            "SELECT * FROM backtest_runs WHERE run_id = ? AND status = 'finished' AND release_id IS NULL", (run_id,)
         ).fetchone()
         if run is None:
             msg = f"there is no finished run {run_id}"

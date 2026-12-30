@@ -46,12 +46,13 @@ from src.execution.state.history import HISTORY_DDLS, HistoryStore
 
 
 if TYPE_CHECKING:
-    from collections.abc import Iterator, Mapping
+    from collections.abc import Callable, Iterator, Mapping
     from types import TracebackType
 
     from src.core.context import LiveContext
     from src.core.types import NotifierProtocol
     from src.execution.orders.execution import VirtualLedger, VirtualPosition
+    from src.execution.state.history import TradingTerms
 
 
 logger = logging.getLogger(__name__)
@@ -350,7 +351,8 @@ _STATE_DB_MIGRATIONS: dict[int, object] = {
 CURRENT_AUDIT_SCHEMA_VERSION: int = 3
 """Current schema version for ``audit.sqlite``.
 
-Version 2 adds the signal and equity history, version 3 the release to signals.
+Version 2 adds the signal and equity history, version 3 the release, capital, equity
+and entry block to signals.
 """
 
 
@@ -373,8 +375,14 @@ def _migrate_audit_v1_to_v2(conn: sqlite3.Connection) -> None:
 
 
 def _migrate_audit_v2_to_v3(conn: sqlite3.Connection) -> None:
-    """Add the release of the strategy to its signals."""
-    _idempotent_add_column(conn, "strategy_signals", "release_id", "TEXT")
+    """Add the release of the strategy to its signals, and what it could work with."""
+    for column, kind in (
+        ("release_id", "TEXT"),
+        ("capital", "REAL"),
+        ("account_equity", "REAL"),
+        ("entry_block", "TEXT"),
+    ):
+        _idempotent_add_column(conn, "strategy_signals", column, kind)
 
 
 _AUDIT_DB_MIGRATIONS: dict[int, object] = {
@@ -459,6 +467,8 @@ class StatePersistence:
         self._ledger: VirtualLedger = ledger
         self._config = config
         self._release_ids = release_ids or {}
+        self.terms_of: Callable[[str], TradingTerms] | None = None
+        """Gives the capital of a strategy, for the record of its signals. Set once the capital is known."""
         self._trading_mode: str = config.ibkr.trading_mode
 
         # Audit DB (optional — skip audit writes if not configured)
@@ -488,7 +498,7 @@ class StatePersistence:
     @property
     def history(self) -> HistoryStore:
         """Where signals and equity are recorded for later. Does nothing if the audit DB is off."""
-        return HistoryStore(self._audit_db_path if self._audit_enabled else None, self._release_ids)
+        return HistoryStore(self._audit_db_path if self._audit_enabled else None, self._release_ids, self.terms_of)
 
     def _check_conn(self) -> sqlite3.Connection:
         """Return the active connection or raise if used after close / before __aenter__."""
