@@ -3,7 +3,8 @@
   <form class="fields" hx-get="/parts/backtests/{{ signals.run_id }}/signals" hx-target="#signals" hx-swap="outerHTML" hx-trigger="change, submit">
     <label for="signal-outcome">What became of it</label>
     <select id="signal-outcome" name="outcome">
-      <option value="">All</option>
+      <option value="">All but "No signal"</option>
+      <option value="all"{% if signals.outcome == "all" %} selected{% endif %}>All</option>
       {% for value, words in signals.outcomes %}<option value="{{ value }}"{% if signals.outcome == value %} selected{% endif %}>{{ words }}</option>{% endfor %}
     </select>
   </form>
@@ -35,6 +36,6 @@
     {% if signals.following %}<button type="button" class="button" id="signals-next" hx-get="{{ signals.following }}" hx-target="#signals" hx-swap="outerHTML">Next</button>{% endif %}
   </nav>
   {% else %}
-  <p class="empty">No signals.</p>
+  <p class="empty">{{ "There are only days without a signal. Choose \"All\" to see them." if signals.hidden_only else "No signals." }}</p>
   {% endif %}
 </div>

@@ -2,6 +2,10 @@
 
 The dashboard computes no signals and runs no backtest. The form is written as the
 JSON request of ``research.py strategy-backtest``, which the queue of jobs runs.
+
+A backtest from the form is one to develop the strategies (R70): it stops before
+the days that are kept aside for the check on unseen data. The page says before
+the start which day that is.
 """
 
 from __future__ import annotations
@@ -9,6 +13,7 @@ from __future__ import annotations
 import json
 import logging
 import math
+import sqlite3
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal, InvalidOperation
@@ -22,6 +27,7 @@ from src.core.bar_checks import usable_bars
 from src.core.config import TransactionCostConfig
 from src.core.const import EXTRA_BARS, SYMBOL_PATTERN
 from src.core.definitions import DefinitionStore, StoredDefinition
+from src.core.research_store import ResearchPeriods, first_unseen_day
 from src.dashboard.actions import ActionRefused, request_info
 from src.dashboard.backtest_shared import (
     BUILT_FILES,
@@ -33,9 +39,10 @@ from src.dashboard.backtest_shared import (
     services,
 )
 from src.dashboard.jobs import DOWNLOAD_PRICES, DOWNLOAD_RATES, STRATEGY_BACKTEST
-from src.dashboard.price_data import READ_ERRORS
+from src.dashboard.price_data import READ_ERRORS, PriceDataError, sessions
 from src.dashboard.security import error_response
 from src.data.historical.parquet_store import ParquetStore
+from src.data.historical.providers import IBKR, list_providers, provider_root
 from src.strategy.building import check_draft
 
 
@@ -44,7 +51,7 @@ if TYPE_CHECKING:
 
     from starlette.responses import HTMLResponse
 
-    from src.dashboard import backtest_data as data
+    from src.core import backtest_results as data
     from src.dashboard.navigation import Page
     from src.dashboard.rendering import Dashboard
     from src.strategy.definition import StrategyDraft
@@ -114,6 +121,15 @@ class _RowValues:
     """Position of the strategy in the run that the form was filled from."""
 
 
+@dataclass(frozen=True)
+class _Wanted:
+    """The symbols that a strategy trades or reads, and the daily bars it needs before it starts."""
+
+    symbols: tuple[str, ...]
+    needed: int | None = None
+    ranked: bool = False
+
+
 @dataclass
 class _Row:
     """One strategy of the form, with what is known about it."""
@@ -130,6 +146,10 @@ class _Row:
     download: tuple[str, str] | None = None
     """Symbols and first day of a download that would help."""
     errors: list[str] = field(default_factory=list)
+    wanted: _Wanted | None = None
+    """The prices that it needs, if it can be said."""
+    without_idea: bool = False
+    """The version has no sentence on why it should make money (R87)."""
 
 
 @dataclass
@@ -145,6 +165,13 @@ class _Form:
     rates_start: str = ""
     weights: str = ""
     request: dict[str, Any] | None = None
+    provider: str = IBKR
+    providers: list[str] = field(default_factory=lambda: [IBKR])
+    """Those to choose from."""
+    period: str = ""
+    """What a run from this form tests, and which days it leaves out."""
+    end_is_unseen: bool = False
+    """The last day is among the days that are kept aside."""
 
     @property
     def failed(self) -> bool:
@@ -160,6 +187,7 @@ class _Checker:
         self.definitions = _definitions(dashboard)
         self.root = prices_root(dashboard)
         self.names = [item.name for item in self.definitions.newest()]
+        self._stored: dict[tuple[str, str], _Stored] = {}
         self.source_rows = backtest_store(dashboard).strategies(source.run_id) if source else []
 
     def names_for(self, row: _Row) -> list[str]:
@@ -175,7 +203,7 @@ class _Checker:
             return None
         return entries[position]
 
-    def row(self, values: _RowValues, start: date | None, end: date | None) -> _Row:
+    def row(self, values: _RowValues) -> _Row:
         row = _Row(values)
         if not values.name:
             row.errors.append("Choose a strategy.")
@@ -206,9 +234,9 @@ class _Checker:
         row.version = values.version if values.name == values.shown and values.version in offered else default
 
         if row.version == "run" and entry is not None:
-            self._as_in_run(row, entry, stored, deleted, start, end)
+            self._as_in_run(row, entry, stored, deleted)
         else:
-            self._saved_version(row, stored[int(row.version)], entry, deleted, start, end)
+            self._saved_version(row, stored[int(row.version)], entry, deleted)
         return row
 
     def _saved_version(
@@ -217,10 +245,9 @@ class _Checker:
         stored: StoredDefinition,
         entry: Mapping[str, Any] | None,
         deleted: bool,
-        start: date | None,
-        end: date | None,
     ) -> None:
         row.entry = {"name": stored.name, "version": stored.version}
+        row.without_idea = not deleted and not stored.idea.strip()
         newest = self.definitions.get(stored.name)
         if entry is not None:
             used = entry.get("version")
@@ -245,7 +272,7 @@ class _Checker:
                 f"Version {stored.version} can no longer be read: {problems[0]['text']}. Save the strategy again."
             )
             return
-        self._data(row, draft, start, end)
+        self._data(row, draft)
 
     def _as_in_run(
         self,
@@ -253,8 +280,6 @@ class _Checker:
         entry: Mapping[str, Any],
         stored: Mapping[int, StoredDefinition],
         deleted: bool,
-        start: date | None,
-        end: date | None,
     ) -> None:
         name, file, used = row.values.name, entry.get("file"), entry.get("version")
         kept = {key: value for key, value in entry.items() if key != "weight"}
@@ -274,6 +299,8 @@ class _Checker:
                 )
             if deleted:
                 row.notes.append("The strategy was deleted since.")
+            elif stored:
+                row.without_idea = not stored[max(stored)].idea.strip()
             draft, problems = check_draft(
                 {
                     "definition": dict(entry.get("parameters") or {}),
@@ -284,7 +311,7 @@ class _Checker:
             if draft is None:
                 row.errors.append(f"The strategy of this run can no longer be read: {problems[0]['text']}.")
                 return
-            self._data(row, draft, start, end)
+            self._data(row, draft)
             return
         written = f"{file or name}.py"
         if not (_IMPLEMENTATIONS / written).is_file():
@@ -293,27 +320,59 @@ class _Checker:
         row.notes.append(f"Written as code. It runs with today's {written} and the numbers of that run.")
         saved = next((item for item in self.source_rows if item["strategy"] == name), None)
         symbols = [*saved["symbols"], *saved["extra_symbols"]] if saved else [str(entry.get("symbol") or "")]
-        self._symbols(row, [symbol for symbol in symbols if symbol], None, False, start, end)
+        row.wanted = _Wanted(tuple(symbol for symbol in symbols if symbol))
 
-    def _data(self, row: _Row, draft: StrategyDraft, start: date | None, end: date | None) -> None:
+    @staticmethod
+    def _data(row: _Row, draft: StrategyDraft) -> None:
         row.description = draft.describe()
         definition = draft.definition
         if definition.kind == "ranked":
             symbols, ranked = list(definition.symbols), True
         else:
             symbols, ranked = [draft.symbol, *definition.other_symbols], False
-        self._symbols(row, symbols, definition.bars_needed, ranked, start, end)
+        row.wanted = _Wanted(tuple(symbols), definition.bars_needed, ranked)
 
-    def _symbols(
-        self, row: _Row, symbols: Sequence[str], needed: int | None, ranked: bool, start: date | None, end: date | None
-    ) -> None:
+    def stored(self, provider: str, symbol: str) -> _Stored:
+        """The daily bars of *symbol* from *provider*, read once."""
+        key = provider, symbol
+        if key not in self._stored:
+            self._stored[key] = _stored(provider_root(self.root, provider), symbol)
+        return self._stored[key]
+
+    def providers(self, rows: Sequence[_Row], chosen: str) -> tuple[list[str], str | None]:
+        """IBKR, every other provider that has all symbols of all strategies, and the chosen one.
+
+        The second value says what is wrong with the choice.
+        """
+        try:
+            known = list_providers(self.root)
+        except OSError as exc:
+            logger.warning("Cannot list the providers: %s", exc, extra=_DOMAIN)
+            known = [IBKR]
+        symbols = list(dict.fromkeys(s for row in rows if row.wanted for s in row.wanted.symbols))
+        offered = [IBKR] + [
+            provider
+            for provider in known
+            if provider != IBKR and symbols and all(self.stored(provider, symbol).days for symbol in symbols)
+        ]
+        if chosen in offered:
+            return offered, None
+        if chosen in known:
+            return [*offered, chosen], None
+        return offered, f"There are no stored prices from {chosen}."
+
+    def check_prices(self, row: _Row, provider: str, start: date | None, end: date | None) -> None:
         """What is stored of each symbol, and what a run would not get."""
+        if row.wanted is None:
+            return
+        symbols, needed, ranked = row.wanted.symbols, row.wanted.needed, row.wanted.ranked
+        imported = provider != IBKR
         wanted: list[str] = []
         fine = 0
         short_list = len(symbols) <= _MAX_LISTED_SYMBOLS
         for symbol in symbols:
-            found = _stored(self.root, symbol)
-            text, problems, error = _what_is_stored(found, needed, ranked, start, end)
+            found = self.stored(provider, symbol)
+            text, problems, error = _what_is_stored(found, needed, ranked, start, end, provider)
             if error:
                 row.errors.append(f"{symbol}: {error}")
             if problems or error:
@@ -328,35 +387,37 @@ class _Checker:
                     row.lines.append((f"{symbol}: {text}.", False))
         if not short_list and fine:
             row.lines.append((f"{fine} of {len(symbols)} symbols have the daily prices that are needed.", False))
-        if wanted:
+        if wanted and not imported:
             first = start or datetime.now(UTC).date() - timedelta(days=365 * _DEFAULT_YEARS)
             days_back = math.ceil(((needed or 0) + EXTRA_BARS) * 365 / 252) + 10
             row.download = ",".join(wanted[:_MAX_DOWNLOAD_SYMBOLS]), f"{first - timedelta(days=days_back):%Y%m%d}"
 
 
 def _what_is_stored(
-    found: _Stored, needed: int | None, ranked: bool, start: date | None, end: date | None
+    found: _Stored, needed: int | None, ranked: bool, start: date | None, end: date | None, provider: str = IBKR
 ) -> tuple[str, list[str], str | None]:
     """In words what is stored of a symbol, what a run would miss, and why it cannot run at all.
 
     What stops the run is said in the last of the three only, so that no page says it twice.
     """
     days = found.days
+    fetch = "Download" if provider == IBKR else "Import"
+    source = "" if provider == IBKR else f" from {provider}"
     if not days:
-        text = found.problem or "no daily prices stored"
-        return text, [], f"{text}. Download them first."
+        text = found.problem or f"no daily prices stored{source}"
+        return text, [], f"{text}. {fetch} them first."
     problems: list[str] = []
     error = None
     if start is not None:
         before = sum(day < start for day in days)
         if days[-1] < start:
-            error = "the stored prices end before the start. Download more."
+            error = f"the stored prices{source} end before the start. {fetch} more."
         elif needed is not None and len(days) <= needed:
             short = f"the strategy needs more than {needed} days of prices, and there are {len(days)}"
             if ranked:
                 problems.append(short)
             else:
-                error = f"{short}. Download more."
+                error = f"{short}. {fetch} more."
         elif needed is not None and before < needed:
             problems.append(
                 f"the strategy needs {needed} days before the start and there are {before}, so the run starts later"
@@ -419,6 +480,80 @@ def _check_fields(form: _Form) -> tuple[date | None, date | None, Decimal | None
     return start, end, equity
 
 
+def _first_unseen(share: float, first: date, newest: date) -> tuple[date | None, str | None]:
+    """The day that the first test from *first* would keep the days from, or why there is none.
+
+    The same as ``run_backtest()`` does it: the last *share* of the sessions from
+    the start to the newest stored day.
+    """
+    try:
+        days = sessions(first, newest)
+    except PriceDataError as exc:
+        return None, str(exc)
+    try:
+        return first_unseen_day(days, share), None
+    except ValueError:
+        text = (
+            f"There are {len(days)} trading days from the first day to the newest price. That is too few to keep "
+            f"{share:.0%} of them aside. Choose an earlier first day."
+        )
+        return None, text
+
+
+def _check_period(form: _Form, checker: _Checker, start: date, end: date | None) -> None:
+    """Which days a run would test and which are kept aside (R70), with a message for a day among those."""
+    names = [row.values.name for row in form.rows if row.values.name]
+    if not names:
+        return
+    research = checker.dashboard.settings.research
+    periods = ResearchPeriods(Path(research.storage.strategy_registry_db).resolve())
+    try:
+        fixed = [periods.unseen_from(name) for name in names]
+    except (sqlite3.Error, ValueError) as exc:
+        form.errors["strategies"] = f"The days that are kept aside cannot be read: {exc}"
+        return
+    symbols = [symbol for row in form.rows if row.wanted for symbol in row.wanted.symbols]
+    complete = all(row.wanted for row in form.rows) and all(
+        checker.stored(form.provider, symbol).days for symbol in symbols
+    )
+    have = {day for symbol in symbols for day in checker.stored(form.provider, symbol).days} if complete else set()
+    found = [day for day in fixed if day is not None]
+    expected = None in fixed
+    if expected:
+        if not have or start > max(have):  # what is stored says by itself why it cannot run
+            return
+        day, problem = _first_unseen(research.backtest.oos_split_ratio, start, max(have))
+        if day is None:
+            form.errors["start"] = problem or ""
+            return
+        found.append(day)
+    unseen = min(found)
+    kept = f"The days from {day_words(unseen)} are kept aside for the check on unseen data."
+    if start >= unseen:
+        form.errors["start"] = f"{kept} Choose an earlier first day."
+        return
+    if end is not None and end >= unseen and "end" not in form.errors:
+        form.errors["end"] = f"{kept} Choose an earlier last day, or leave it empty."
+        form.end_is_unseen = True
+    last_wanted = unseen - timedelta(days=1)
+    if end is not None and start <= end < unseen:
+        last_wanted = end
+    tested = [day for day in have if start <= day <= last_wanted]
+    words = [f"Tests {day_words(min(tested))} to {day_words(max(tested))}."] if tested else []
+    words.append(kept)
+    if expected:
+        words.append("That day is fixed at the first test.")
+    source = form.source
+    if source is not None and not source.request.get("develop") and source.last_day is not None:
+        went = date.fromisoformat(source.last_day[:10])
+        if went >= unseen:
+            words.append(
+                f"The run that this is filled from went up to {day_words(went)}. "
+                "The new run stops earlier than that one."
+            )
+    form.period = " ".join(words)
+
+
 def _check_form(
     dashboard: Dashboard,
     source: data.Run | None,
@@ -432,6 +567,7 @@ def _check_form(
         fields.get("end", "").strip(),
         fields.get("equity", "").strip(),
         fields.get("label", "").strip(),
+        provider=fields.get("provider", "").strip() or IBKR,
     )
     start, end, equity = _check_fields(form)
 
@@ -440,7 +576,7 @@ def _check_form(
     seen: set[str] = set()
     weights: list[Decimal | None] = []
     for values in rows[:_MAX_ROWS]:
-        row = checker.row(values, start, end)
+        row = checker.row(values)
         weight = _weight(row)
         weights.append(weight)
         total += weight or 0
@@ -448,6 +584,12 @@ def _check_form(
             row.errors.append(f"{values.name} is in the list twice.")
         seen.add(values.name)
         form.rows.append(row)
+    form.providers, problem = checker.providers(form.rows, form.provider)
+    if problem:
+        form.errors["provider"] = problem
+    else:
+        for row in form.rows:
+            checker.check_prices(row, form.provider, start, end)
     if not form.rows:
         form.errors["strategies"] = "Add at least one strategy."
     elif len(rows) > _MAX_ROWS:
@@ -458,6 +600,8 @@ def _check_form(
         form.weights = f"{total:f}% of the money is given to strategies. {Decimal(100) - total:f}% stays in cash."
 
     _check_rates(form, prices_root(dashboard), start)
+    if start is not None and "start" not in form.errors and "provider" not in form.errors:
+        _check_period(form, checker, start, end)
 
     if not form.failed and start is not None:
         strategies = [
@@ -474,6 +618,8 @@ def _check_form(
             "created_by": "operator",
             "batch": source.batch if source else None,
             "unseen_from": source.request.get("unseen_from") if source else None,
+            "develop": True,
+            "provider": form.provider,
         }
     return form
 
@@ -533,6 +679,7 @@ def _start_values(source: data.Run) -> tuple[list[_RowValues], dict[str, str]]:
         "end": str(source.request.get("end") or ""),
         "equity": "" if equity is None else f"{Decimal(str(equity)).normalize():f}",
         "label": str(source.request.get("label") or ""),
+        "provider": str(source.request.get("provider") or IBKR),
     }
     return rows, fields
 
@@ -554,6 +701,9 @@ def new(request: Request, strategy: str = "", run: str = "") -> HTMLResponse:
     else:
         rows, fields = [_RowValues("0", name=strategy, weight="100")], {}
     form = _check_form(dashboard, source, rows, fields)
+    # A run over the whole period is filled as it was, but its last day must not stop the new one.
+    if source is not None and not source.request.get("develop") and form.end_is_unseen:
+        form = _check_form(dashboard, source, rows, fields | {"end": ""})
     checker = _Checker(dashboard, source)
     for row in form.rows:
         if not row.values.name:
@@ -633,7 +783,8 @@ def _refuse(dashboard: Dashboard, request: Request, message: str, status_code: i
 def _download_arguments(symbols: str, start: str) -> list[str]:
     """The arguments after ``download``. Raises ``ActionRefused`` for what the page must not send."""
     wanted = list(dict.fromkeys(symbols.split(",")))
-    if not 0 < len(wanted) <= _MAX_DOWNLOAD_SYMBOLS or not all(SYMBOL_PATTERN.fullmatch(name) for name in wanted):
+    good = all(SYMBOL_PATTERN.fullmatch(name) and name[0].isalnum() for name in wanted)
+    if not 0 < len(wanted) <= _MAX_DOWNLOAD_SYMBOLS or not good:
         msg = "These are not symbols."
         raise ActionRefused(msg)
     return [f"--symbols={','.join(wanted)}", _start_argument(start)]
@@ -657,6 +808,13 @@ _TWS = "This needs TWS or IB Gateway to be running."
 def confirm_download(request: Request, symbols: str = "", start: str = "") -> Response:
     """The sentence to agree to before a download is queued."""
     dashboard, _ = services(request)
+    return confirm_prices_download(dashboard, request, symbols, start)
+
+
+def confirm_prices_download(
+    dashboard: Dashboard, request: Request, symbols: str, start: str, extra: Mapping[str, str] | None = None
+) -> Response:
+    """The dialog for a download of daily bars, or why it is not offered. *extra* is sent along with it."""
     try:
         arguments = _download_arguments(symbols, start)
     except ActionRefused as exc:
@@ -666,7 +824,7 @@ def confirm_download(request: Request, symbols: str = "", start: str = "") -> Re
         title=DOWNLOAD_PRICES.title,
         sentence=f"{DOWNLOAD_PRICES.describe(arguments)} {_TWS}",
         url="/backtests/download",
-        values={"symbols": symbols, "start": start},
+        values={"symbols": symbols, "start": start, **(extra or {})},
         button="Queue the download",
     )
 
@@ -675,6 +833,13 @@ def confirm_download(request: Request, symbols: str = "", start: str = "") -> Re
 def confirm_rates(request: Request, start: str = "") -> Response:
     """The sentence to agree to before a download of exchange rates is queued."""
     dashboard, _ = services(request)
+    return confirm_rates_download(dashboard, request, start)
+
+
+def confirm_rates_download(
+    dashboard: Dashboard, request: Request, start: str, extra: Mapping[str, str] | None = None
+) -> Response:
+    """The dialog for a download of exchange rates, or why it is not offered. *extra* is sent along with it."""
     try:
         arguments = [_start_argument(start)]
     except ActionRefused as exc:
@@ -684,7 +849,7 @@ def confirm_rates(request: Request, start: str = "") -> Response:
         title=DOWNLOAD_RATES.title,
         sentence=f"{DOWNLOAD_RATES.describe(arguments)} {_TWS}",
         url="/backtests/rates",
-        values={"start": start},
+        values={"start": start, **(extra or {})},
         button="Queue the download",
     )
 
@@ -697,6 +862,7 @@ def _queue_download(
     arguments: Callable[[], list[str]],
     confirmed: str,
     details: dict[str, object],
+    page: str,
 ) -> Response:
     dashboard, queue = services(request)
     number: list[int] = []
@@ -712,7 +878,7 @@ def _queue_download(
     outcome = dashboard.actions.run_numbered(request_info(request), "jobs.start", kind, details, add)
     if outcome.status != "done":
         return _refuse(dashboard, request, outcome.result, 400 if outcome.status == "refused" else 500)
-    return dashboard.render("parts/backtest_queued.html", number=number[0])
+    return dashboard.render("parts/backtest_queued.html", number=number[0], page=page)
 
 
 @router.post("/backtests/download")
@@ -721,6 +887,7 @@ def download(
     symbols: Annotated[str, Form()],
     start: Annotated[str, Form()],
     confirmed: Annotated[str, Form()] = "",
+    page: Annotated[str, Form()] = "",
 ) -> Response:
     """Queue ``research.py download``."""
     return _queue_download(
@@ -731,11 +898,17 @@ def download(
         lambda: _download_arguments(symbols, start),
         confirmed,
         {"symbols": symbols, "start": start},
+        page,
     )
 
 
 @router.post("/backtests/rates")
-def rates(request: Request, start: Annotated[str, Form()], confirmed: Annotated[str, Form()] = "") -> Response:
+def rates(
+    request: Request,
+    start: Annotated[str, Form()],
+    confirmed: Annotated[str, Form()] = "",
+    page: Annotated[str, Form()] = "",
+) -> Response:
     """Queue ``research.py rates``."""
     return _queue_download(
         request,
@@ -745,4 +918,5 @@ def rates(request: Request, start: Annotated[str, Form()], confirmed: Annotated[
         lambda: [_start_argument(start)],
         confirmed,
         {"start": start},
+        page,
     )

@@ -21,20 +21,31 @@ from fastapi import APIRouter, Request
 from starlette.exceptions import HTTPException
 from starlette.responses import JSONResponse, Response
 
+from src.core import backtest_results as data
+from src.core.backtest_references import MAX_NOTE, ReferenceStore
 from src.core.config import TransactionCostConfig
 from src.core.const import SYMBOL_PATTERN
 from src.core.releases import open_read_only
-from src.dashboard import backtest_data as data
 from src.dashboard.backtest_shared import (
     BUILT_FILES,
+    STATUS_WORDS,
     backtest_store,
     cost_lines,
+    count_words,
+    currency_of,
     day_words,
+    decimal_words,
+    figure_lines,
     known_run,
+    money_words,
+    period_words,
     prices_root,
+    reason_words,
     services,
+    share_words,
+    version_words,
 )
-from src.dashboard.formatting import MINUS, NONE, money, percent
+from src.dashboard.formatting import NONE, money, percent
 from src.dashboard.jobs import STRATEGY_BACKTEST, Job
 from src.dashboard.navigation import Page, Section
 from src.dashboard.price_data import READ_ERRORS, chart_time, real_bars
@@ -50,6 +61,7 @@ if TYPE_CHECKING:
     import pandas as pd
     from starlette.responses import HTMLResponse
 
+    from src.core.backtest_references import Reference
     from src.dashboard.jobs import JobQueue
     from src.dashboard.rendering import Dashboard
 
@@ -68,15 +80,10 @@ _TRADES_PER_PAGE = 25
 _SIGNALS_PER_PAGE = 50
 _DAYS_PER_PAGE = 50
 _MAX_POINTS = 5000
+_ALL = "all"
+_NO_SIGNAL = "no_signal"
 _REFRESH_SECONDS = 2
 _MONTHS = ("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
-_STATUS_WORDS = {
-    "running": "Running",
-    "finished": "Finished",
-    "failed": "Failed",
-    "stopped": "Stopped",
-    "unknown, started outside the dashboard": "Unknown, started outside the dashboard",
-}
 _OUTCOME_WORDS = {
     "missed": "Not run",
     "no_signal": "No signal",
@@ -86,34 +93,10 @@ _OUTCOME_WORDS = {
     "submitted": "Order sent",
     "rejected": "Refused",
 }
-_REASON_WORDS = {
-    "stop_loss": "Stop-loss",
-    "take_profit": "Target",
-    "target_weight": "Rebalance",
-    "reversal": "Turned around",
-    "signal": "Signal",
-}
 _READ_PROBLEMS = (sqlite3.Error, ValueError, KeyError, TypeError, OSError)
 
 
 # ── Words ────────────────────────────────────────────────────────────────
-
-
-def _decimal(value: object, places: int = 2) -> str:
-    found = data.number(value)
-    if found is None:
-        return NONE
-    text = f"{abs(found):,.{places}f}"
-    return f"{MINUS}{text}" if found < 0 and float(text.replace(",", "")) else text
-
-
-def _count(value: object) -> str:
-    found = data.number(value)
-    return NONE if found is None else f"{found:,.4f}".rstrip("0").rstrip(".")
-
-
-def _share(value: object) -> str:
-    return percent(data.number(value))
 
 
 def _signed(value: float | None) -> str:
@@ -122,15 +105,6 @@ def _signed(value: float | None) -> str:
         return NONE
     text = percent(value)
     return f"+{text}" if value > 0 and text != "0.00%" else text
-
-
-def _money(value: object, currency: str) -> str:
-    return money(data.number(value), currency)
-
-
-def _reason(value: object) -> str:
-    text = str(value or "")
-    return _REASON_WORDS.get(text, text[:1].upper() + text[1:]) if text else NONE
 
 
 def _page_number(text: str) -> int:
@@ -142,10 +116,6 @@ def _pages_of(total: int, per_page: int) -> int:
 
 
 # ── What the routes use ──────────────────────────────────────────────────
-
-
-def _currency(dashboard: Dashboard) -> str:
-    return dashboard.database.get_setting("currency") or "GBP"
 
 
 def _status(queue: JobQueue, run: data.Run) -> str:
@@ -161,6 +131,15 @@ def _job_of_run(queue: JobQueue, run_id: str) -> Job | None:
     return max(found, key=lambda job: job.id) if found else None
 
 
+def _references(dashboard: Dashboard) -> dict[str, Reference]:
+    """The reference runs by ID. None if the database cannot be read, which the page of them says."""
+    try:
+        return {item.run_id: item for item in ReferenceStore(backtest_store(dashboard).database).all()}
+    except _READ_PROBLEMS as exc:
+        logger.warning("Reference runs cannot be read: %s", exc, extra=_DOMAIN)
+        return {}
+
+
 # ── The list ─────────────────────────────────────────────────────────────
 
 
@@ -172,29 +151,22 @@ class _ListRow:
     period: str
     figures: tuple[str, str, str, str, str]
     """Return, yearly return, Sharpe, largest drawdown, trades."""
+    reference: bool
 
 
-def _period(run: data.Run) -> str:
-    if run.first_day and run.last_day:
-        return f"{day_words(run.first_day)} to {day_words(run.last_day)}"
-    start, end = run.request.get("start"), run.request.get("end")
-    if not start:
-        return NONE
-    return f"{day_words(str(start))} to {day_words(str(end)) if end else 'the newest day'}"
-
-
-def _list_row(run: data.Run, status: str, currency: str) -> _ListRow:
+def _list_row(run: data.Run, status: str, currency: str, references: set[str]) -> _ListRow:
     view = run.metrics.get(currency) if status == "finished" else None
     figures = (NONE,) * 5
     if isinstance(view, dict):
         figures = (
-            _share(view.get("total_return")),
-            _share(view.get("cagr")),
-            _decimal(view.get("sharpe")),
-            _share(view.get("max_drawdown")),
-            _count(view.get("num_trades")),
+            share_words(view.get("total_return")),
+            share_words(view.get("cagr")),
+            decimal_words(view.get("sharpe")),
+            share_words(view.get("max_drawdown")),
+            count_words(view.get("num_trades")),
         )
-    return _ListRow(run, status, _STATUS_WORDS.get(status, status), _period(run), figures)
+    words = STATUS_WORDS.get(status, status)
+    return _ListRow(run, status, words, period_words(run), figures, run.run_id in references)
 
 
 @router.get("/backtests")
@@ -203,13 +175,14 @@ def backtests(
 ) -> HTMLResponse:
     """The backtests, newest first."""
     dashboard, queue = services(request)
-    currency = _currency(dashboard)
+    currency = currency_of(dashboard)
     problem = None
     try:
         runs = backtest_store(dashboard).runs()
     except _READ_PROBLEMS as exc:
         logger.warning("Saved backtests cannot be read: %s", exc, extra=_DOMAIN)
         runs, problem = [], f"The saved backtests cannot be read: {exc}"
+    references = _references(dashboard)
     found = [(run, _status(queue, run)) for run in runs]
     filters = {"strategy": strategy, "by": by, "batch": batch, "status": status}
     shown = [
@@ -232,7 +205,7 @@ def backtests(
         "/backtests",
         200,
         rows=[
-            _list_row(run, state, currency)
+            _list_row(run, state, currency, set(references))
             for run, state in shown[(number - 1) * _RUNS_PER_PAGE : number * _RUNS_PER_PAGE]
         ],
         problem=problem,
@@ -246,7 +219,7 @@ def backtests(
         strategies=sorted({name for run, _ in found for name in run.names}),
         creators=sorted({run.created_by for run, _ in found}),
         batches=sorted({run.batch for run, _ in found if run.batch}),
-        run_statuses=sorted({(state, _STATUS_WORDS.get(state, state)) for _, state in found}),
+        run_statuses=sorted({(state, STATUS_WORDS.get(state, state)) for _, state in found}),
         money_in=currency,
     )
 
@@ -297,45 +270,6 @@ def _bar_cache(root: Path) -> Callable[[str], pd.DataFrame | None]:
 def _excursion_of(trade: Mapping[str, Any], read: Callable[[str], pd.DataFrame | None]) -> data.Excursion | None:
     bars = read(str(trade["symbol"]))
     return None if bars is None else data.excursion(trade, bars)
-
-
-def _average_exposure(rows: Sequence[Mapping[str, Any]]) -> float | None:
-    shares = []
-    for row in rows:
-        exposure, equity = data.number(row["exposure"]), data.number(row["equity"])
-        if exposure is not None and equity is not None and equity > 0:
-            shares.append(exposure / equity)
-    return sum(shares) / len(shares) if shares else None
-
-
-def _figures(
-    view: Mapping[str, Any], equity: Sequence[Mapping[str, Any]], trades: Sequence[Mapping[str, Any]], currency: str
-) -> list[tuple[str, str, str | None]]:
-    start = data.number(view.get("start_equity"))
-    days = [str(row["day"]) for row in equity]
-    values = [float(row["equity"]) for row in equity]
-    longest = data.longest_drawdown(days, start, values) if start is not None else None
-    if longest is None:
-        length, span = (NONE, None) if start is None else ("0 trading days", None)
-    else:
-        length = f"{longest[0]:,} trading day{'' if longest[0] == 1 else 's'}"
-        span = f"{day_words(longest[1])} to {day_words(longest[2])}"
-    results = [result for trade in trades if (result := data.trade_result(trade, currency)) is not None]
-    average = sum(results) / len(results) if results else None
-    return [
-        ("Final equity", _money(view.get("end_equity"), currency), f"started with {_money(start, currency)}"),
-        ("Return", _share(view.get("total_return")), None),
-        ("Yearly return", _share(view.get("cagr")), None),
-        ("Sharpe", _decimal(view.get("sharpe")), "return for each unit of risk"),
-        ("Sortino", _decimal(view.get("sortino")), "the same, counting falls only"),
-        ("Largest drawdown", _share(view.get("max_drawdown")), "largest fall from a high"),
-        ("Longest drawdown", length, span),
-        ("Trades", f"{len(trades):,}", None),
-        ("Winners", _share(view.get("win_rate")) if trades else NONE, "share of trades with a gain"),
-        ("Profit factor", _decimal(view.get("profit_factor")), "gains divided by losses"),
-        ("Average trade", money(average, currency), "after commission"),
-        ("Average invested", _share(_average_exposure(equity)), "share of the equity"),
-    ]
 
 
 def _month_cell(value: float | None) -> tuple[str, str]:
@@ -432,7 +366,7 @@ def result(request: Request, run_id: str) -> HTMLResponse:
     """A run, from what is stored."""
     dashboard, queue = services(request)
     run = known_run(dashboard, run_id)
-    currency = _currency(dashboard)
+    currency = currency_of(dashboard)
     store = backtest_store(dashboard)
     status = _status(queue, run)
     job = _job_of_run(queue, run_id)
@@ -440,14 +374,16 @@ def result(request: Request, run_id: str) -> HTMLResponse:
         "run": run,
         "run_id": run_id,
         "status": status,
-        "status_words": _STATUS_WORDS.get(status, status),
-        "period": _period(run),
+        "status_words": STATUS_WORDS.get(status, status),
+        "period": period_words(run),
         "strategies": [_strategy_line(entry) for entry in run.entries],
         "job": job,
         "money_in": currency,
         "running": run.status == "running" and status != "failed",
         "finished": status == "finished",
         "repeat_of_release": run.release_id is not None,
+        "reference": _references(dashboard).get(run_id),
+        "max_note": MAX_NOTE,
     }
     if context["running"]:
         context.update(_progress_context(queue, run))
@@ -465,7 +401,7 @@ def result(request: Request, run_id: str) -> HTMLResponse:
             ]
             for row in symbols
         ],
-        code_version=_version_words(run.code_version),
+        code_version=version_words(run.code_version),
         request_text=json.dumps(run.request, indent=2, sort_keys=True),
     )
     view = run.metrics.get(currency)
@@ -475,7 +411,7 @@ def result(request: Request, run_id: str) -> HTMLResponse:
         chart_symbols = [str(row["symbol"]) for row in symbols]
         first = str(trades[0]["symbol"]) if trades else (chart_symbols[0] if chart_symbols else "")
         context.update(
-            figures=_figures(view, equity, trades, currency),
+            figures=figure_lines(data.summary_figures(view, equity, trades, currency), currency),
             months=_months(view, equity),
             month_names=[*_MONTHS, "Year"],
             trades=_trades_context(dashboard, run_id, "", "", "", "1", trades),
@@ -488,13 +424,6 @@ def result(request: Request, run_id: str) -> HTMLResponse:
         context["finished"] = False
         context["no_figures"] = f"This run holds no figures in {currency}."
     return dashboard.page("backtest.html", "/backtests", 200, **context)
-
-
-def _version_words(version: str | None) -> str:
-    if version is None:
-        return "Unknown"
-    commit, plus, _ = version.partition("+")
-    return f"{commit[:12]}{', with changes that were not committed' if plus else ''}"
 
 
 @router.get("/parts/backtests/{run_id}/progress")
@@ -526,7 +455,7 @@ def _trades_context(
     page: str,
     trades: Sequence[Mapping[str, Any]],
 ) -> dict[str, object]:
-    currency = _currency(dashboard)
+    currency = currency_of(dashboard)
     root = prices_root(dashboard)
     read = _bar_cache(root)
     shown = [
@@ -548,11 +477,11 @@ def _trades_context(
                 "strategy": trade["strategy"],
                 "symbol": trade["symbol"],
                 "side": "Short" if trade["side"] == "short" else "Long",
-                "quantity": _count(trade["quantity"]),
-                "entry": f"{day_words(trade['entry_day'])} at {_money(trade['entry_price'], price)}",
-                "exit": f"{day_words(trade['exit_day'])} at {_money(trade['exit_price'], price)}",
-                "reason": _reason(trade["exit_reason"]),
-                "commission": _money(trade[f"commission_{currency.lower()}"], currency),
+                "quantity": count_words(trade["quantity"]),
+                "entry": f"{day_words(trade['entry_day'])} at {money_words(trade['entry_price'], price)}",
+                "exit": f"{day_words(trade['exit_day'])} at {money_words(trade['exit_price'], price)}",
+                "reason": reason_words(trade["exit_reason"]),
+                "commission": money_words(trade[f"commission_{currency.lower()}"], currency),
                 "result": money(result, currency),
                 "tone": "" if not result else "gain" if result > 0 else "loss",
                 "best": NONE if found is None else percent(found.best),
@@ -578,7 +507,7 @@ def _trades_context(
         "reason": reason,
         "strategies": sorted({str(t["strategy"]) for t in trades}),
         "symbols": sorted({str(t["symbol"]) for t in trades}),
-        "reasons": sorted({(str(t["exit_reason"]), _reason(t["exit_reason"])) for t in trades}),
+        "reasons": sorted({(str(t["exit_reason"]), reason_words(t["exit_reason"])) for t in trades}),
         "money_in": currency,
     }
 
@@ -602,26 +531,34 @@ def trades_part(
 
 def _order_words(order: Mapping[str, Any], currency: str) -> str:
     action = "Buy" if order["action"] == "BUY" else "Sell"
-    text = f"{action} {_count(order['quantity'])}"
+    text = f"{action} {count_words(order['quantity'])}"
     if order["limit_price"] is not None:
-        text += f", limit {_money(order['limit_price'], currency)}"
+        text += f", limit {money_words(order['limit_price'], currency)}"
     if order["refused"] is not None:
         return f"{text}: refused, {order['refused']}"
     if data.number(order["filled_quantity"]):
-        return f"{text}: {_count(order['filled_quantity'])} filled at {_money(order['fill_price'], currency)}"
+        return f"{text}: {count_words(order['filled_quantity'])} filled at {money_words(order['fill_price'], currency)}"
     return f"{text}: not filled"
+
+
+def _sentence(text: object) -> str:
+    """*text* with a capital letter at the start."""
+    words = str(text or "")
+    return words[:1].upper() + words[1:]
 
 
 def _signals_context(dashboard: Dashboard, run_id: str, outcome: str, page: str) -> dict[str, object]:
     store = backtest_store(dashboard)
     outcomes = store.outcomes(run_id)
-    outcome = outcome if outcome in outcomes else ""
+    outcome = outcome if outcome in (*outcomes, _ALL) else ""
+    # Without a choice, the days without a signal are left out, because they bury the others.
+    wanted_outcome, without = ("", "") if outcome == _ALL else (outcome, "" if outcome else _NO_SIGNAL)
     number = _page_number(page)
-    found, total = store.signals(run_id, outcome, number, _SIGNALS_PER_PAGE)
+    found, total = store.signals(run_id, wanted_outcome, number, _SIGNALS_PER_PAGE, without=without)
     pages = _pages_of(total, _SIGNALS_PER_PAGE)
     if number > pages:
         number = pages
-        found, total = store.signals(run_id, outcome, number, _SIGNALS_PER_PAGE)
+        found, total = store.signals(run_id, wanted_outcome, number, _SIGNALS_PER_PAGE, without=without)
     currencies = _price_currencies(prices_root(dashboard), [str(row["symbol"]) for row in found if row["symbol"]])
     rows = []
     for row in found:
@@ -632,10 +569,10 @@ def _signals_context(dashboard: Dashboard, run_id: str, outcome: str, page: str)
                 "day": day_words(row["day"]),
                 "strategy": row["strategy"],
                 "symbol": row["symbol"] or "The whole list",
-                "wanted": NONE if wanted is None else f"{_count(wanted)} shares",
-                "close": NONE if row["last_close"] is None else _money(row["last_close"], currency),
+                "wanted": NONE if wanted is None else f"{count_words(wanted)} shares",
+                "close": NONE if row["last_close"] is None else money_words(row["last_close"], currency),
                 "outcome": _OUTCOME_WORDS.get(str(row["outcome"]), str(row["outcome"])),
-                "why": row["reason"] or "",
+                "why": _sentence(row["reason"]),
                 "orders": [_order_words(order, currency) for order in row["orders"]],
             }
         )
@@ -653,6 +590,7 @@ def _signals_context(dashboard: Dashboard, run_id: str, outcome: str, page: str)
         "following": address(number + 1) if number < pages else None,
         "outcome": outcome,
         "outcomes": [(value, _OUTCOME_WORDS.get(value, value)) for value in outcomes],
+        "hidden_only": not total and outcome == "" and _NO_SIGNAL in outcomes,
     }
 
 
@@ -672,7 +610,7 @@ def equity_part(request: Request, run_id: str, page: str = "1") -> HTMLResponse:
     """The values of the equity chart as a table."""
     dashboard, _ = services(request)
     _finished(dashboard, run_id)
-    currency = _currency(dashboard)
+    currency = currency_of(dashboard)
     equity = backtest_store(dashboard).equity(run_id, currency)
     portfolio = equity.pop("", [])
     pages = _pages_of(len(portfolio), _DAYS_PER_PAGE)
@@ -688,9 +626,9 @@ def equity_part(request: Request, run_id: str, page: str = "1") -> HTMLResponse:
     rows = [
         [
             day_words(row["day"]),
-            _money(row["equity"], currency),
+            money_words(row["equity"], currency),
             percent(fall),
-            *(_money(by_day[name].get(row["day"]), currency) for name in names),
+            *(money_words(by_day[name].get(row["day"]), currency) for name in names),
         ]
         for row, fall in zip(portfolio[part], falls[part], strict=True)
     ]
@@ -711,37 +649,25 @@ def curves(request: Request, run_id: str) -> JSONResponse:
     """The equity curves in the currency of the switch: return and profit since the start, and drawdown."""
     dashboard, _ = services(request)
     run = _finished(dashboard, run_id)
-    currency = _currency(dashboard)
+    currency = currency_of(dashboard)
     store = backtest_store(dashboard)
     equity = store.equity(run_id, currency)
     portfolio = equity.pop("", [])
     strategies = store.strategies(run_id)
     days = [str(row["day"]) for row in portfolio]
-
-    def series(name: str, rows: Sequence[Mapping[str, Any]], start: float) -> dict[str, object]:
-        values = {str(row["day"]): float(row["equity"]) for row in rows}
-        found = [values.get(day) for day in days]
-        known = [value for value in found if value is not None]
-        falls = iter(data.drawdowns(start, known))
-        return {
-            "name": name,
-            "return": [None if v is None else round((v / start - 1) * 100, 6) for v in found],
-            "profit": [None if v is None else round(v - start, 2) for v in found],
-            "drawdown": [None if v is None else round(next(falls) * 100, 6) for v in found],
-        }
-
     start = data.number((run.metrics.get(currency) or {}).get("start_equity"))
     lines = []
     if len(strategies) > 1:
         for item in strategies:
             own = data.number((item["metrics"].get(currency) or {}).get("start_equity"))
             if own:
-                lines.append(series(str(item["strategy"]), equity.get(str(item["strategy"]), []), own))
+                name = str(item["strategy"])
+                lines.append(data.curve_series(name, days, equity.get(name, []), own))
     return JSONResponse(
         {
             "currency": currency,
             "days": days,
-            "portfolio": series("Portfolio", portfolio, start) if start else None,
+            "portfolio": data.curve_series("Portfolio", days, portfolio, start) if start else None,
             "strategies": lines,
         }
     )
@@ -752,7 +678,7 @@ def excursions(request: Request, run_id: str) -> JSONResponse:
     """The best and worst point of each trade, in percent of its entry price."""
     dashboard, _ = services(request)
     _finished(dashboard, run_id)
-    currency = _currency(dashboard)
+    currency = currency_of(dashboard)
     read = _bar_cache(prices_root(dashboard))
     points, missing = [], 0
     trades = backtest_store(dashboard).trades(run_id)
@@ -817,7 +743,7 @@ def bars_of_run(request: Request, run_id: str, symbol: str = "") -> Response:
     note = f"Daily prices{provider}, over the days of the run."
     if _data_hash(window) != saved["data_hash"]:
         note += " The stored prices have changed since this run, so the chart can differ from what it used."
-    currency = _currency(dashboard)
+    currency = currency_of(dashboard)
     points = []
     for stamp, o, h, low, c, volume in real_bars(window)[["open", "high", "low", "close", "volume"]].itertuples(
         name=None
@@ -839,7 +765,7 @@ def bars_of_run(request: Request, run_id: str, symbol: str = "") -> Response:
                 "time": trade["entry_day"],
                 "buy": long,
                 "kind": "entry",
-                "text": f"{'Bought' if long else 'Sold short'} at {_money(trade['entry_price'], price)} "
+                "text": f"{'Bought' if long else 'Sold short'} at {money_words(trade['entry_price'], price)} "
                 f"({trade['strategy']})",
             }
         )
@@ -848,8 +774,8 @@ def bars_of_run(request: Request, run_id: str, symbol: str = "") -> Response:
                 "time": trade["exit_day"],
                 "buy": not long,
                 "kind": "gain" if result is not None and result > 0 else "loss",
-                "text": f"{'Sold' if long else 'Bought back'} at {_money(trade['exit_price'], price)}, "
-                f"{_reason(trade['exit_reason']).lower()}, {outcome}",
+                "text": f"{'Sold' if long else 'Bought back'} at {money_words(trade['exit_price'], price)}, "
+                f"{reason_words(trade['exit_reason']).lower()}, {outcome}",
             }
         )
     marks.sort(key=lambda mark: str(mark["time"]))

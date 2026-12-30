@@ -28,7 +28,6 @@ import pandas as pd
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from src.backtest.metrics import MetricsCalculator
-from src.backtest.research_rules import first_unseen_day
 from src.backtest.sessions import us_sessions
 from src.backtest.strategy_backtest import StrategyBacktester, TradedStrategy
 from src.core.bar_checks import usable_bars
@@ -38,7 +37,7 @@ from src.core.currency import MissingRateError
 from src.core.errors import StrategyBacktestError
 from src.core.precision import to_execution_decimal
 from src.core.releases import ReleaseError, TestedForm, brackets_of, shared_code_hash, trade_settings
-from src.core.research_store import ResearchPeriods
+from src.core.research_store import ResearchPeriods, first_unseen_day
 from src.data.historical.accepted_jumps import read_accepted_jumps
 from src.data.historical.exchange_rates import load_rates
 from src.data.historical.metadata import MetadataIndex
@@ -68,12 +67,19 @@ __all__: list[str] = [
     "StoredSymbol",
     "StrategyBacktestRequest",
     "StrategyRun",
+    "code_version_of_atlas",
+    "first_unseen_of",
     "load_symbols",
     "plan_run",
     "repeat",
     "repeat_run",
     "replay_release",
+    "result_rows",
     "run_backtest",
+    "run_settings",
+    "stored_rates",
+    "tested_form",
+    "trade_plan",
 ]
 
 logger = logging.getLogger(__name__)
@@ -261,7 +267,7 @@ class RunStore:
             "label": request.label,
             "status": "running",
             "created_at": datetime.now(UTC).isoformat(),
-            "code_version": _code_version(),
+            "code_version": code_version_of_atlas(),
             "request": request.model_dump_json(),
             "settings": json.dumps(settings, sort_keys=True),
             "release_id": release_id,
@@ -277,7 +283,7 @@ class RunStore:
 
     def finish(self, run_id: str, plan: RunPlan, result: StrategyBacktestResult) -> None:
         """Save the results and mark the run as finished, all or nothing."""
-        tables, metrics = _result_rows(plan, result)
+        tables, metrics = result_rows(plan, result)
         last_day = plan.sessions[-1].isoformat()
         with closing(self._connect()) as connection, connection:
             for table, rows in tables.items():
@@ -325,15 +331,7 @@ def run_backtest(
     Raises ``sqlite3.Error`` or ``OSError`` only if the run cannot be saved at all.
     """
 
-    periods = ResearchPeriods(Path(config.storage.strategy_registry_db))
-
-    def first_unseen(sessions: Sequence[date]) -> date:
-        names = [item.name for item in request.strategies]
-        # The day is fixed at the first run, so that later runs cannot reveal more.
-        return min(
-            periods.unseen_from(name) or periods.set(name, first_unseen_day(sessions, config.backtest.oos_split_ratio))
-            for name in names
-        )
+    first_unseen = first_unseen_of(config, [item.name for item in request.strategies])
 
     def plan(rates: ExchangeRates) -> RunPlan:
         return plan_run(
@@ -345,6 +343,28 @@ def run_backtest(
         )
 
     return _run_and_save(request, config, plan, on_event, stop_requested)
+
+
+def first_unseen_of(config: SystemConfig, names: Sequence[str]) -> Callable[[Sequence[date]], date]:
+    """The first day that the strategies must not reach while they are developed, for ``plan_run()``.
+
+    For a strategy without one it is set from the sessions that it is given.
+    """
+    periods = ResearchPeriods(Path(config.storage.strategy_registry_db))
+
+    def first_unseen(sessions: Sequence[date]) -> date:
+        # The day is fixed at the first run, so that later runs cannot reveal more.
+        return min(
+            periods.unseen_from(name) or periods.set(name, first_unseen_day(sessions, config.backtest.oos_split_ratio))
+            for name in names
+        )
+
+    return first_unseen
+
+
+def run_settings(config: SystemConfig) -> dict[str, Any]:
+    """The settings that are saved with a run or a step."""
+    return config.model_dump(mode="json", include={"risk", "execution", "backtest", "data"})
 
 
 def replay_release(
@@ -411,8 +431,7 @@ def _run_and_save(
     release_id: str | None = None,
 ) -> str:
     store = RunStore(Path(config.storage.strategy_registry_db))
-    settings = config.model_dump(mode="json", include={"risk", "execution", "backtest", "data"})
-    run_id = store.begin(request, settings, release_id)
+    run_id = store.begin(request, run_settings(config), release_id)
     try:
         on_event(RunEvent("started", run_id, f"run {run_id} started"))
         finished = _run(run_id, config, store, make_plan, on_event, stop_requested)
@@ -448,7 +467,7 @@ def _run(
     stop_requested: Callable[[], bool],
 ) -> bool:
     """Plan, trade and save. ``False`` if the run was stopped."""
-    plan = make_plan(rates := _rates(config))
+    plan = make_plan(rates := stored_rates(config))
     for notice in plan.notices:
         on_event(RunEvent("notice", run_id, notice))
     if stop_requested():
@@ -469,7 +488,7 @@ def _run(
             on_event(RunEvent("progress", run_id, f"{day}: {share:.0%}", day, share))
         return not stop
 
-    result = _trade(plan, config, rates, on_day)
+    result = trade_plan(plan, config, rates, on_day)
     if result.stopped:
         store.close(run_id, "stopped")
         return False
@@ -477,7 +496,7 @@ def _run(
     return True
 
 
-def _trade(
+def trade_plan(
     plan: RunPlan, config: SystemConfig, rates: ExchangeRates, on_day: Callable[[date], bool] | None = None
 ) -> StrategyBacktestResult:
     tester = StrategyBacktester(config, rates, initial_equity=plan.initial_equity, currencies=_VIEWS)
@@ -545,9 +564,9 @@ def repeat(run_id: str, config: SystemConfig) -> Repeat:
         }
     )
     then = _settings_of(json.loads(run["settings"]), config)
-    rates = _rates(config)
+    rates = stored_rates(config)
     plan = plan_run(request, then, lambda run: forms[run.name].source, rates)
-    tables, metrics = _result_rows(plan, _trade(plan, then, rates))
+    tables, metrics = result_rows(plan, trade_plan(plan, then, rates))
     return Repeat(
         saved=saved,
         today={table: tables[table] for table in saved},
@@ -643,13 +662,15 @@ def plan_run(
     *,
     load: Callable[[Sequence[str], Path], dict[str, StoredSymbol]] | None = None,
     first_unseen: Callable[[Sequence[date]], date] | None = None,
+    code_hash: str | None = None,
 ) -> RunPlan:
     """What goes into the run of *request*.
 
     *load* replaces ``load_symbols()``, for one that remembers the bars.
     *first_unseen* gets the sessions from the start to the newest bar, and the
-    run ends before the day that it returns. Raises ``StrategyBacktestError``
-    or ``MissingRateError``.
+    run ends before the day that it returns. *code_hash* is that of the source, if
+    the caller has it already, because working it out takes longer than a short
+    run. Raises ``StrategyBacktestError`` or ``MissingRateError``.
     """
     strategies: list[TradedStrategy] = []
     forms: list[TestedForm] = []
@@ -657,7 +678,7 @@ def plan_run(
         source = read_source(wanted)
         item = _load_strategy(wanted, source)
         strategies.append(item)
-        forms.append(_form_of(item, source, config))
+        forms.append(_form_of(item, source, config, code_hash))
 
     today = datetime.now(UTC).date()
     symbols_read = sorted({s for item in strategies for s in [*item.symbols, *item.extra_symbols]})
@@ -791,12 +812,12 @@ def _load_strategy(wanted: StrategyRun, source: str) -> TradedStrategy:
     return TradedStrategy(strategy, wanted.weight, wanted.symbol, wanted.schedule)
 
 
-def _form_of(item: TradedStrategy, source: str, config: SystemConfig) -> TestedForm:
+def _form_of(item: TradedStrategy, source: str, config: SystemConfig, code_hash: str | None = None) -> TestedForm:
     """Everything that decides the trades of the strategy in this run."""
     kind: Literal["single", "universe"] = "universe" if isinstance(item.strategy, BaseUniverseStrategy) else "single"
     symbols = [*item.symbols, *item.extra_symbols]
     try:
-        code_hash = shared_code_hash(source)
+        code_hash = code_hash or shared_code_hash(source)
     except ReleaseError as exc:
         raise StrategyBacktestError(str(exc)) from exc
     return TestedForm(
@@ -811,6 +832,11 @@ def _form_of(item: TradedStrategy, source: str, config: SystemConfig) -> TestedF
         brackets=brackets_of(config, item.name) if kind == "universe" else None,
         code_hash=code_hash,
     )
+
+
+def tested_form(run: StrategyRun, source: str, config: SystemConfig) -> TestedForm:
+    """The form of one strategy, as a run with *config* would save it."""
+    return _form_of(_load_strategy(run, source), source, config)
 
 
 def load_symbols(symbols: Sequence[str], root: Path) -> dict[str, StoredSymbol]:
@@ -837,7 +863,7 @@ def load_symbols(symbols: Sequence[str], root: Path) -> dict[str, StoredSymbol]:
             metadata.close()
 
 
-def _rates(config: SystemConfig) -> ExchangeRates:
+def stored_rates(config: SystemConfig) -> ExchangeRates:
     return load_rates(ParquetStore(Path(config.storage.historical_data_path).resolve()), [("GBP", "USD")])
 
 
@@ -868,7 +894,7 @@ def _warmed_up(
 # ── Saving ───────────────────────────────────────────────────────────────
 
 
-def _result_rows(plan: RunPlan, result: StrategyBacktestResult) -> tuple[dict[str, list[dict[str, Any]]], str]:
+def result_rows(plan: RunPlan, result: StrategyBacktestResult) -> tuple[dict[str, list[dict[str, Any]]], str]:
     """The rows of each result table without the run ID, and the metrics of the portfolio."""
     weights = {item.name: to_execution_decimal(item.weight) for item in plan.strategies}
     by_day: dict[tuple[date, str], list[StrategyDay]] = defaultdict(list)
@@ -1059,7 +1085,7 @@ def _insert(connection: sqlite3.Connection, table: str, rows: Sequence[dict[str,
         connection.executemany(sql, rows)
 
 
-def _code_version() -> str | None:
+def code_version_of_atlas() -> str | None:
     """The git commit of Atlas, with ``+changes`` if files differ from it. ``None`` without git."""
     git = shutil.which("git")
     if git is None:

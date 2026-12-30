@@ -226,6 +226,8 @@ def test_package_init_has_no_logic_symbols() -> None:
         "models",
         "parameters",
         "rule_strategy",
+        "ranges",
+        "signal_differences",
         "universe_rules",
         "validation_gate",
     }

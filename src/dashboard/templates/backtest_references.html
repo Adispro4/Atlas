@@ -1,0 +1,57 @@
+{% extends "layout.html" %}
+{% import "parts/backtest_trade_diffs.html" as diffs %}
+{% block title %}Reference runs{% endblock %}
+{% block head %}<link rel="stylesheet" href="/static/results.css?v={{ asset_version }}">{% endblock %}
+{% block content %}
+<p class="crumb"><a href="/backtests">Backtests</a></p>
+<div class="page-head">
+  <h1>Reference runs</h1>
+  {% if rows %}
+  <button type="button" class="button button-primary" id="check-all" hx-get="/backtests/references/confirm-check" hx-target="#dialog-area">Check all</button>
+  {% endif %}
+</div>
+{% if problem %}<div class="notice notice-bad"><p>{{ problem }}</p></div>{% endif %}
+<section class="card">
+  <p>A backtest gives the same result each time. A check repeats each run and lists every difference, which then comes from a change in the code, a setting or the stored prices.</p>
+  {% if not rows and not problem %}
+  <p class="empty">There is no reference run. Open a finished backtest and press "Keep as a reference".</p>
+  {% endif %}
+  {% for row in rows %}
+  <div class="reference-row" id="reference-{{ row.run_id }}">
+    <h2>{% if row.found %}<a href="/backtests/{{ row.run_id }}">{{ row.title }}</a>{% else %}{{ row.title }}{% endif %}</h2>
+    <dl class="facts">
+      <dt>Last check</dt><dd><span class="outcome-{{ row.outcome }}">{{ row.words }}</span>
+        {% if row.checked_at %}<span class="muted block">{{ row.checked_at | local_time }}, Atlas version {{ row.version }}</span>{% endif %}</dd>
+      <dt>Period</dt><dd>{{ row.period }}</dd>
+      {% if row.note %}<dt>Note</dt><dd class="pre">{{ row.note }}</dd>{% endif %}
+      <dt>Marked</dt><dd>{{ row.created_at | local_time }}. Run {{ row.run_id }}</dd>
+    </dl>
+    {% if not row.found %}<p class="notice">The saved run is not there any more.</p>{% endif %}
+    {% for cause in row.causes %}<p class="muted">{{ cause }}</p>{% endfor %}
+    {% if row.check %}
+    <details>
+      <summary>What differs</summary>
+      {% if row.check.reason %}<div class="notice notice-bad"><p class="pre">{{ row.check.reason }}</p></div>{% endif %}
+      {% for cause in row.check.causes %}<p class="notice">{{ cause }}</p>{% endfor %}
+      {% if row.check.counts %}<p>{{ row.check.counts | join(", ") }}.</p>{% endif %}
+      {% if row.check.figures %}
+      <h3>Figures</h3>
+      <div class="table-box" tabindex="0" role="region" aria-label="Figures that differ in {{ row.title }}">
+        <table>
+          <caption class="hidden">Figures that differ in {{ row.title }}</caption>
+          <thead><tr><th scope="col">Figure</th><th scope="col">Counted in</th><th scope="col" class="num">Saved</th><th scope="col" class="num">Today</th></tr></thead>
+          <tbody>
+            {% for name, currency, saved, today in row.check.figures %}
+            <tr><td>{{ name }}</td><td>{{ currency }}</td><td class="num">{{ saved }}</td><td class="num">{{ today }}</td></tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+      {% endif %}
+      {{ diffs.tables(row.check.tables, row.title ~ ": ") }}
+    </details>
+    {% endif %}
+  </div>
+  {% endfor %}
+</section>
+{% endblock %}

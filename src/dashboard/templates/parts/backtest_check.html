@@ -7,6 +7,8 @@
   <template>{{ parts.info(row.values.key, row) | replace('class="row-info"', 'class="row-info" hx-swap-oob="true"') | safe }}</template>
 {% endfor %}
 <p id="weights-note" class="muted" hx-swap-oob="true">{{ form.weights }}</p>
+<p id="period-note" hx-swap-oob="true">{{ form.period }}</p>
+<template>{{ parts.provider(form) | replace('class="field"', 'class="field" hx-swap-oob="true"') | safe }}</template>
 {% for name in ("strategies", "start", "end", "equity", "label", "rates") %}
 <p id="error-{{ name }}" class="field-error" hx-swap-oob="true"{% if name == "strategies" %} role="alert"{% endif %}>{{ form.errors.get(name, "") }}</p>
 {% endfor %}

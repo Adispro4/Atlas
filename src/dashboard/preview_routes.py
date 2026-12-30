@@ -21,10 +21,12 @@ from starlette.responses import JSONResponse
 
 
 if TYPE_CHECKING:
+    from collections.abc import Sequence
+
     from src.dashboard.navigation import Page
 
 
-__all__: list[str] = ["MAX_DRAFT_BYTES", "PAGES", "router"]
+__all__: list[str] = ["MAX_DRAFT_BYTES", "PAGES", "router", "short_research"]
 
 logger = logging.getLogger(__name__)
 _DOMAIN: dict[str, str] = {"domain": "[SYSTEM.CORE]"}
@@ -40,9 +42,9 @@ _SCRIPT = Path(__file__).resolve().parents[2] / "research.py"
 _WRAPPER = Path(__file__).resolve().parent / "preview_process.py"
 
 _running = threading.Lock()
-"""One preview at a time: each one reads price files and takes a processor core."""
-
-_FAILED = "The preview did not work. The log of the dashboard has the details."
+"""One short calculation at a time: each one reads price files and takes a processor core."""
+_current = "preview"
+"""What holds the lock."""
 
 
 @router.post("/strategies/preview")
@@ -62,30 +64,47 @@ async def preview_strategy(request: Request) -> JSONResponse:
     except (ValueError, RecursionError):
         return _refused(400, "The strategy could not be read.")
 
-    if not _running.acquire(blocking=False):
-        return _refused(429, "Another preview is being made. Try again in a moment.")
     config: Path = request.app.state.dashboard.settings.research_config_path
+    status_code, answer = await short_research(config, ["preview", "-"], "preview", text)
+    return JSONResponse(answer, status_code=status_code)
+
+
+async def short_research(
+    config: Path, arguments: Sequence[str], what: str, given: str = ""
+) -> tuple[int, dict[str, Any]]:
+    """Run ``research.py`` with *arguments* in a process of its own, and pass on its answer.
+
+    For calculations that only read and take seconds. Only one runs at a time, and
+    it is ended after 60 seconds. *what* names it in the messages, such as
+    "preview", and *given* is its standard input. Returns a status code and an
+    answer with ``ok``, and with ``problems`` if it is not.
+    """
+    global _current  # noqa: PLW0603 - the name of what holds the lock
+    if not _running.acquire(blocking=False):
+        return 429, _problem(f"Another {_current} is being made. Try again in a moment.")
+    _current = what
     # The thread gives the lock back, so it is not freed while the process runs if the browser goes away.
-    return await run_in_threadpool(_run_and_release, config, text)
+    return await run_in_threadpool(_run_and_release, config, arguments, what, given)
 
 
-def _run_and_release(config: Path, draft: str) -> JSONResponse:
+def _run_and_release(config: Path, arguments: Sequence[str], what: str, given: str) -> tuple[int, dict[str, Any]]:
     try:
-        return _run(config, draft)
+        return _run(config, arguments, what, given)
     finally:
         _running.release()
 
 
-def _run(config: Path, draft: str) -> JSONResponse:
-    command = [sys.executable, str(_WRAPPER), str(os.getpid()), str(_SCRIPT), f"--config={config}", "preview", "-"]
+def _run(config: Path, arguments: Sequence[str], what: str, given: str) -> tuple[int, dict[str, Any]]:
+    command = [sys.executable, str(_WRAPPER), str(os.getpid()), str(_SCRIPT), f"--config={config}", *arguments]
     environment = {**os.environ, "PYTHONUNBUFFERED": "1", "PYTHONIOENCODING": "utf-8", "PYTHONUTF8": "1"}
     options: dict[str, Any] = {}
     if sys.platform == "win32":
         options["creationflags"] = subprocess.CREATE_NO_WINDOW
+    failed = f"The {what} did not work. The log of the dashboard has the details."
     try:
         done = subprocess.run(  # noqa: S603 - a list, and no shell
             command,
-            input=draft.encode("utf-8"),
+            input=given.encode("utf-8"),
             capture_output=True,
             env=environment,
             timeout=_TIMEOUT_SECONDS,
@@ -93,23 +112,24 @@ def _run(config: Path, draft: str) -> JSONResponse:
             **options,
         )
     except subprocess.TimeoutExpired as exc:
-        logger.warning("The preview took too long and was ended: %s", _tail(exc.stderr), extra=_DOMAIN)
-        return _refused(504, f"The preview took more than {_TIMEOUT_SECONDS:g} seconds and was stopped.")
+        logger.warning("The %s took too long and was ended: %s", what, _tail(exc.stderr), extra=_DOMAIN)
+        return 504, _problem(f"The {what} took more than {_TIMEOUT_SECONDS:g} seconds and was stopped.")
     except OSError:
-        logger.exception("The preview could not be started", extra=_DOMAIN)
-        return _refused(500, _FAILED)
+        logger.exception("The %s could not be started", what, extra=_DOMAIN)
+        return 500, _problem(failed)
 
     answer = _answer(done.stdout)
     if answer is None:
         logger.warning(
-            "The preview ended with exit code %d without an answer. Output: %s Errors: %s",
+            "The %s ended with exit code %d without an answer. Output: %s Errors: %s",
+            what,
             done.returncode,
             _tail(done.stdout),
             _tail(done.stderr),
             extra=_DOMAIN,
         )
-        return _refused(500, _FAILED)
-    return JSONResponse(answer)
+        return 500, _problem(failed)
+    return 200, answer
 
 
 def _answer(output: bytes) -> dict[str, Any] | None:
@@ -128,5 +148,9 @@ def _tail(output: bytes | None) -> str:
     return (output or b"").decode("utf-8", errors="replace")[-_LOG_CHARS:]
 
 
+def _problem(text: str) -> dict[str, Any]:
+    return {"ok": False, "problems": [{"field": "", "text": text}]}
+
+
 def _refused(status_code: int, text: str) -> JSONResponse:
-    return JSONResponse({"ok": False, "problems": [{"field": "", "text": text}]}, status_code=status_code)
+    return JSONResponse(_problem(text), status_code=status_code)

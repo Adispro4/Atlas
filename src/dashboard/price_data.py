@@ -50,6 +50,7 @@ __all__: list[str] = [
     "chart_time",
     "difference_points",
     "real_bars",
+    "sessions",
 ]
 
 logger = logging.getLogger(__name__)
@@ -193,7 +194,13 @@ def _calendar_sessions(first_year: int, last_year: int) -> tuple[list[date], lis
     return days, closes
 
 
-def _sessions(start: date, end: date) -> list[date]:
+def sessions(start: date, end: date) -> list[date]:
+    """The days from *start* to *end*, both included, on which the New York Stock Exchange was open.
+
+    Raises ``PriceDataError``.
+    """
+    if start > end:
+        return []
     days, _ = _calendar_sessions(start.year, end.year)
     return days[bisect_right(days, start - timedelta(days=1)) : bisect_right(days, end)]
 
@@ -349,7 +356,7 @@ class PriceData:
             return []
         marked = frozenset((series.symbol, day) for day in accepted)
         checker = BarChecker(self.data, lambda: marked)
-        sessions = _sessions(bars.index.min().date(), bars.index.max().date())
+        stored = sessions(bars.index.min().date(), bars.index.max().date())
         before = usable["close"].shift(1)
         up = (usable["high"] / before - 1) * 100
         down = (usable["low"] / before - 1) * 100
@@ -359,7 +366,7 @@ class PriceData:
         }
         return [
             Finding(found.day, found.kind, moves.get(found.day) if found.kind == "jump" else None, found.text)
-            for found in reversed(checker.findings(series.symbol, bars, sessions))
+            for found in reversed(checker.findings(series.symbol, bars, stored))
         ]
 
     def _store(self, provider: str) -> ParquetStore:

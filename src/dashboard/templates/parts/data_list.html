@@ -21,6 +21,7 @@
           <td>
             <a href="{{ row.url }}">{{ row.series.symbol }}</a>{% if row.series.sec_type != "STK" %} <span class="muted">{{ row.series.sec_type }}</span>{% endif %}
             {% if row.series.problem %}<span class="cell-problem">{{ row.series.problem }}</span>{% endif %}
+            {% for other, url in row.comparisons %}<a class="muted" href="{{ url }}">Compare with {{ other }}</a>{% endfor %}
           </td>
           <td>{{ row.series.provider }}</td>
           <td>{{ row.series.bar_size }}</td>

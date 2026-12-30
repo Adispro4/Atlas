@@ -21,6 +21,7 @@ from src.core.errors import ConfigurationError
 from src.dashboard import (
     backtest_form_routes,
     backtest_routes,
+    compare_routes,
     data_routes,
     preview_routes,
     research_routes,
@@ -89,11 +90,12 @@ def create_app(settings: Settings) -> FastAPI:
     app.state.jobs = jobs
     app.state.data_pages = data_routes.DataPages(dashboard)
     # The preview comes first: its address must not be taken for the name of a strategy.
-    # Likewise the form of a backtest, before the result of one.
+    # Likewise the form of a backtest, the comparison and the reference runs, before the result of one.
     for module in (
         preview_routes,
         strategy_routes,
         backtest_form_routes,
+        compare_routes,
         backtest_routes,
         research_routes,
         data_routes,

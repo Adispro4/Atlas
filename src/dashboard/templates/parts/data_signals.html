@@ -1,0 +1,23 @@
+{# What a strategy would have decided differently on two providers' prices. #}
+{% import "macros.html" as ui %}
+{% if problems %}
+<div class="notice notice-bad">{% for text in problems %}<p>{{ text }}</p>{% endfor %}</div>
+{% else %}
+<p>{{ name }}, version {{ version }}, from {{ first_day }} to {{ last_day }}. Only the days that both providers have are used.
+  {% for provider, count in left_out %} {{ "{:,}".format(count) }} {{ "day that only" if count == 1 else "days that only" }} {{ provider }} has in this period {{ "is" if count == 1 else "are" }} left out.{% endfor %}</p>
+{% if headline %}
+<p><strong>{{ headline }}</strong></p>
+<p class="muted">{% if compared == "holdings" %}What it would hold is worked out as if it ranked on every day.{% else %}The list is too long to work out what it would hold on every day, so the days on which each symbol qualifies are compared.{% endif %}</p>
+{% endif %}
+{% if not rules %}
+<p class="empty">The rules were true on no day on either provider.</p>
+{% endif %}
+{% for rule in rules %}
+  <h3>{{ rule.title }}</h3>
+  <p>{% if headline %}{{ rule.sentence }}{% else %}<strong>{{ rule.sentence }}</strong>{% endif %} <span class="muted">On {{ rule.both }} days it was true on both.</span></p>
+  {% if rule.rows %}
+    {{ ui.data_table(rule.title, ["Day", "True only on" if compared == "rules" else ("Held only on" if compared == "holdings" else "Qualified only on"), "Close of " ~ providers[0], "Close of " ~ providers[1]], rule.rows, "") }}
+    {% if rule.count > shown %}<p class="muted">The newest {{ shown }} of {{ "{:,}".format(rule.count) }} are shown.</p>{% endif %}
+  {% endif %}
+{% endfor %}
+{% endif %}

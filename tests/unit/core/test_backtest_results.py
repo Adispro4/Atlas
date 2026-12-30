@@ -9,7 +9,7 @@ from typing import TYPE_CHECKING, Any
 import pandas as pd
 import pytest
 
-from src.dashboard import backtest_data as data
+from src.core import backtest_results as data
 
 
 if TYPE_CHECKING:

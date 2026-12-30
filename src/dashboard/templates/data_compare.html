@@ -41,6 +41,31 @@
   {% call ui.card("Largest differences") %}
     {{ ui.data_table("Largest differences", ["Time", first, second, "Difference"], largest, "The providers share no bar.") }}
   {% endcall %}
+  {% if signals %}
+  <section class="card">
+    <header class="card-head"><h2>Signals that would have differed</h2></header>
+    {% if strategies_problem %}
+    <div class="notice notice-bad"><p>{{ strategies_problem }}</p></div>
+    {% elif not strategies %}
+    <p class="empty">No saved strategy uses {{ symbol }}. <a href="/strategies/new">Build one</a> to compare its signals.</p>
+    {% else %}
+    <form class="fields" hx-post="/data/compare/signals" hx-target="#signals" hx-request='{"timeout": 75000}'
+          hx-indicator="#signals-wait" hx-disabled-elt="find button">
+      <input type="hidden" name="symbol" value="{{ symbol }}">
+      <input type="hidden" name="first" value="{{ first }}">
+      <input type="hidden" name="second" value="{{ second }}">
+      <label>Strategy
+        <select name="strategy">
+          {% for item in strategies %}<option value="{{ item }}">{{ item }}</option>{% endfor %}
+        </select>
+      </label>
+      <button type="submit" class="button">Compare signals</button>
+      <span id="signals-wait" class="htmx-indicator" role="status">Working out the signals. This can take a minute.</span>
+    </form>
+    <div id="signals" role="status"></div>
+    {% endif %}
+  </section>
+  {% endif %}
   {% for name, days in ((first, result.only_first), (second, result.only_second)) %}
     {% if days %}
     <details class="card">

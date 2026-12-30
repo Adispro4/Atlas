@@ -85,6 +85,26 @@ from src.cli.research.release_commands import (
     _cmd_recheck,
     _cmd_retire,
 )
+from src.cli.research.run_commands import (
+    _cmd_reference,
+    _cmd_runs,
+    add_reference_arguments,
+    add_runs_arguments,
+)
+from src.cli.research.signal_commands import (
+    _cmd_signal_differences,
+    add_signal_arguments,
+)
+from src.cli.research.step_commands import (
+    _cmd_period,
+    _cmd_ranges,
+    _cmd_step,
+    _cmd_steps,
+    add_period_arguments,
+    add_ranges_arguments,
+    add_step_arguments,
+    add_steps_arguments,
+)
 from src.cli.research.strategy_backtest_commands import (
     _cmd_replay,
     _cmd_strategy_backtest,
@@ -134,6 +154,7 @@ __all__: list[str] = [
     "_cmd_retire",
     "_cmd_sensitivity",
     "_cmd_set_timing",
+    "_cmd_signal_differences",
     "_cmd_simulate",
     "_cmd_strategy_backtest",
     "_cmd_stress_test",
@@ -451,6 +472,21 @@ def _build_parser() -> argparse.ArgumentParser:
     add_define_arguments(subparsers.add_parser("define", help="Check, save, list, show or delete built strategies"))
     add_preview_arguments(subparsers.add_parser("preview", help="Show on which days the rules of a strategy were true"))
 
+    # --- runs and reference subcommands (saved backtests) ---
+    add_runs_arguments(subparsers.add_parser("runs", help="List, show and compare saved backtests, as JSON"))
+    add_reference_arguments(subparsers.add_parser("reference", help="Keep reference runs and check what differs"))
+
+    # --- signal-differences subcommand (two providers, one built strategy) ---
+    add_signal_arguments(
+        subparsers.add_parser("signal-differences", help="Show what a strategy decides differently on two providers")
+    )
+
+    # --- ranges, step, steps and period subcommands (search, walk-forward, check) ---
+    add_ranges_arguments(subparsers.add_parser("ranges", help="List the numbers of a strategy that can be tried"))
+    add_step_arguments(subparsers.add_parser("step", help="Search, walk forward or check a built strategy"))
+    add_steps_arguments(subparsers.add_parser("steps", help="The saved steps of a strategy, as JSON"))
+    add_period_arguments(subparsers.add_parser("period", help="Set the first day that is kept aside"))
+
     # --- strategy-backtest subcommand ---
     sb = subparsers.add_parser("strategy-backtest", help="Backtest strategy classes by the rules of live trading")
     sb_what = sb.add_mutually_exclusive_group(required=True)
@@ -685,6 +721,20 @@ def main() -> None:
         sys.exit(_cmd_define(args, config))
     elif args.command == "preview":
         sys.exit(_cmd_preview(args, config))
+    elif args.command == "runs":
+        sys.exit(_cmd_runs(args, config))
+    elif args.command == "reference":
+        sys.exit(_cmd_reference(args, config))
+    elif args.command == "signal-differences":
+        sys.exit(_cmd_signal_differences(args, config))
+    elif args.command == "ranges":
+        sys.exit(_cmd_ranges(args, config))
+    elif args.command == "step":
+        sys.exit(_cmd_step(args, config))
+    elif args.command == "steps":
+        sys.exit(_cmd_steps(args, config))
+    elif args.command == "period":
+        sys.exit(_cmd_period(args, config))
     elif args.command == "strategy-backtest":
         sys.exit(_cmd_strategy_backtest(args, config))
     elif args.command == "promote":

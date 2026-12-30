@@ -1,4 +1,4 @@
-"""The rules by which research judges a strategy: what is kept aside, what a search may choose, and how sure a result is.
+"""The rules by which research judges a strategy: what a search may choose, and how sure a result is.
 
 Only calculations, without files or databases. Every step and every page takes
 them from here, so that they judge alike. Sections 6 and 7 of
@@ -30,7 +30,6 @@ __all__: list[str] = [
     "Window",
     "choose",
     "confidence",
-    "first_unseen_day",
     "judge",
     "walk_forward_windows",
 ]
@@ -53,15 +52,6 @@ class Window:
     tune_to: date
     test_from: date
     test_to: date
-
-
-def first_unseen_day(sessions: Sequence[date], share: float) -> date:
-    """The first day of the last *share* of *sessions*, which is kept aside while a strategy is developed (R70)."""
-    seen = math.ceil(len(sessions) * (1 - share))
-    if not 0 < seen < len(sessions):
-        msg = f"{len(sessions)} sessions are too few to keep {share:.0%} of them aside"
-        raise ValueError(msg)
-    return sessions[seen]
 
 
 def walk_forward_windows(
@@ -148,6 +138,11 @@ def judge(sizes: Sequence[int], outcomes: Mapping[Setting, Outcome], setting: Se
         flags.append("no setting has a Sharpe ratio above 0")
     if own.total_return < 0:
         flags.append("it loses money itself")
+    if top > 0 and own.sharpe < least_share * top:
+        # Otherwise the neighbour of one lucky setting, which has only that one beside it, would pass.
+        flags.append(
+            f"its own Sharpe ratio of {own.sharpe:.2f} is less than {least_share:.0%} of the best result of {top:.2f}"
+        )
     if average is None:
         flags.append("no neighbour could be tested")
     elif top > 0 and average < least_share * top:

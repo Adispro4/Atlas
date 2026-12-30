@@ -13,11 +13,29 @@
 </div>
 {% endmacro %}
 
+{# Where the prices come from. Nothing is shown while IBKR is the only choice. #}
+{% macro provider(form) %}
+<div id="provider-field" class="field"{% if form.providers == ["ibkr"] and not form.errors.get("provider") %} hidden{% endif %}>
+  {% if form.providers != ["ibkr"] or form.errors.get("provider") %}
+  <label for="provider">Prices from</label>
+  <select id="provider" name="provider" aria-describedby="provider-help error-provider">
+    {% for name in form.providers %}<option value="{{ name }}"{% if name == form.provider %} selected{% endif %}>{{ "IBKR" if name == "ibkr" else name }}</option>{% endfor %}
+  </select>
+  <small id="provider-help">Trading decides on IBKR's prices. Exchange rates always come from IBKR.</small>
+  <p id="error-provider" class="field-error">{{ form.errors.get("provider", "") }}</p>
+  {% endif %}
+</div>
+{% endmacro %}
+
 {% macro info(key, row) %}
 <div id="info-{{ key }}" class="row-info">
   {% if row %}
   {% for text in row.errors %}<p class="field-error" id="row-error-{{ key }}-{{ loop.index }}">{{ text }}</p>{% endfor %}
   {% for note in row.notes %}<p class="notice">{{ note }}</p>{% endfor %}
+  {% if row.without_idea %}
+  <p class="notice">This strategy has no idea saved. It should have one: a sentence on why it should make money.
+    <a href="/strategies/{{ row.values.name | urlencode }}">Add it in the builder</a>.</p>
+  {% endif %}
   {% if row.description %}
   <details><summary>What this strategy does</summary>
     <ul>{% for line in row.description %}<li>{{ line }}</li>{% endfor %}</ul>

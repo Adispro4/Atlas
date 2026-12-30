@@ -58,6 +58,14 @@ python research.py compare-providers --symbol SPY --with databento
 It shows the days that only one provider has, the differences of the close, and a constant factor, such as a missing
 split would give.
 
+To see on which days the rules of a saved strategy would have been true on one provider's prices only:
+
+```
+python research.py signal-differences my_strategy --providers ibkr,databento
+```
+
+The Data page shows both comparisons.
+
 ## Files imported before providers were separated
 
 Earlier imports went into IBKR's folder. Nothing is moved automatically. To list them:

@@ -8,10 +8,35 @@
 {% for problem in problems %}
 <div class="notice notice-bad"><p>{{ problem }}</p></div>
 {% endfor %}
+<div class="stack">
+<div id="queued" role="status"></div>
+<details class="card"{% if not total %} open{% endif %}>
+  <summary>Download from IBKR</summary>
+  <p class="muted">This needs TWS or IB Gateway to be running. Nothing is downloaded before you confirm.</p>
+  <form class="form-grid" id="download-form">
+    <input type="hidden" name="page" value="data">
+    <div class="field">
+      <label for="download-symbols">Symbols</label>
+      <input id="download-symbols" name="symbols" type="text" autocomplete="off" aria-describedby="download-symbols-help">
+      <small id="download-symbols-help">Several are separated by spaces or commas, such as SPY, QQQ.</small>
+    </div>
+    <div class="field">
+      <label for="download-start">First day</label>
+      <input id="download-start" name="start" type="date">
+    </div>
+  </form>
+  <div class="form-actions">
+    <button type="button" class="button" id="download-prices" hx-get="/data/confirm/download?what=prices"
+            hx-include="#download-form" hx-target="#dialog-area" hx-swap="innerHTML">Download prices…</button>
+    <button type="button" class="button" id="download-rates" hx-get="/data/confirm/download?what=rates"
+            hx-include="#download-form" hx-target="#dialog-area" hx-swap="innerHTML">Download exchange rates…</button>
+  </div>
+</details>
+<div>
 {% if not total %}
 <section class="card">
   <p class="empty">No prices are stored yet.</p>
-  <p><a href="/data/import">Import a price file</a>, or download from IBKR with TWS running:</p>
+  <p><a href="/data/import">Import a price file</a>, or download from IBKR above. The command for it is:</p>
   <p><code>python research.py download --symbols SPY --start 20160101</code></p>
 </section>
 {% else %}
@@ -38,4 +63,6 @@
   {% include "parts/data_list.html" %}
 </div>
 {% endif %}
+</div>
+</div>
 {% endblock %}

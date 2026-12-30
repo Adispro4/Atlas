@@ -1,0 +1,23 @@
+{# The trades that differ: tables as compare_routes makes them. #}
+{% macro tables(found, prefix="") %}
+{% for table in found %}
+<h3>{{ table.title }} ({{ table.total }})</h3>
+<div class="table-box" tabindex="0" role="region" aria-label="{{ prefix }}{{ table.title }}">
+  <table>
+    <caption class="hidden">{{ prefix }}{{ table.title }}</caption>
+    <thead><tr>{% for column in table.columns %}<th scope="col">{{ column }}</th>{% endfor %}</tr></thead>
+    <tbody>
+      {% for row in table.rows %}
+      <tr>
+        {% for cell in row %}
+        {% if cell is string %}<td class="nowrap">{{ cell }}</td>
+        {% else %}<td class="wrap">{% for line in cell %}<span class="block">{{ line }}</span>{% endfor %}</td>{% endif %}
+        {% endfor %}
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</div>
+{% if table.total > table.rows | length %}<p class="muted">The first {{ table.rows | length }} of {{ table.total }} are shown. <code>research.py</code> gives all of them.</p>{% endif %}
+{% endfor %}
+{% endmacro %}

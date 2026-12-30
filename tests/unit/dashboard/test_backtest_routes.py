@@ -16,8 +16,8 @@ import time_machine
 
 from src.backtest.strategy_runs import StrategyBacktestRequest, run_backtest
 from src.cli.research.strategy_backtest_commands import _filled
+from src.core.backtest_results import BacktestStore
 from src.core.definitions import DefinitionStore
-from src.dashboard.backtest_data import BacktestStore
 from src.dashboard.jobs import JobStatus
 from src.dashboard.settings import load_settings
 from src.strategy.building import save_draft
@@ -67,8 +67,7 @@ def _today() -> Iterator[None]:
         yield
 
 
-@pytest.fixture
-def folder(workspace: Path) -> Folder:
+def make_folder(workspace: Path) -> Folder:
     """Prices, rates and strategy files, and a research config that names them."""
     made = Folder(workspace)
     made.write_strategy("never", NEVER)
@@ -86,6 +85,11 @@ def folder(workspace: Path) -> Folder:
         ),
     )
     return made
+
+
+@pytest.fixture
+def folder(workspace: Path) -> Folder:
+    return make_folder(workspace)
 
 
 @pytest.fixture

@@ -259,6 +259,18 @@ class BacktestConfig(BaseModel):
     rebalance_fixed_cost_usd: float = Field(default=0.0, ge=0.0)
     promotion_min_trades: int = Field(default=1, ge=1)
     """Closed trades that a backtest needs before its strategy can be promoted."""
+    least_neighbour_share: float = Field(default=0.6, gt=0, le=1)
+    """A search flags numbers whose neighbours reach less than this share of the best Sharpe ratio."""
+    walk_forward_windows: int = Field(default=5, ge=1, le=50)
+    walk_forward_tuning_ratio: int = Field(default=3, ge=1, le=20)
+    """How many times as long as a test window the tuning before it is."""
+    walk_forward_fixed_start: bool = False
+    """Whether every tuning window begins at the first day and grows."""
+    least_confidence: float = Field(default=0.95, ge=0.5, lt=1)
+    """Score that one version needs on unseen data. More versions raise it."""
+    least_unseen_trades: int = Field(default=30, ge=1)
+    search_processes: int | None = Field(default=None, ge=1, le=256)
+    """Processes of a search. ``None``: one less than the cores, which is also the most."""
 
     @field_validator("evaluation_metrics")
     @classmethod

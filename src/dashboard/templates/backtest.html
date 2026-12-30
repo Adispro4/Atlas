@@ -39,6 +39,31 @@
 
   {% if running %}{% include "parts/backtest_progress.html" %}{% endif %}
 
+  {% if reference or (finished and not repeat_of_release) %}
+  <section class="card" id="reference">
+    <header class="card-head">
+      <h2>Reference run</h2>
+      {% if reference %}{{ ui.badge("Reference") }}{% endif %}
+    </header>
+    {% if reference %}
+    <p>A check of the reference runs repeats this one and lists every difference. <a href="/backtests/references">All reference runs</a></p>
+    {% if reference.note %}<p class="pre">Note: {{ reference.note }}</p>{% endif %}
+    <p>Last check:
+      {% if reference.result is none %}not yet.
+      {% else %}<span class="outcome-{{ reference.result.outcome }}">{{ {"same": "Same", "differs": "Differs", "failed": "Could not be repeated"}[reference.result.outcome] }}</span>,
+      {{ reference.checked_at | local_time }}.{% endif %}</p>
+    <p><button type="button" class="button" id="reference-remove" hx-post="/backtests/{{ run_id }}/reference/remove" hx-swap="none">No longer a reference</button></p>
+    {% else %}
+    <p class="muted">Keep a run that you trust as a reference. A check repeats it later with the code of that day and lists every difference.</p>
+    <form class="fields" hx-post="/backtests/{{ run_id }}/reference" hx-swap="none">
+      <label for="reference-note">Note (optional)</label>
+      <input id="reference-note" name="note" maxlength="{{ max_note }}" autocomplete="off">
+      <button type="submit" class="button" id="reference-add">Keep as a reference</button>
+    </form>
+    {% endif %}
+  </section>
+  {% endif %}
+
   {% if finished %}
   <section class="card">
     <header class="card-head"><h2>Figures</h2></header>

@@ -12,11 +12,12 @@ import sqlite3
 import threading
 import time
 from dataclasses import dataclass
+from datetime import date
 from pathlib import Path
 from typing import TYPE_CHECKING, Annotated, Any, BinaryIO
 from urllib.parse import urlencode
 
-from fastapi import APIRouter, Query, Request
+from fastapi import APIRouter, Form, Query, Request
 from pydantic import ValidationError
 from starlette.concurrency import run_in_threadpool
 from starlette.datastructures import UploadFile
@@ -24,6 +25,8 @@ from starlette.exceptions import HTTPException
 from starlette.responses import JSONResponse
 
 from src.core.const import VALID_BAR_SIZES
+from src.core.definitions import DefinitionStore
+from src.dashboard import backtest_form_routes, preview_routes
 from src.dashboard.actions import ActionRefused, request_info
 from src.dashboard.navigation import Page, Section
 from src.dashboard.price_data import (
@@ -42,11 +45,13 @@ from src.data.historical.compare_providers import compare
 from src.data.historical.importing import import_file, inspect_file
 from src.data.historical.ingest import IngestConfig
 from src.data.historical.providers import IBKR
+from src.strategy.building import check_draft
+from src.strategy.signal_differences import symbols_of
 
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Mapping, Sequence
-    from datetime import date, datetime
+    from datetime import datetime
 
     import pandas as pd
     from starlette.responses import HTMLResponse, Response
@@ -77,6 +82,9 @@ _MAX_BARS = 20_000
 _MAX_MARKERS = 200
 _MAX_GAPS = 200
 _RECENT = 20
+_MAX_SIGNAL_DAYS = 200
+_SIGNAL_SIZE = "1 day"
+"""Built strategies trade on daily bars, so only those are compared for signals."""
 _SYMBOL = re.compile(r"(?![. ])[^\[\]]*(?<![. ])")
 """A symbol names a folder, so it neither starts nor ends with a dot or a space."""
 
@@ -469,6 +477,8 @@ class _Row:
     first: str
     last: str
     age: str
+    comparisons: list[tuple[str, str]]
+    """The other providers that have the same series, with the address of the comparison."""
 
 
 @router.get("/data")
@@ -515,8 +525,16 @@ def data_list(
         }
         for name, (title, _) in _SORTS.items()
     ]
+    everything = list(listing.series)
     rows = [
-        _Row(item, _series_url(item), _day(item.first), _day(item.last), _age(item))
+        _Row(
+            item,
+            _series_url(item),
+            _day(item.first),
+            _day(item.last),
+            _age(item),
+            [(other, _compare_url(item, other)) for other in _others(item, everything)],
+        )
         for item in shown[(number - 1) * _PER_PAGE : number * _PER_PAGE]
     ]
     context: dict[str, Any] = {
@@ -733,6 +751,15 @@ def data_compare(
                 "looks like this."
             )
     query = {"symbol": symbol, "bar_size": bar_size, "sec_type": sec_type, "first": first, "second": second}
+    signals = bar_size == _SIGNAL_SIZE and sec_type == "STK"
+    strategies: list[str] = []
+    strategies_problem = None
+    if signals:
+        try:
+            strategies = _strategies_using(pages, symbol)
+        except sqlite3.Error as exc:
+            logger.warning("The saved strategies cannot be read: %s", exc, extra=_DOMAIN)
+            strategies_problem = f"The saved strategies cannot be read: {exc}"
     return pages.dashboard.page(
         "data_compare.html",
         "/data",
@@ -747,8 +774,121 @@ def data_compare(
         largest=largest,
         factor=factor,
         series_url=_series_url(one),
+        signals=signals,
+        strategies=strategies,
+        strategies_problem=strategies_problem,
         chart=f"/data/compare/bars?{urlencode(query)}" if result is not None and result.shared else None,
     )
+
+
+def _strategies_using(pages: DataPages, symbol: str) -> list[str]:
+    """The saved strategies whose newest version trades or reads *symbol*. Raises ``sqlite3.Error``."""
+    found = []
+    for item in DefinitionStore(pages.prices.registry).newest():
+        values = {"definition": dict(item.definition), "symbol": item.symbol, "schedule": item.schedule}
+        draft, _problems = check_draft(values)
+        if draft is not None and symbol in symbols_of(draft):
+            found.append(item.name)
+    return found
+
+
+@router.post("/data/compare/signals")
+async def data_compare_signals(
+    request: Request,
+    symbol: Annotated[str, Form()] = "",
+    first: Annotated[str, Form()] = "",
+    second: Annotated[str, Form()] = "",
+    strategy: Annotated[str, Form()] = "",
+) -> HTMLResponse:
+    """What a strategy would have decided differently on the two providers, as ``research.py`` works it out."""
+    pages = _pages(request)
+    try:
+        await run_in_threadpool(_pair, pages, symbol, _SIGNAL_SIZE, "STK", first, second)
+        names = await run_in_threadpool(_strategies_using, pages, symbol)
+    except sqlite3.Error as exc:
+        logger.warning("The saved strategies cannot be read: %s", exc, extra=_DOMAIN)
+        return _signals(pages, {"ok": False, "problems": [{"text": f"The saved strategies cannot be read: {exc}"}]})
+    if strategy not in names:
+        return _signals(pages, {"ok": False, "problems": [{"text": f"Choose a strategy that uses {symbol}."}]})
+    config = pages.dashboard.settings.research_config_path
+    arguments = ["signal-differences", strategy, f"--providers={first},{second}"]
+    # The status code is not passed on: the page shows the words of the answer, whatever it is.
+    _status, answer = await preview_routes.short_research(config, arguments, "comparison")
+    return _signals(pages, answer)
+
+
+def _signals(pages: DataPages, answer: Mapping[str, Any]) -> HTMLResponse:
+    """The answer of ``signal-differences`` as sentences and tables, the newest day first."""
+    if not answer["ok"]:
+        return pages.dashboard.render("parts/data_signals.html", problems=[p["text"] for p in answer["problems"]])
+    first, second = answer["providers"]
+    total = f"{answer['days']:,}"
+    holdings = answer["compared"] != "rules"
+    rules = []
+    for rule in answer["rules"]:
+        rows = sorted(
+            [(row, first) for row in rule["only_first"]] + [(row, second) for row in rule["only_second"]],
+            key=lambda item: item[0]["day"],
+            reverse=True,
+        )
+        count = f"{len(rows):,}" if rows else "none"
+        if answer["compared"] == "holdings":
+            sentence = f"On {count} of {total} days {rule['symbol']} would have been held on one provider only."
+        elif answer["compared"] == "qualifying days":
+            sentence = f"On {count} of {total} days {rule['symbol']} would have qualified on one provider only."
+        elif rows:
+            sentence = f"On {count} of {total} days {rule['rule']} would have differed."
+        else:
+            sentence = f"On none of {total} days would {rule['rule']} have differed."
+        rules.append(
+            {
+                "title": rule["rule"][:1].upper() + rule["rule"][1:],
+                "sentence": sentence,
+                "both": f"{rule['both']:,}",
+                "rows": [
+                    [
+                        _day(date.fromisoformat(row["day"])),
+                        provider,
+                        _number(row["first_close"]),
+                        _number(row["second_close"]),
+                    ]
+                    for row, provider in rows[:_MAX_SIGNAL_DAYS]
+                ],  # fmt: skip
+                "count": len(rows),
+            }
+        )
+    differing = f"{answer['differing_days']:,}" if answer["differing_days"] else "none"
+    headline = None
+    if answer["compared"] == "holdings":
+        headline = f"On {differing} of {total} days the symbols held would have differed."
+    elif holdings:
+        headline = f"On {differing} of {total} days the symbols that qualify would have differed."
+    return pages.dashboard.render(
+        "parts/data_signals.html",
+        problems=[],
+        providers=(first, second),
+        name=answer["name"],
+        version=answer["version"],
+        first_day=_day(date.fromisoformat(answer["first_day"])),
+        last_day=_day(date.fromisoformat(answer["last_day"])),
+        total=total,
+        headline=headline,
+        compared=answer["compared"],
+        left_out=[(provider, count) for provider, count in answer["left_out"].items() if count],
+        rules=rules,
+        shown=_MAX_SIGNAL_DAYS,
+    )
+
+
+@router.get("/data/confirm/download")
+def data_confirm_download(request: Request, symbols: str = "", start: str = "", what: str = "prices") -> Response:
+    """The sentence to agree to before the Data page queues a download, with the checks of the backtest form."""
+    day = start.replace("-", "")
+    dashboard = _pages(request).dashboard
+    if what == "rates":
+        return backtest_form_routes.confirm_rates_download(dashboard, request, day, {"page": "data"})
+    names = ",".join(part for part in re.split(r"[\s,;]+", symbols.upper()) if part)
+    return backtest_form_routes.confirm_prices_download(dashboard, request, names, day, {"page": "data"})
 
 
 @router.get("/data/compare/bars")

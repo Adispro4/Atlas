@@ -111,6 +111,10 @@ project-root/
 | `bar_checks.py` | Checks on daily bars before a strategy sees them: missing, impossible, large jump, split. Shared by live trading and the strategy backtest |
 | `currency.py` | Exchange rates by day, conversion, and profit split into price and currency. Shared by live trading and the backtest |
 | `definitions.py` | Saved versions of built strategies, in the research database |
+| `research_store.py` | Steps of research (search, walk-forward, check) with their tries and daily returns, and the days of a strategy that are kept aside |
+| `backtest_results.py` | Saved backtests, read by the commands and the dashboard |
+| `backtest_compare.py` | What differs between two saved backtests |
+| `backtest_references.py` | Reference runs and the results of their checks |
 | `releases.py` | Releases: the exact tested form of each strategy, what changed since its test, and what an account holds under its name |
 | `traded_past.py` | What a release did in an account, read for `research.py replay` |
 | `contracts.py` | Unified contract model (Equity, Future, Option, FX) per CT-01 |
@@ -139,6 +143,8 @@ project-root/
 | `definition.py` | A built strategy: entry, size, stop, target, closing rule, or a ranked list. Its checks, its description, and the list of components for a form |
 | `rule_strategy.py` | The two classes that trade a definition, in the backtest and live |
 | `building.py` | Checking and saving a definition, for the commands and the pages |
+| `ranges.py` | The numbers of a definition that a search may try, and putting tried numbers into it |
+| `signal_differences.py` | Days on which a rule is true on one provider's prices only |
 | `implementations/` | Individual strategy `.py` files. `built_single.py` and `built_ranked.py` stand for every built strategy |
 | `__init__.py` | Public API exports via `__all__` |
 
@@ -279,6 +285,10 @@ Decomposed into 5 cohesive subpackages plus 2 cross-cutting root modules. The ro
 | `daily_fills.py` | Whether and at what price an order fills on a daily bar, and what it costs. Used by `strategy_backtest.py` |
 | `simulated_account.py` | Positions, trades and equity of `strategy_backtest.py`, in each view currency |
 | `strategy_runs.py` | Runs `strategy_backtest.py` on stored data and saves the run in `strategy_registry.sqlite` (tables `backtest_*`) |
+| `research_rules.py` | Windows of walk-forward, the choice of a search with its overfitting flag, and the confidence score. It only calculates. No other place has such a rule |
+| `research_steps.py` | Search, walk-forward and the check on unseen data for one saved version of a strategy |
+| `tries.py` | Runs many combinations of numbers at once, in several processes |
+| `references.py` | Repeats the reference runs |
 | `promotion.py` | What a strategy needs before it trades on paper, promotion, recheck and retirement of releases |
 | `sessions.py` | Sessions of the US stock exchanges, from `exchange_calendars` |
 | `portfolio_simulator.py` | RealTest-inspired bar-by-bar portfolio simulation with ranking |

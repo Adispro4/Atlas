@@ -84,20 +84,24 @@
     if (!data) {
       return;
     }
-    if (!data.portfolio || data.days.length === 0) {
+    // With "equal" every line is a run of its own, as on the page that compares runs.
+    if ((!data.portfolio && !data.equal) || data.strategies.length + (data.portfolio ? 1 : 0) === 0 || data.days.length === 0) {
       note.textContent = "There are no values to draw.";
       return;
     }
     const state = { show: "return", hover: null, pinned: new Set() };
-    const lines = [...data.strategies, data.portfolio];
-    const portfolio = lines.length - 1;
+    const lines = data.portfolio ? [...data.strategies, data.portfolio] : data.strategies;
+    const portfolio = data.portfolio ? lines.length - 1 : -1;
+    // Plotly reads tags and %{...} in names, and a label of a run is free text.
+    const plain = (text) => text.replace(/</g, "\u2039").replace(/>/g, "\u203a").replace(/[{}]/g, "|");
     const tone = (index) => {
       if (index === portfolio) {
         return colour("--text");
       }
       return index < 8 ? colour(`--cat-${index + 1}`) : colour("--cat-other");
     };
-    const lit = (index) => index === portfolio || state.pinned.has(index) || state.hover === index;
+    const lit = (index) => index === portfolio || state.pinned.has(index) || state.hover === index
+      || (data.equal && state.hover === null && state.pinned.size === 0);
 
     function draw() {
       const money = state.show === "profit";
@@ -107,18 +111,18 @@
       const labels = [];
       lines.forEach((line, index) => {
         const common = {
-          x: data.days, name: line.name, type: "scatter", mode: data.days.length > 1 ? "lines" : "markers",
+          x: data.days, name: plain(line.name), type: "scatter", mode: data.days.length > 1 ? "lines" : "markers",
           line: { width: 2, color: tone(index) }, opacity: lit(index) ? 1 : 0.3, meta: index,
         };
-        traces.push({ ...common, y: line[state.show], hovertemplate: `%{y:${format}}${unit}<extra>${line.name}</extra>` });
-        traces.push({ ...common, y: line.drawdown, yaxis: "y2", hovertemplate: `drawdown %{y:.2f}%<extra>${line.name}</extra>` });
+        traces.push({ ...common, y: line[state.show], hovertemplate: `%{y:${format}}${unit}<extra>${plain(line.name)}</extra>` });
+        traces.push({ ...common, y: line.drawdown, yaxis: "y2", hovertemplate: `drawdown %{y:.2f}%<extra>${plain(line.name)}</extra>` });
         if (lit(index) && lines.length > 1) {
           let last = line[state.show].length - 1;
           while (last > 0 && line[state.show][last] === null) {
             last -= 1;
           }
           labels.push({
-            x: data.days[last], y: line[state.show][last], text: line.name, showarrow: false,
+            x: data.days[last], y: line[state.show][last], text: plain(line.name), showarrow: false,
             xanchor: "right", yanchor: "bottom", font: { color: colour("--text"), size: 12 },
             bgcolor: colour("--surface"), bordercolor: tone(index), borderwidth: 1, borderpad: 1,
           });
@@ -216,9 +220,13 @@
         draw();
       });
     }
-    note.textContent = data.strategies.length
-      ? "The strong line is the portfolio. Point at a faint line, or press a name below, to light a strategy."
-      : "";
+    if (data.equal) {
+      note.textContent = "Each line is the return of one run since its own start. Point at a name below to light one run.";
+    } else {
+      note.textContent = data.strategies.length
+        ? "The strong line is the portfolio. Point at a faint line, or press a name below, to light a strategy."
+        : "";
+    }
     draw();
     if (data.strategies.length) {
       element.on("plotly_hover", (event) => hover(nearest(event)));

@@ -26,7 +26,7 @@ if TYPE_CHECKING:
     from src.strategy.definition import SingleDefinition
 
 
-__all__: list[str] = ["check_draft", "preview", "save_draft"]
+__all__: list[str] = ["check_draft", "preview", "qualifying", "save_draft"]
 
 _PREVIEW_NOTE = (
     "This shows when the rules were true, not what would have been traded. "
@@ -97,6 +97,19 @@ def preview(draft: StrategyDraft, bars: Mapping[str, pd.DataFrame]) -> dict[str,
     return _preview_single(draft.definition, draft.symbol, bars)
 
 
+def qualifying(definition: RankedDefinition, bars: pd.DataFrame) -> NDArray[np.bool_]:
+    """On which of *bars* their symbol could be ranked: its condition is true, and it has a value to rank by.
+
+    False on the days before the strategy could decide.
+    """
+    market = Market(bars)
+    true: NDArray[np.bool_] = np.isfinite(market.get(definition.rank_by))
+    if definition.only_if is not None:
+        true &= market.get(definition.only_if) == 1
+    true[: definition.bars_needed - 1] = False
+    return true
+
+
 def _preview_single(definition: SingleDefinition, symbol: str, bars: Mapping[str, pd.DataFrame]) -> dict[str, Any]:
     own = bars[symbol]
     days = _iso_days(own)
@@ -164,13 +177,7 @@ def _preview_ranked(definition: RankedDefinition, bars: Mapping[str, pd.DataFram
 
     for symbol in definition.symbols:
         counted = max(len(days[symbol]) - needed + 1, 0)
-        qualified = 0
-        if counted:
-            market = Market(bars[symbol])
-            true = np.isfinite(market.get(definition.rank_by))
-            if definition.only_if is not None:
-                true &= market.get(definition.only_if) == 1
-            qualified = int(true[needed - 1 :].sum())
+        qualified = int(qualifying(definition, bars[symbol]).sum()) if counted else 0
         result["symbols"].append({"symbol": symbol, "days": counted, "qualified": qualified})
 
     # What the backtest hands to the strategy: the symbols with a bar of that day and enough before it.

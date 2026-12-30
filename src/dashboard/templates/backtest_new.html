@@ -37,6 +37,7 @@
 
   <section class="card">
     <header class="card-head"><h2>Period and money</h2></header>
+    <div class="stack">
     <div class="form-grid">
       <div class="field">
         <label for="start">First day</label>
@@ -49,6 +50,7 @@
         <small id="end-help">Leave empty to go up to the newest stored price.</small>
         <p id="error-end" class="field-error"></p>
       </div>
+      {{ parts.provider(form) }}
       <div class="field">
         <label for="equity">Starting money in GBP</label>
         <input id="equity" name="equity" type="text" inputmode="decimal" autocomplete="off" value="{{ form.equity_text }}"
@@ -63,6 +65,7 @@
         <p id="error-label" class="field-error"></p>
       </div>
     </div>
+    <p id="period-note">{{ form.period }}</p>
     <div id="rates-info">
       <p class="{{ 'missing' if form.rates[1] else 'muted' }}">{{ form.rates[0] }}</p>
       {% if form.rates[1] %}
@@ -71,6 +74,7 @@
       {% endif %}
     </div>
     <p id="error-rates" class="field-error"></p>
+    </div>
   </section>
 
   <section class="card">

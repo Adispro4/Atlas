@@ -1,0 +1,92 @@
+{% extends "layout.html" %}
+{% import "parts/backtest_trade_diffs.html" as diffs %}
+{% block title %}Compare backtests{% endblock %}
+{% block head %}
+<link rel="stylesheet" href="/static/results.css?v={{ asset_version }}">
+{% if not problem %}
+<script src="/static/vendor/plotly.min.js?v={{ asset_version }}" defer></script>
+<script src="/static/results.js?v={{ asset_version }}" defer></script>
+{% endif %}
+{% endblock %}
+{% block content %}
+<p class="crumb"><a href="/backtests">Backtests</a></p>
+<h1>Compare backtests</h1>
+{% if problem %}
+<div class="notice"><p>{{ problem }}</p></div>
+<p><a class="button" href="/backtests">Back to the list</a></p>
+{% else %}
+<div class="stack">
+  <section class="card">
+    <header class="card-head"><h2>The runs</h2></header>
+    <dl class="facts">
+      {% for column in columns %}
+      <dt>{{ column.letter }}</dt>
+      <dd><a href="/backtests/{{ column.run.run_id }}">{{ column.run.title }}</a>
+        <span class="muted block">{{ column.period }}. Created {{ column.run.created_at | local_time }}. Run {{ column.run.run_id }}</span></dd>
+      {% endfor %}
+    </dl>
+    <p class="muted">Money and returns are shown as counted in {{ money_in }}.</p>
+  </section>
+
+  <section class="card">
+    <header class="card-head"><h2>What differs in the settings</h2></header>
+    {% if settings %}
+    <div class="table-box" tabindex="0" role="region" aria-label="Settings that differ">
+      <table class="side-by-side">
+        <caption class="hidden">Settings that differ</caption>
+        <thead><tr><th scope="col">Setting</th>{% for column in columns %}<th scope="col">{{ column.letter }}</th>{% endfor %}</tr></thead>
+        <tbody>
+          {% for name, values in settings %}
+          <tr><th scope="row">{{ name }}</th>{% for value in values %}<td>{{ value }}</td>{% endfor %}</tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+    {% else %}
+    <p class="empty">The runs have the same settings.</p>
+    {% endif %}
+  </section>
+
+  <section class="card">
+    <header class="card-head"><h2>Figures</h2></header>
+    <div class="table-box" tabindex="0" role="region" aria-label="Figures side by side">
+      <table class="side-by-side">
+        <caption class="hidden">Figures side by side</caption>
+        <thead><tr><th scope="col">Figure</th>{% for column in columns %}<th scope="col">{{ column.letter }}. {{ column.run.title }}</th>{% endfor %}</tr></thead>
+        <tbody>
+          {% for label, cells in figures %}
+          <tr><th scope="row">{{ label }}</th>
+            {% for value, note in cells %}<td>{{ value }}{% if note and label in ("Final equity", "Longest drawdown") %}<span class="muted block">{{ note }}</span>{% endif %}</td>{% endfor %}
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <section class="card">
+    <header class="card-head"><h2>Equity of the portfolios</h2></header>
+    <div id="curves" class="plot plot-curves" data-from="{{ curves }}" role="img"
+         aria-label="Return of each run since its start, with its drawdown below. The values are in a table on the page of each result."></div>
+    <p id="curves-note" class="muted">Loading the chart.</p>
+    <div id="curve-keys" class="keys" role="group" aria-label="Show a run"></div>
+    <p class="muted">The values are in a table on the page of each result.</p>
+  </section>
+
+  <section class="card">
+    <header class="card-head"><h2>Trades</h2></header>
+    {% if trades is none %}
+    <p class="muted">The trades are compared for two runs. Tick two runs to see them.</p>
+    {% else %}
+    {% for note in trades.notes %}<p class="notice">{{ note }}</p>{% endfor %}
+    {% if trades.period %}
+    <p>Over {{ trades.period }}: {{ trades.same }} {{ "trade is" if trades.same == 1 else "trades are" }} the same.
+      {% if trades.left_out %}{{ trades.left_out }} {{ "trade lies" if trades.left_out == 1 else "trades lie" }} outside these days, or closed after the other run ended, and {{ "is" if trades.left_out == 1 else "are" }} not compared.{% endif %}</p>
+    {% if trades.tables %}{{ diffs.tables(trades.tables) }}
+    {% else %}<p class="empty">No trade differs.</p>{% endif %}
+    {% endif %}
+    {% endif %}
+  </section>
+</div>
+{% endif %}
+{% endblock %}

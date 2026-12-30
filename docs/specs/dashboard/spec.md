@@ -599,10 +599,10 @@ It is merged into `SystemConfig` at load, so the code behind it keeps reading `e
 - [x] 5. `[opus]` Same trades in the backtest and through `live.py`; time of one run measured. R60. *`tests/e2e/test_built_strategies.py`. Ten years of one daily strategy take 3 to 4 seconds in the cloud*
 - [x] 6. `[sonnet]` Jobs: queue, progress, stop, recovery. R7, R8
 - [x] 7. `[sonnet]` Builder: form, checks, text, versions, templates, wishes. R56, R57, R59, R61
-- [ ] 8. `[sonnet]` Import by provider, prices kept apart, comparison of providers. R88 to R90 (*import, storage, comparison and the Data page built; the Strategies page and the preview built too; signals that would differ not yet*). Then the Data and Strategies pages, preview on the chart. R9, R14, R58
+- [x] 8. `[sonnet]` Import by provider, prices kept apart, comparison of providers. R88 to R90. Then the Data and Strategies pages, preview on the chart. R9, R14, R58
 - [x] 9. `[sonnet]` New backtest and Result pages. R10, R11, R67, R68
-- [ ] 10. `[sonnet]` Compare and reference runs. R12
-- [ ] 11. `[opus]` Candidate and fingerprint through all steps, search and walk-forward on the live rules. An error here would falsify every later result. R64, R70, R71, R84, R96
+- [x] 10. `[sonnet]` Compare and reference runs. R12
+- [x] 11. `[opus]` Candidate and fingerprint through all steps, search and walk-forward on the live rules. An error here would falsify every later result. R64, R70, R71, R84, R96. *Built for strategies made in the builder. Promotion reads the steps with task 12*
 - [ ] 11a. `[sonnet]` The other single steps, the full cycle, and their pages. R13, R85 to R87, R95, R96
 - [ ] 12. `[opus]` Confidence score, overfitting flag, comparison with holding the fund. They decide what may trade. R76, R77, R80
 - [ ] 13. `[sonnet]` The path of section 7 on the Strategies page, criteria from the config, strategies set aside. R69, R74

@@ -5,7 +5,10 @@
 {% block content %}
 <div class="page-head">
   <h1>Backtests</h1>
-  <a id="new-backtest" class="button button-primary" href="/backtests/new">New backtest</a>
+  <div class="form-actions">
+    <a id="reference-runs" class="button" href="/backtests/references">Reference runs</a>
+    <a id="new-backtest" class="button button-primary" href="/backtests/new">New backtest</a>
+  </div>
 </div>
 {% if problem %}<div class="notice notice-bad"><p>{{ problem }}</p></div>{% endif %}
 <section class="card">
@@ -37,10 +40,14 @@
   </form>
   {% if rows %}
   <p class="muted">Money and returns are shown as counted in {{ money_in }}.</p>
+  <form id="compare-form" method="get" action="/backtests/compare">
+  <p class="form-actions"><button type="submit" class="button" id="compare">Compare</button>
+    <span class="muted">Tick two to four finished runs on this page.</span></p>
   <div class="table-box" tabindex="0" role="region" aria-label="Backtests">
     <table class="runs-table">
       <caption class="hidden">Backtests, newest first</caption>
       <thead><tr>
+        <th scope="col"><span class="hidden">Compare</span></th>
         {% for title in ["Backtest", "Period", "Status", "Return", "Yearly return", "Sharpe", "Largest drawdown", "Trades", "Created", "By", "Batch"] %}
         <th scope="col">{{ title }}</th>
         {% endfor %}
@@ -48,7 +55,10 @@
       <tbody>
         {% for row in rows %}
         <tr>
+          <td>{% if row.status == "finished" %}<input type="checkbox" class="tick" name="run" value="{{ row.run.run_id }}"
+              aria-label="Compare {{ row.run.title }}, run {{ row.run.run_id }}">{% endif %}</td>
           <th scope="row"><a href="/backtests/{{ row.run.run_id }}">{{ row.run.title }}</a>
+            {% if row.reference %}{{ ui.badge("Reference") }}{% endif %}
             {% if row.run.label %}<span class="muted block">{{ row.run.names | join(", ") }}</span>{% endif %}</th>
           <td class="period">{{ row.period }}</td>
           <td><span class="run-{{ row.status }}">{{ row.words }}</span></td>
@@ -61,6 +71,7 @@
       </tbody>
     </table>
   </div>
+  </form>
   <nav class="pager" aria-label="Pages of backtests">
     <span class="muted">{{ total }} {{ "backtest" if total == 1 else "backtests" }}, page {{ number }} of {{ pages }}</span>
     {% if previous %}<a id="page-previous" href="{{ previous }}">Previous</a>{% endif %}

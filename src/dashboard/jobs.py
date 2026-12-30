@@ -41,6 +41,7 @@ __all__: list[str] = [
     "ENDED",
     "INPUT_PLACEHOLDER",
     "JOB_KINDS",
+    "REFERENCE_CHECK",
     "STRATEGY_BACKTEST",
     "UPDATE_PRICES",
     "Job",
@@ -144,13 +145,18 @@ def _describe_rates(arguments: Sequence[str]) -> str:
     return f"Download daily exchange rates between pounds and dollars from IBKR, from {start} to today."
 
 
+def _describe_reference_check(arguments: Sequence[str]) -> str:  # noqa: ARG001
+    return "Repeat every reference run with today's code and stored prices, and list what differs."
+
+
 UPDATE_PRICES = JobKind("update_prices", "Update stored prices", _describe_update)
 STRATEGY_BACKTEST = JobKind("strategy_backtest", "Backtest", _describe_backtest)
 DOWNLOAD_PRICES = JobKind("download_prices", "Download prices", _describe_download)
 DOWNLOAD_RATES = JobKind("download_rates", "Download exchange rates", _describe_rates)
+REFERENCE_CHECK = JobKind("reference_check", "Check reference runs", _describe_reference_check)
 
 JOB_KINDS: dict[str, JobKind] = {
-    kind.name: kind for kind in (UPDATE_PRICES, STRATEGY_BACKTEST, DOWNLOAD_PRICES, DOWNLOAD_RATES)
+    kind.name: kind for kind in (UPDATE_PRICES, STRATEGY_BACKTEST, DOWNLOAD_PRICES, DOWNLOAD_RATES, REFERENCE_CHECK)
 }
 
 

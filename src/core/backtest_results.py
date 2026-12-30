@@ -1,4 +1,6 @@
-"""Read-only reading of the saved backtests, and the figures that the pages work out from them.
+"""Read-only reading of the saved backtests, and the figures worked out from them.
+
+The pages of the dashboard and the commands ``research.py runs`` share it (R104).
 
 Everything comes from the ``backtest_*`` tables of the research database (section 5b
 of ``docs/specs/strategy-backtest/spec.md``). Nothing is converted between currencies:
@@ -30,11 +32,13 @@ __all__: list[str] = [
     "BacktestStore",
     "Excursion",
     "Run",
+    "curve_series",
     "drawdowns",
     "excursion",
     "longest_drawdown",
     "monthly_returns",
     "number",
+    "summary_figures",
     "trade_result",
 ]
 
@@ -173,11 +177,18 @@ class BacktestStore:
     def trades(self, run_id: str) -> list[dict[str, Any]]:
         return self._rows("backtest_trades", "WHERE run_id = ? ORDER BY number", run_id)
 
-    def signals(self, run_id: str, outcome: str, page: int, per_page: int) -> tuple[list[dict[str, Any]], int]:
-        """One page of the signals, oldest first, each with its ``orders``, and how many there are."""
+    def signals(
+        self, run_id: str, outcome: str, page: int, per_page: int, *, without: str = ""
+    ) -> tuple[list[dict[str, Any]], int]:
+        """One page of the signals, oldest first, each with its ``orders``, and how many there are.
+
+        *outcome* keeps the signals of one outcome, *without* leaves those of one out.
+        """
         where, values = "WHERE run_id = ?", [run_id]
         if outcome:
             where, values = f"{where} AND outcome = ?", [*values, outcome]
+        if without:
+            where, values = f"{where} AND outcome <> ?", [*values, without]
         total = self._value("backtest_signals", f"SELECT COUNT(*) FROM backtest_signals {where}", *values) or 0  # noqa: S608
         rows = self._rows(
             "backtest_signals", f"{where} ORDER BY number LIMIT ? OFFSET ?", *values, per_page, (page - 1) * per_page
@@ -326,3 +337,65 @@ def trade_result(trade: Mapping[str, Any], currency: str) -> float | None:
         return None
     price, rate, commission = (part or 0.0 for part in parts)
     return price + rate - commission
+
+
+def _average_exposure(rows: Sequence[Mapping[str, Any]]) -> float | None:
+    shares = []
+    for row in rows:
+        exposure, equity = number(row["exposure"]), number(row["equity"])
+        if exposure is not None and equity is not None and equity > 0:
+            shares.append(exposure / equity)
+    return sum(shares) / len(shares) if shares else None
+
+
+def summary_figures(
+    view: Mapping[str, Any], equity: Sequence[Mapping[str, Any]], trades: Sequence[Mapping[str, Any]], currency: str
+) -> dict[str, Any]:
+    """The figures of a finished run in *currency*, as the result page shows them.
+
+    *view* holds the stored metrics of the portfolio in *currency*, and *equity*
+    its daily rows. Money is in *currency*, and shares are parts of 1. A figure
+    that cannot be worked out is ``None``. ``longest_drawdown`` holds the number
+    of trading days, and the first and the last of them (``None`` without one).
+    """
+    start = number(view.get("start_equity"))
+    days = [str(row["day"]) for row in equity]
+    values = [float(row["equity"]) for row in equity]
+    longest: dict[str, Any] | None = None
+    if start is not None:
+        found = longest_drawdown(days, start, values)
+        longest = {"days": 0, "first": None, "last": None}
+        if found is not None:
+            longest = {"days": found[0], "first": found[1], "last": found[2]}
+    results = [result for trade in trades if (result := trade_result(trade, currency)) is not None]
+    return {
+        "start_equity": start,
+        "end_equity": number(view.get("end_equity")),
+        "total_return": number(view.get("total_return")),
+        "cagr": number(view.get("cagr")),
+        "sharpe": number(view.get("sharpe")),
+        "sortino": number(view.get("sortino")),
+        "max_drawdown": number(view.get("max_drawdown")),
+        "longest_drawdown": longest,
+        "trades": len(trades),
+        "win_rate": number(view.get("win_rate")) if trades else None,
+        "profit_factor": number(view.get("profit_factor")),
+        "average_trade": sum(results) / len(results) if results else None,
+        "average_invested": _average_exposure(equity),
+    }
+
+
+def curve_series(name: str, days: Sequence[str], rows: Sequence[Mapping[str, Any]], start: float) -> dict[str, object]:
+    """One line of the equity chart over *days*: return and profit since *start*, and drawdown, in percent.
+
+    A day without a row of its own is ``None``.
+    """
+    values = {str(row["day"]): float(row["equity"]) for row in rows}
+    found = [values.get(day) for day in days]
+    falls = iter(drawdowns(start, [value for value in found if value is not None]))
+    return {
+        "name": name,
+        "return": [None if v is None else round((v / start - 1) * 100, 6) for v in found],
+        "profit": [None if v is None else round(v - start, 2) for v in found],
+        "drawdown": [None if v is None else round(next(falls) * 100, 6) for v in found],
+    }
