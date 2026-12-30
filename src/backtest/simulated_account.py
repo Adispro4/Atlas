@@ -7,7 +7,7 @@ currency of its own (``docs/specs/london-etfs/spec.md``, R26).
 
 from __future__ import annotations
 
-from collections import deque
+from collections import defaultdict, deque
 from dataclasses import dataclass, field
 from decimal import Decimal
 from typing import TYPE_CHECKING
@@ -62,6 +62,11 @@ class Position:
         """Signed number of shares."""
         return self.sign * sum((lot.quantity for lot in self.lots), _ZERO)
 
+    @property
+    def avg_entry_price(self) -> Decimal:
+        """Average price paid for the shares that are held."""
+        return sum((lot.quantity * lot.price for lot in self.lots), _ZERO) / abs(self.quantity)
+
 
 @dataclass(frozen=True)
 class ClosedTrade:
@@ -115,6 +120,7 @@ class SimulatedAccount:
         self._positions: dict[tuple[str, str], Position] = {}
         self._realized = {(name, view): Profit(_ZERO, _ZERO) for name in strategies for view in currencies}
         self._commission = {(name, view): _ZERO for name in strategies for view in currencies}
+        self._cash: defaultdict[str, Decimal] = defaultdict(Decimal)
         self.trades: list[ClosedTrade] = []
 
     @property
@@ -134,6 +140,7 @@ class SimulatedAccount:
             raise ValueError(msg)
         position.sign = sign
         position.lots.append(_Lot(abs(quantity), price, day, commission))
+        self._cash[position.currency] -= quantity * price
         self._pay(position, commission, day)
 
     def close(
@@ -143,6 +150,7 @@ class SimulatedAccount:
         if not _ZERO < quantity <= abs(position.quantity):
             msg = f"{position.symbol} of {position.strategy}: cannot close {quantity} of {position.quantity}"
             raise ValueError(msg)
+        self._cash[position.currency] += position.sign * quantity * price
         self._pay(position, commission, day)
         left = quantity
         while left:
@@ -158,6 +166,13 @@ class SimulatedAccount:
                 position.lots.popleft()
         if not position.lots:
             position.brackets.clear()
+
+    def value(self, marks: Mapping[str, Decimal]) -> dict[str, Decimal]:
+        """What all trades so far have brought, by the currency of the prices: cash flows plus open positions."""
+        total = defaultdict(Decimal, self._cash)
+        for position in self.positions:
+            total[position.currency] += position.quantity * marks[position.symbol]
+        return total
 
     def results(self, strategy: str, day: date, marks: Mapping[str, Decimal]) -> list[StrategyDay]:
         """Results of one strategy with these prices and the rates of *day*, for each view currency."""
@@ -190,6 +205,7 @@ class SimulatedAccount:
         return results
 
     def _pay(self, position: Position, commission: Decimal, day: date) -> None:
+        self._cash[position.currency] -= commission
         for view in self._currencies:
             self._commission[position.strategy, view] += self._rates.convert(commission, position.currency, view, day)
 

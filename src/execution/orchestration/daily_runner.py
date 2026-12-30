@@ -172,7 +172,7 @@ class DailyRunner:
             return
         assert strategy.instrument is not None
         newest = bars[-1]
-        self._prices.update(strategy.instrument.symbol, newest["close"], newest["timestamp"])
+        self._prices.update_close(strategy.instrument.symbol, newest["close"], newest["timestamp"])
         frame = pd.DataFrame(bars[-(strategy.min_warmup_bars + EXTRA_BARS) :]).set_index("timestamp")
         strategy.bars_delivered = max(strategy.bars_delivered, len(frame))
         await dispatch(strategy, newest["timestamp"], frame, newest["close"])

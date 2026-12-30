@@ -389,6 +389,10 @@ class SimBroker:
             if existing is not None:
                 self._modify(client, existing, order)
                 return
+            group = order.ocaGroup
+            if group and any(o.order.ocaGroup == group and o.status == "Filled" for o in self.orders.values()):
+                self._send(client, "error", order_id, 0, 201, "Order rejected - reason:OCA group is already filled")
+                return
             new = SimOrder(order_id, client.clientId, next(self._perm_ids), copy(contract), copy(order))
             new.order.orderId = order_id
             self.orders[order_id] = new
@@ -397,13 +401,13 @@ class SimBroker:
                 new.status = "Inactive"
                 self._held_back[order_id] = new
                 return
-            group = [*self._family(new), new]
-            for member in group:
+            family = [*self._family(new), new]
+            for member in family:
                 self._held_back.pop(member.order_id, None)
                 member.status = "PreSubmitted" if self._is_dormant(member) else "Submitted"
                 self._report(member)
             if self.market_open:
-                for symbol in {m.symbol for m in group}:
+                for symbol in {m.symbol for m in family}:
                     self._match(symbol)
 
     def _modify(self, client: Any, existing: SimOrder, order: Any) -> None:

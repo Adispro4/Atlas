@@ -11,6 +11,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import math
+from datetime import timedelta
 from typing import TYPE_CHECKING, Any
 
 from src.core.precision import to_execution_decimal
@@ -66,6 +67,13 @@ class PriceBook:
         if known is None or when >= known[1]:
             self._prices[symbol] = (to_execution_decimal(price), when)
             self._changed.set()
+
+    def update_close(self, symbol: str, close: float, bar_start: datetime) -> None:
+        """Record the close of a daily bar, which is stamped with midnight UTC of its day.
+
+        It replaces every price of that session, and gives way to any later one.
+        """
+        self.update(symbol, close, bar_start + timedelta(days=1))
 
     def get_last_price(self, symbol: str) -> Decimal | None:
         """The newest price of *symbol*, or ``None`` if none is known."""

@@ -129,6 +129,7 @@ project-root/
 |------|---------------|
 | `base.py` | `BaseStrategy` abstract class (BT-01 interface) |
 | `base_universe.py` | `BaseUniverseStrategy` ABC — universe/factor strategy interface (US-01) |
+| `universe_rules.py` | Symbols allowed, and ATR brackets, of universe strategies. Shared by live trading and the strategy backtest |
 | `models.py` | Signal output Pydantic models |
 | `validation_gate.py` | Pydantic structural inspection (VG-01–VG-05) |
 | `implementations/` | Individual strategy `.py` files |

@@ -1728,7 +1728,7 @@ class UniverseRebalanceScheduler:
         closes: dict[str, float] = {}
         for symbol, bars in universe_data.items():
             closes[symbol] = float(bars["close"].iloc[-1])
-            self._prices.update(symbol, closes[symbol], bars.index[-1].to_pydatetime())
+            self._prices.update_close(symbol, closes[symbol], bars.index[-1].to_pydatetime())
         await self._refresh_equity()
 
         # (6) Generate portfolio.
