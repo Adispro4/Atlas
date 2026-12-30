@@ -19,6 +19,7 @@ One application on Adam's PC from which to build a strategy from components, res
 - Running on a rented server (VPS), where Adam wants live trading to run in the long run. Nothing is built for it now, and nothing may stand in its way (R82).
 - Alerts from outside the PC and backups on a second machine, deferred by Adam. In `docs/backlog.md`.
 - Dividends and delisted shares, deferred by Adam until there are better data feeds.
+- A direct price feed of another provider for live trading, deferred by Adam. Imported data is for research (R90).
 - Building components in the application. What the builder cannot express is added to Atlas as a new component (R61).
 - AI-generated strategies and their review queue (roadmap 7.1).
 - Intraday strategies, futures and options. Pages must not assume daily bars, one currency or a fixed number of strategies, so these can follow.
