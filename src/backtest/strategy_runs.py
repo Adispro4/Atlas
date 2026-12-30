@@ -129,7 +129,11 @@ class StrategyRun(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
     name: str
-    """File in ``src/strategy/implementations``, without ``.py``."""
+    """Name of the strategy, and of its file if ``file`` does not say otherwise."""
+    file: str | None = None
+    """File in ``src/strategy/implementations``, without ``.py``. All strategies built from components share one."""
+    version: int | None = Field(default=None, ge=1)
+    """Version of a strategy built from components. ``parameters`` hold what it says."""
     symbol: str = ""
     """Empty for a universe strategy, which names its own symbols."""
     schedule: Literal["daily", "weekly"] = "daily"
@@ -140,10 +144,10 @@ class StrategyRun(BaseModel):
     combinations_tried: int = Field(default=1, ge=1)
     """How many sets of parameters were compared to find these. Given by the search that found them."""
 
-    @field_validator("name")
+    @field_validator("name", "file")
     @classmethod
-    def _check_name(cls, value: str) -> str:
-        if len(value) > NAME_MAX_LENGTH or not NAME_PATTERN.match(value):
+    def _check_name(cls, value: str | None) -> str | None:
+        if value is not None and (len(value) > NAME_MAX_LENGTH or not NAME_PATTERN.fullmatch(value)):
             msg = f"{value!r} is not a valid strategy name"
             raise ValueError(msg)
         return value
@@ -169,6 +173,10 @@ class StrategyBacktestRequest(BaseModel):
     initial_equity: float | None = Field(default=None, gt=0, allow_inf_nan=False)
     """In GBP. ``None``: ``risk.initial_equity_usd`` at the rate of the first day."""
     label: str | None = None
+    created_by: str = Field(default="operator", min_length=1, max_length=100)
+    """Who asked for it."""
+    batch: str | None = Field(default=None, min_length=1, max_length=100)
+    """Name of the batch of ideas that it belongs to."""
     unseen_from: date | None = None
     """First day that was not looked at while the strategies were developed."""
 
@@ -342,7 +350,7 @@ def replay_release(
     )
 
     def plan(parquet: ParquetStore, rates: ExchangeRates) -> RunPlan:
-        made = _plan(request, config, lambda _name: form.source, parquet, rates)
+        made = _plan(request, config, lambda _run: form.source, parquet, rates)
         if made.first_day != past.start:
             msg = (
                 f"{release.name} first traded on {past.start}, but the stored daily bars allow a start on "
@@ -492,7 +500,7 @@ def repeat_run(run_id: str, strategy: str, config: SystemConfig) -> str | None:
     then = _settings_of(json.loads(run["settings"]), config)
     parquet = ParquetStore(Path(config.storage.historical_data_path).resolve())
     rates = load_rates(parquet, [("GBP", "USD")])
-    plan = _plan(request, then, lambda name: forms[name].source, parquet, rates)
+    plan = _plan(request, then, lambda run: forms[run.name].source, parquet, rates)
     changed = [symbol for symbol, data in plan.symbols.items() if _data_hash(data) != data_hashes.get(symbol)]
     if changed or plan.first_day != request.start or plan.sessions[-1] != request.end:
         msg = f"the stored prices{' of ' + ', '.join(changed) if changed else ''} have changed since run {run_id}"
@@ -566,14 +574,14 @@ def _same(one: object, other: object) -> bool:
 def _plan(
     request: StrategyBacktestRequest,
     config: SystemConfig,
-    read_source: Callable[[str], str],
+    read_source: Callable[[StrategyRun], str],
     parquet: ParquetStore,
     rates: ExchangeRates,
 ) -> RunPlan:
     strategies: list[TradedStrategy] = []
     forms: list[TestedForm] = []
     for wanted in request.strategies:
-        source = read_source(wanted.name)
+        source = read_source(wanted)
         item = _load_strategy(wanted, source)
         strategies.append(item)
         forms.append(_form_of(item, source, config))
@@ -646,15 +654,15 @@ def _plan(
     )
 
 
-def _source_reader(implementations: Path) -> Callable[[str], str]:
-    """Reads the text of a strategy file. Line endings do not matter."""
+def _source_reader(implementations: Path) -> Callable[[StrategyRun], str]:
+    """Reads the text of the file of a strategy. Line endings do not matter."""
 
-    def read(name: str) -> str:
-        path = implementations / f"{name}.py"
+    def read(run: StrategyRun) -> str:
+        path = implementations / f"{run.file or run.name}.py"
         try:
             return path.read_text(encoding="utf-8")
         except FileNotFoundError as exc:
-            msg = f"unknown strategy {name}: there is no file {path}"
+            msg = f"unknown strategy {run.name}: there is no file {path}"
             raise StrategyBacktestError(msg) from exc
 
     return read
@@ -663,12 +671,12 @@ def _source_reader(implementations: Path) -> Callable[[str], str]:
 def _load_strategy(wanted: StrategyRun, source: str) -> TradedStrategy:
     try:
         strategy: BaseStrategy | BaseUniverseStrategy = build_strategy(
-            load_strategy_source(source, f"{wanted.name}.py"), wanted.parameters
+            load_strategy_source(source, f"{wanted.file or wanted.name}.py"), wanted.parameters
         )
     except ParameterError as exc:
         raise StrategyBacktestError(str(exc)) from exc
     if strategy.name != wanted.name:
-        msg = f"the strategy in {wanted.name}.py calls itself {strategy.name}, not {wanted.name}"
+        msg = f"the strategy in {wanted.file or wanted.name}.py calls itself {strategy.name}, not {wanted.name}"
         raise StrategyBacktestError(msg)
     if isinstance(strategy, BaseUniverseStrategy):
         if wanted.symbol or wanted.schedule != "daily":

@@ -64,6 +64,11 @@ from src.cli.research.data_commands import (
     _update_contract_group,
     _warn_metadata_orphans,
 )
+from src.cli.research.define_commands import (
+    _cmd_components,
+    _cmd_define,
+    add_define_arguments,
+)
 from src.cli.research.import_commands import (
     _cmd_compare_providers,
     _cmd_ingest,
@@ -108,7 +113,9 @@ __all__: list[str] = [
     "_cmd_accept_jump",
     "_cmd_backtest",
     "_cmd_compare_providers",
+    "_cmd_components",
     "_cmd_correlation",
+    "_cmd_define",
     "_cmd_download",
     "_cmd_evaluate",
     "_cmd_ingest",
@@ -231,7 +238,12 @@ def _build_parser() -> argparse.ArgumentParser:
 
     # --- sweep subcommand ---
     sw = subparsers.add_parser("sweep", help="Run vectorbt parameter sweep for a strategy")
-    sw.add_argument("--strategy", required=True, type=str, help="Strategy name (file in src/strategy/implementations/)")
+    sw.add_argument(
+        "--strategy",
+        required=True,
+        type=str,
+        help="Name of a built strategy, or of a file in src/strategy/implementations/",
+    )
     sw.add_argument("--symbols", required=True, type=str, help="Comma-separated ticker symbols")
     sw.add_argument("--bar-size", default="5 mins", type=str, help="IBKR bar size (default: '5 mins')")
     sw.add_argument("--sec-type", default="STK", choices=["STK", "OPT", "FUT"], help="Security type (default: STK)")
@@ -431,11 +443,16 @@ def _build_parser() -> argparse.ArgumentParser:
     ub.add_argument("--rebalance-cost", default=0.0, type=float, help="Fixed cost per rebalance (default: 0.0)")
     ub.add_argument("--register", action="store_true", default=False, help="Persist results to Strategy Registry")
 
+    # --- components and define subcommands (built strategies) ---
+    subparsers.add_parser("components", help="List what strategies can be built from, as JSON")
+    add_define_arguments(subparsers.add_parser("define", help="Check, save, list, show or delete built strategies"))
+
     # --- strategy-backtest subcommand ---
     sb = subparsers.add_parser("strategy-backtest", help="Backtest strategy classes by the rules of live trading")
     sb_what = sb.add_mutually_exclusive_group(required=True)
     sb_what.add_argument("--strategy", type=str, help="Strategy name (file in src/strategy/implementations/)")
     sb_what.add_argument("--request", type=str, help="JSON file with the request, for several strategies")
+    sb.add_argument("--version", type=int, help="Version of a built strategy (default: the newest)")
     sb.add_argument("--symbol", type=str.upper, help="Symbol of a single-symbol strategy")
     sb.add_argument("--schedule", choices=["daily", "weekly"], help="When a single-symbol strategy runs")
     sb.add_argument(
@@ -445,6 +462,8 @@ def _build_parser() -> argparse.ArgumentParser:
     sb.add_argument("--end", type=str, help="Last day (YYYYMMDD, default: newest stored bar)")
     sb.add_argument("--initial-equity", type=float, help="In GBP (default: risk.initial_equity_usd converted)")
     sb.add_argument("--label", type=str, help="Name of the run")
+    sb.add_argument("--created-by", type=str, help="Who asked for it (default: operator)")
+    sb.add_argument("--batch", type=str, help="Name of the batch of ideas that it belongs to")
     sb.add_argument("--json", action="store_true", help="Write each event as one JSON object per line")
     sb.add_argument("--config", type=str, default=argparse.SUPPRESS, help="Path to config.yaml")
 
@@ -656,6 +675,10 @@ def main() -> None:
         sys.exit(_cmd_correlation(args, config))
     elif args.command == "universe-backtest":
         sys.exit(_cmd_universe_backtest(args, config))
+    elif args.command == "components":
+        sys.exit(_cmd_components(args, config))
+    elif args.command == "define":
+        sys.exit(_cmd_define(args, config))
     elif args.command == "strategy-backtest":
         sys.exit(_cmd_strategy_backtest(args, config))
     elif args.command == "promote":

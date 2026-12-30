@@ -110,6 +110,7 @@ project-root/
 | `rebalance.py` | Target weights of a universe strategy to orders, shared in the same way |
 | `bar_checks.py` | Checks on daily bars before a strategy sees them: missing, impossible, large jump, split. Shared by live trading and the strategy backtest |
 | `currency.py` | Exchange rates by day, conversion, and profit split into price and currency. Shared by live trading and the backtest |
+| `definitions.py` | Saved versions of built strategies, in the research database |
 | `releases.py` | Releases: the exact tested form of each strategy, what changed since its test, and what an account holds under its name |
 | `traded_past.py` | What a release did in an account, read for `research.py replay` |
 | `contracts.py` | Unified contract model (Equity, Future, Option, FX) per CT-01 |
@@ -134,7 +135,11 @@ project-root/
 | `universe_rules.py` | Symbols allowed, and ATR brackets, of universe strategies. Shared by live trading and the strategy backtest |
 | `models.py` | Signal output Pydantic models |
 | `validation_gate.py` | Pydantic structural inspection (VG-01–VG-05) |
-| `implementations/` | Individual strategy `.py` files |
+| `components.py` | The values and conditions that strategies are built from without code. Each is one class with its fields, limits, words and calculation |
+| `definition.py` | A built strategy: entry, size, stop, target, closing rule, or a ranked list. Its checks, its description, and the list of components for a form |
+| `rule_strategy.py` | The two classes that trade a definition, in the backtest and live |
+| `building.py` | Checking and saving a definition, for the commands and the pages |
+| `implementations/` | Individual strategy `.py` files. `built_single.py` and `built_ranked.py` stand for every built strategy |
 | `__init__.py` | Public API exports via `__all__` |
 
 - No imports from `src/gateway/`, `src/execution/`, or `src/backtest/`.

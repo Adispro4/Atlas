@@ -9,6 +9,7 @@
   <title>{% block title %}{% endblock %} - Atlas</title>
   <link rel="icon" href="data:,">
   <link rel="stylesheet" href="/static/atlas.css?v={{ asset_version }}">
+  {% block head %}{% endblock %}
   {% if not bare %}
   <script src="/static/vendor/htmx-2.0.11.min.js?v={{ asset_version }}" defer></script>
   <script src="/static/atlas.js?v={{ asset_version }}" defer></script>

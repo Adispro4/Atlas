@@ -15,6 +15,7 @@ from typing import TYPE_CHECKING, Any
 
 from src.backtest.strategy_runs import RunEvent, StrategyBacktestRequest, StrategyRun, replay_release, run_backtest
 from src.cli.shared import _DOMAIN
+from src.core.definitions import DefinitionStore
 from src.core.releases import ReleaseError, ReleaseStore
 from src.core.traded_past import read_traded_past
 
@@ -31,7 +32,18 @@ logger = logging.getLogger(__name__)
 
 _IMPLEMENTATIONS = Path("src/strategy/implementations")
 _EXIT_CODES = {"finished": 0, "failed": 1, "stopped": 3}
-_SINGLE_OPTIONS = ("symbol", "params", "schedule", "start", "end", "initial_equity", "label")
+_SINGLE_OPTIONS = (
+    "symbol",
+    "params",
+    "schedule",
+    "start",
+    "end",
+    "initial_equity",
+    "label",
+    "version",
+    "created_by",
+    "batch",
+)
 
 
 def _cmd_strategy_backtest(args: argparse.Namespace, config: SystemConfig) -> int:
@@ -39,7 +51,11 @@ def _cmd_strategy_backtest(args: argparse.Namespace, config: SystemConfig) -> in
 
     def run(report: Callable[[RunEvent], None], stop_requested: Callable[[], bool]) -> None:
         run_backtest(
-            _request(args), config, implementations=_IMPLEMENTATIONS, on_event=report, stop_requested=stop_requested
+            _filled(_request(args), config),
+            config,
+            implementations=_IMPLEMENTATIONS,
+            on_event=report,
+            stop_requested=stop_requested,
         )
 
     return _report(args, run)
@@ -97,11 +113,9 @@ def _request(args: argparse.Namespace) -> StrategyBacktestRequest:
     if args.start is None:
         msg = "--start is required"
         raise ValueError(msg)
+    values = {"name": args.strategy, "symbol": args.symbol, "schedule": args.schedule, "version": args.version}
     strategy = StrategyRun(
-        name=args.strategy,
-        symbol=args.symbol or "",
-        schedule=args.schedule or "daily",
-        parameters=_parameters(args.params),
+        parameters=_parameters(args.params), **{name: value for name, value in values.items() if value is not None}
     )
     return StrategyBacktestRequest(
         strategies=[strategy],
@@ -109,7 +123,52 @@ def _request(args: argparse.Namespace) -> StrategyBacktestRequest:
         end=None if args.end is None else _day(args.end),
         initial_equity=args.initial_equity,
         label=args.label,
+        created_by=args.created_by or "operator",
+        batch=args.batch,
     )
+
+
+def _filled(request: StrategyBacktestRequest, config: SystemConfig) -> StrategyBacktestRequest:
+    """*request* with what is stored about the strategies that were built from components.
+
+    An entry needs only the name of such a strategy, and a version if it is not
+    the newest. A parameter that the entry gives replaces the stored one, which
+    is how a search tries others. Raises ``ValueError`` or ``sqlite3.Error``.
+    """
+    store = DefinitionStore(Path(config.storage.strategy_registry_db))
+    strategies = []
+    for wanted in request.strategies:
+        if wanted.file is not None or (_IMPLEMENTATIONS / f"{wanted.name}.py").exists():
+            if wanted.version is not None:
+                msg = f"{wanted.name} is written as code, so it has no versions to choose from"
+                raise ValueError(msg)
+            strategies.append(wanted)
+            continue
+        stored = store.get(wanted.name, wanted.version)
+        if stored is None:
+            if wanted.version is not None:
+                msg = f"unknown strategy {wanted.name}, version {wanted.version}: no such version was saved"
+                raise ValueError(msg)
+            strategies.append(wanted)  # the run fails with the reason, and is saved like any other
+            continue
+        for field in ("symbol", "schedule"):
+            if field in wanted.model_fields_set and getattr(wanted, field) != getattr(stored, field):
+                msg = f"{wanted.name} was built for {field} {getattr(stored, field) or 'none'}. Save a version to change it"
+                raise ValueError(msg)
+        parameters = {**stored.definition, **wanted.parameters}
+        strategies.append(
+            wanted.model_copy(
+                update={
+                    "file": stored.file,
+                    # Other parameters are no longer that version.
+                    "version": stored.version if parameters == stored.definition else None,
+                    "symbol": stored.symbol,
+                    "schedule": stored.schedule,
+                    "parameters": parameters,
+                }
+            )
+        )
+    return request.model_copy(update={"strategies": strategies})
 
 
 def _parameters(text: str | None) -> dict[str, Any]:

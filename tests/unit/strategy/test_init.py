@@ -218,10 +218,14 @@ def test_package_init_has_no_logic_symbols() -> None:
         # These are the package's own internal modules — not leaked logic.
         "base",
         "base_universe",
-        "models",
+        "building",
+        "components",
         "decision",
+        "definition",
         "implementations",
+        "models",
         "parameters",
+        "rule_strategy",
         "universe_rules",
         "validation_gate",
     }

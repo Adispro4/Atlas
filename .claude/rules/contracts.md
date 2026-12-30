@@ -64,6 +64,11 @@ Reference implementation: `src/strategy/base.py` (already built).
 - `exit_reason(data: pd.DataFrame) -> str | None` — optional closing rule, see below.
 - `extra_symbols` → `list[str]`, default empty. Symbols that it reads without trading them. Backtest only so far: live refuses to start such a strategy.
 
+### Built Strategies
+- A strategy built from components is a definition (`src/strategy/definition.py`), which is the `parameters` of `RuleStrategy` or `RankedRuleStrategy`. No code is generated.
+- A new component is one class in `components.py`, added to `VALUES` or `CONDITIONS`, with its tests in `tests/unit/strategy/test_components.py`. It looks back only, gives `nan` where a value is missing, and `lookback` says how many bars it needs. Forms and commands pick it up by themselves.
+- These files are part of every release that uses them, so after a change run `research.py recheck`.
+
 ### Closing Rules
 - `ask_strategy()` in `src/strategy/decision.py` is the only way to run a strategy, live and in the backtest. It sets the inputs, calls the closing rule if there is a position, and then asks for a signal.
 - Inputs that the runner sets before each call: `self.position` (`PositionView` or `None`: side, quantity, average entry price, sessions held) and `self.other_bars` (bars by extra symbol, up to the same close).

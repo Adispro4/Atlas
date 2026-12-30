@@ -8,6 +8,7 @@ Shared utilities are imported from src.cli.shared (not duplicated).
 Domain modules (C-24 decomposition):
   - data_commands       — download, update, normalize, reconcile
   - import_commands     — ingest, compare-providers
+  - define_commands     — components, define (strategies built from components)
   - sweep_commands      — sweep, pipeline, backtest (ad-hoc)
   - analysis_commands   — evaluate, report, sensitivity, stress-test, correlation
   - registry_commands   — set-timing
