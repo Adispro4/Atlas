@@ -1,0 +1,27 @@
+{% extends "layout.html" %}
+{% block title %}New strategy{% endblock %}
+{% block head %}<link rel="stylesheet" href="/static/builder.css?v={{ asset_version }}">{% endblock %}
+{% block content %}
+<p class="crumb"><a href="/strategies">Strategies</a></p>
+<h1>New strategy</h1>
+<div class="stack">
+  <section class="card">
+    <header class="card-head"><h2>Start from nothing</h2></header>
+    <ul class="starts">
+      <li><a class="start" href="/strategies/new?kind=single"><strong>One symbol</strong>
+        <span>Buys and sells one stock or fund, with a stop-loss and a target for each position.</span></a></li>
+      <li><a class="start" href="/strategies/new?kind=ranked"><strong>Ranked list</strong>
+        <span>Ranks a list of symbols and holds the best of them.</span></a></li>
+    </ul>
+  </section>
+  <section class="card">
+    <header class="card-head"><h2>Start from a template</h2></header>
+    <ul class="starts">
+      {% for template in templates %}
+      <li><a class="start" href="/strategies/new?template={{ template.key }}"><strong>{{ template.title }}</strong>
+        <span>{{ template.idea }}</span></a></li>
+      {% endfor %}
+    </ul>
+  </section>
+</div>
+{% endblock %}

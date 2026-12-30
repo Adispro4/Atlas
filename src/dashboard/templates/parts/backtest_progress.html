@@ -1,0 +1,8 @@
+<div id="run-progress" class="card" hx-get="/parts/backtests/{{ run.run_id }}/progress" hx-trigger="every {{ interval }}s" hx-swap="outerHTML">
+  <header class="card-head"><h2>Running</h2></header>
+  <div class="job-progress">
+    <progress max="100"{% if percent is not none %} value="{{ percent }}"{% endif %} aria-label="Progress"></progress>
+    <span>{% if percent is not none %}{{ percent }}%{% endif %}</span>
+  </div>
+  <p>{% if run.progress_day %}It has got to {{ progress_day }}.{% else %}It is getting ready.{% endif %} The result appears here when it is done.</p>
+</div>

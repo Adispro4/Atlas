@@ -20,7 +20,7 @@ if TYPE_CHECKING:
     from pathlib import Path
 
 
-__all__: list[str] = ["ActionRecord", "OwnDatabase"]
+__all__: list[str] = ["ActionRecord", "OwnDatabase", "Wish"]
 
 SCHEMA_VERSION = 1
 _TIMEOUT_SECONDS = 5.0
@@ -63,6 +63,15 @@ _DDL: tuple[str, ...] = (
     )
     """,
     "CREATE INDEX IF NOT EXISTS jobs_status ON jobs (status)",
+    """
+    CREATE TABLE IF NOT EXISTS wishes (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        at TEXT NOT NULL,
+        text TEXT NOT NULL,
+        strategy TEXT NOT NULL,
+        done_at TEXT
+    )
+    """,
 )
 
 
@@ -82,8 +91,19 @@ class ActionRecord:
     finished_at: str | None
 
 
+@dataclass(frozen=True)
+class Wish:
+    """Something that the builder could not express, and the strategy it was for (R61)."""
+
+    id: int
+    at: str
+    text: str
+    strategy: str
+    done_at: str | None
+
+
 class OwnDatabase:
-    """Settings of the display, the record of every action, and the jobs."""
+    """Settings of the display, the record of every action, the jobs, and the wishes."""
 
     def __init__(self, path: Path) -> None:
         self.path = path
@@ -149,6 +169,33 @@ class OwnDatabase:
                 "UPDATE actions SET status = ?, result = ?, finished_at = ? WHERE id = ?",
                 (status, result, _now(), action_id),
             )
+
+    def add_wish(self, text: str, strategy: str) -> int:
+        """Save a wish and return its number."""
+        with closing(self._connect()) as connection, connection:
+            cursor = connection.execute(
+                "INSERT INTO wishes (at, text, strategy) VALUES (?, ?, ?)", (_now(), text, strategy)
+            )
+        if cursor.lastrowid is None:
+            msg = "The wish was not saved"
+            raise sqlite3.DatabaseError(msg)
+        return cursor.lastrowid
+
+    def wishes(self) -> list[Wish]:
+        """Every wish, those that are open first, the newest first."""
+        with closing(self._connect()) as connection:
+            rows = connection.execute(
+                "SELECT id, at, text, strategy, done_at FROM wishes ORDER BY done_at IS NOT NULL, id DESC"
+            ).fetchall()
+        return [Wish(*row) for row in rows]
+
+    def finish_wish(self, wish_id: int) -> bool:
+        """Mark a wish as done. ``False`` if there is no open wish with this number."""
+        with closing(self._connect()) as connection, connection:
+            cursor = connection.execute(
+                "UPDATE wishes SET done_at = ? WHERE id = ? AND done_at IS NULL", (_now(), wish_id)
+            )
+        return cursor.rowcount == 1
 
     def recent_actions(self, limit: int = 50) -> list[ActionRecord]:
         """The newest actions first."""

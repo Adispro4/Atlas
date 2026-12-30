@@ -3,7 +3,8 @@
 // Draws each element with data-src: candles with volume below, or a line. The JSON of data-src is
 // { daily, bars: [{time, open, high, low, close, volume}], markers: [{time, text}], note }
 // or { daily, line: [{time, value}], note }. window.priceChart.get(element) gives the chart and its
-// series, so that a page can add trades and indicators to it.
+// series, so that a page can add trades and indicators to it. The element sends "pricechart:drawn" when
+// its chart is drawn, and again when it gets new colours. priceChart.start() draws elements added later.
 (function () {
   const charts = new Map();
   const dark = window.matchMedia("(prefers-color-scheme: dark)");
@@ -128,6 +129,11 @@
     charts.set(element, entry);
     legend(entry);
     show(entry, "all");
+    announce(entry);
+  }
+
+  function announce(entry) {
+    entry.element.dispatchEvent(new CustomEvent("pricechart:drawn", { bubbles: true }));
   }
 
   async function load(element) {
@@ -169,6 +175,7 @@
   function repaint() {
     for (const entry of charts.values()) {
       theme(entry);
+      announce(entry);
     }
   }
 
@@ -182,7 +189,7 @@
     }
   });
 
-  window.priceChart = { get: (element) => charts.get(element) };
+  window.priceChart = { get: (element) => charts.get(element), start };
   dark.addEventListener("change", repaint);
   new MutationObserver(repaint).observe(document.documentElement, { attributeFilter: ["data-theme"] });
   document.body.addEventListener("htmx:afterSettle", start);

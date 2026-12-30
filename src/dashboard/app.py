@@ -18,7 +18,15 @@ from starlette.responses import FileResponse
 from starlette.staticfiles import StaticFiles
 
 from src.core.errors import ConfigurationError
-from src.dashboard import data_routes, research_routes, system_routes, trading_routes
+from src.dashboard import (
+    backtest_routes,
+    data_routes,
+    preview_routes,
+    research_routes,
+    strategy_routes,
+    system_routes,
+    trading_routes,
+)
 from src.dashboard.actions import ActionRunner
 from src.dashboard.jobs import JobQueue
 from src.dashboard.navigation import Navigation
@@ -79,7 +87,16 @@ def create_app(settings: Settings) -> FastAPI:
     app.state.dashboard = dashboard
     app.state.jobs = jobs
     app.state.data_pages = data_routes.DataPages(dashboard)
-    for module in (research_routes, data_routes, trading_routes, system_routes):
+    # The preview comes first: its address must not be taken for the name of a strategy.
+    for module in (
+        preview_routes,
+        strategy_routes,
+        backtest_routes,
+        research_routes,
+        data_routes,
+        trading_routes,
+        system_routes,
+    ):
         app.include_router(module.router)
         dashboard.navigation.add(*module.PAGES)
 

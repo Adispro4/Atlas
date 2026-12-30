@@ -1,0 +1,49 @@
+<div id="trades">
+  <form class="fields" hx-get="/parts/backtests/{{ trades.run_id }}/trades" hx-target="#trades" hx-swap="outerHTML" hx-trigger="change, submit">
+    <label for="trade-strategy">Strategy</label>
+    <select id="trade-strategy" name="strategy">
+      <option value="">All</option>
+      {% for name in trades.strategies %}<option value="{{ name }}"{% if trades.strategy == name %} selected{% endif %}>{{ name }}</option>{% endfor %}
+    </select>
+    <label for="trade-symbol">Symbol</label>
+    <select id="trade-symbol" name="symbol">
+      <option value="">All</option>
+      {% for name in trades.symbols %}<option value="{{ name }}"{% if trades.symbol == name %} selected{% endif %}>{{ name }}</option>{% endfor %}
+    </select>
+    <label for="trade-reason">Why it closed</label>
+    <select id="trade-reason" name="reason">
+      <option value="">All</option>
+      {% for value, words in trades.reasons %}<option value="{{ value }}"{% if trades.reason == value %} selected{% endif %}>{{ words }}</option>{% endfor %}
+    </select>
+  </form>
+  {% if trades.rows %}
+  <div class="table-box" tabindex="0" role="region" aria-label="Trades">
+    <table>
+      <caption class="hidden">Trades</caption>
+      <thead><tr>
+        {% for title in ["Strategy", "Symbol", "Side", "Shares", "Entry", "Exit", "Why it closed", "Commission", "Result after commission", "Best point", "Worst point"] %}
+        <th scope="col">{{ title }}</th>
+        {% endfor %}
+      </tr></thead>
+      <tbody>
+        {% for row in trades.rows %}
+        <tr>
+          <td>{{ row.strategy }}</td><td>{{ row.symbol }}</td><td>{{ row.side }}</td><td class="num">{{ row.quantity }}</td>
+          <td class="nowrap">{{ row.entry }}</td><td class="nowrap">{{ row.exit }}</td><td>{{ row.reason }}</td>
+          <td class="num">{{ row.commission }}</td>
+          <td class="num {{ row.tone }}">{% if row.tone == "gain" %}+ {% endif %}{{ row.result }}</td>
+          <td class="num">{{ row.best }}</td><td class="num">{{ row.worst }}</td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  <nav class="pager" aria-label="Pages of trades">
+    <span class="muted">{{ trades.total }} {{ "trade" if trades.total == 1 else "trades" }}, page {{ trades.number }} of {{ trades.pages }}</span>
+    {% if trades.previous %}<button type="button" class="button" id="trades-previous" hx-get="{{ trades.previous }}" hx-target="#trades" hx-swap="outerHTML">Previous</button>{% endif %}
+    {% if trades.following %}<button type="button" class="button" id="trades-next" hx-get="{{ trades.following }}" hx-target="#trades" hx-swap="outerHTML">Next</button>{% endif %}
+  </nav>
+  {% else %}
+  <p class="empty">{{ "No trade matches these filters." if trades.filtered else "This run closed no trade." }}</p>
+  {% endif %}
+</div>

@@ -19,7 +19,7 @@ import subprocess  # noqa: TID251 - starts research.py as a process of its own
 import sys
 import threading
 from dataclasses import dataclass, field
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from enum import StrEnum
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -36,9 +36,12 @@ if TYPE_CHECKING:
 
 
 __all__: list[str] = [
+    "DOWNLOAD_PRICES",
+    "DOWNLOAD_RATES",
     "ENDED",
     "INPUT_PLACEHOLDER",
     "JOB_KINDS",
+    "STRATEGY_BACKTEST",
     "UPDATE_PRICES",
     "Job",
     "JobKind",
@@ -103,9 +106,52 @@ def _describe_update(arguments: Sequence[str]) -> str:
     return "Download new bars up to today for every stored symbol."
 
 
-UPDATE_PRICES = JobKind("update_prices", "Update stored prices", _describe_update)
+def _option(arguments: Sequence[str], name: str) -> str:
+    """The value of ``name=value`` among *arguments*, or nothing."""
+    return next((a.removeprefix(f"{name}=") for a in arguments if a.startswith(f"{name}=")), "")
 
-JOB_KINDS: dict[str, JobKind] = {kind.name: kind for kind in (UPDATE_PRICES,)}
+
+def _day_words(text: str) -> str:
+    """``20200105``, as ``research.py`` takes it, or ``2020-01-05`` in words. Anything else as it is."""
+    try:
+        day = date.fromisoformat(text)
+    except ValueError:
+        return text
+    return f"{day.day} {day:%B %Y}"
+
+
+def _describe_backtest(arguments: Sequence[str]) -> str:
+    """Says what the request file asks for, as long as the folder of the job is kept."""
+    plain = "Test strategies on stored daily prices."
+    try:
+        path = arguments[arguments.index("--request") + 1]
+        request = json.loads(Path(path).read_text(encoding="utf-8"))
+        names = ", ".join(str(entry["name"]) for entry in request["strategies"])
+        start, end = str(request["start"]), request.get("end")
+    except (ValueError, IndexError, OSError, KeyError, TypeError, AttributeError):
+        return plain
+    until = "the newest stored day" if end is None else _day_words(str(end))
+    return f"Test {names} on stored daily prices, from {_day_words(start)} to {until}."
+
+
+def _describe_download(arguments: Sequence[str]) -> str:
+    symbols = _option(arguments, "--symbols").replace(",", ", ")
+    return f"Download daily prices of {symbols} from IBKR, from {_day_words(_option(arguments, '--start'))} to today."
+
+
+def _describe_rates(arguments: Sequence[str]) -> str:
+    start = _day_words(_option(arguments, "--start"))
+    return f"Download daily exchange rates between pounds and dollars from IBKR, from {start} to today."
+
+
+UPDATE_PRICES = JobKind("update_prices", "Update stored prices", _describe_update)
+STRATEGY_BACKTEST = JobKind("strategy_backtest", "Backtest", _describe_backtest)
+DOWNLOAD_PRICES = JobKind("download_prices", "Download prices", _describe_download)
+DOWNLOAD_RATES = JobKind("download_rates", "Download exchange rates", _describe_rates)
+
+JOB_KINDS: dict[str, JobKind] = {
+    kind.name: kind for kind in (UPDATE_PRICES, STRATEGY_BACKTEST, DOWNLOAD_PRICES, DOWNLOAD_RATES)
+}
 
 
 @dataclass(frozen=True)

@@ -1,0 +1,9 @@
+{% import "macros.html" as ui %}
+<div id="equity-table">
+  {{ ui.data_table("Equity by day", columns, rows, "No values.") }}
+  <nav class="pager" aria-label="Pages of the equity table">
+    <span class="muted">Page {{ number }} of {{ pages }}, oldest first</span>
+    {% if previous %}<button type="button" class="button" id="equity-previous" hx-get="{{ previous }}" hx-target="#equity-table" hx-swap="outerHTML">Previous</button>{% endif %}
+    {% if following %}<button type="button" class="button" id="equity-next" hx-get="{{ following }}" hx-target="#equity-table" hx-swap="outerHTML">Next</button>{% endif %}
+  </nav>
+</div>

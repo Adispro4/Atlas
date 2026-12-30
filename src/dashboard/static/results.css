@@ -1,0 +1,58 @@
+/* The backtest pages: the form, the result and its charts. */
+:root { --cat-1: #2a78d6; --cat-2: #1baf7a; --cat-3: #eda100; --cat-4: #008300; --cat-5: #4a3aa7; --cat-6: #e34948; --cat-7: #e87ba4; --cat-8: #eb6834; --cat-other: #8a8a85; }
+:root[data-theme="dark"] { --cat-1: #3987e5; --cat-2: #199e70; --cat-3: #c98500; --cat-4: #008300; --cat-5: #9085e9; --cat-6: #e66767; --cat-7: #d55181; --cat-8: #d95926; --cat-other: #7b7b76; }
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) { --cat-1: #3987e5; --cat-2: #199e70; --cat-3: #c98500; --cat-4: #008300; --cat-5: #9085e9; --cat-6: #e66767; --cat-7: #d55181; --cat-8: #d95926; --cat-other: #7b7b76; }
+}
+
+.block { display: block; }
+.num { text-align: right; white-space: nowrap; }
+.nowrap { white-space: nowrap; }
+td.wrap { min-width: 180px; white-space: normal; }
+.runs-table th[scope="row"] { min-width: 160px; color: var(--text); font-size: 14px; font-weight: 400; white-space: normal; }
+.runs-table th[scope="row"] .muted { font-weight: 400; }
+.missing { font-weight: 600; }
+.missing::before { content: "! "; color: var(--warning); }
+
+.strategy-row { margin: 0 0 calc(var(--space) * 2); padding: 0 0 calc(var(--space) * 2); border: 0; border-bottom: 1px solid var(--line); min-width: 0; }
+.strategy-fields { display: flex; flex-wrap: wrap; align-items: flex-end; gap: var(--space); }
+.strategy-fields .field { flex: 1 1 180px; }
+.strategy-fields .field-weight { flex: 0 1 140px; }
+.row-info { margin-top: var(--space); }
+.row-info ul { margin: 0 0 var(--space); padding-left: calc(var(--space) * 2); }
+.data-lines { font-size: 12px; }
+summary { cursor: pointer; }
+
+.plot { width: 100%; min-width: 0; }
+.plot-curves { height: 460px; }
+.plot-scatter { height: 380px; }
+.plot .js-plotly-plot, .plot .plot-container { width: 100%; }
+.keys { display: flex; flex-wrap: wrap; gap: var(--space); margin-bottom: var(--space); }
+.keys:empty { display: none; }
+.key { display: inline-flex; align-items: center; gap: 6px; }
+.key[aria-pressed="true"] { border-color: var(--text); font-weight: 650; }
+.key-line { width: 14px; height: 3px; border-radius: 2px; background: var(--cat-other); }
+.key-0 .key-line { background: var(--cat-1); }
+.key-1 .key-line { background: var(--cat-2); }
+.key-2 .key-line { background: var(--cat-3); }
+.key-3 .key-line { background: var(--cat-4); }
+.key-4 .key-line { background: var(--cat-5); }
+.key-5 .key-line { background: var(--cat-6); }
+.key-6 .key-line { background: var(--cat-7); }
+.key-7 .key-line { background: var(--cat-8); }
+
+/* A plus or a minus stands in every cell, so the tint is not the only sign. */
+.months td, .months th { padding: 4px 6px; font-size: 12px; }
+.gain-1 { background: color-mix(in srgb, var(--good) 10%, transparent); }
+.gain-2 { background: color-mix(in srgb, var(--good) 20%, transparent); }
+.gain-3 { background: color-mix(in srgb, var(--good) 32%, transparent); }
+.loss-1 { background: color-mix(in srgb, var(--bad) 10%, transparent); }
+.loss-2 { background: color-mix(in srgb, var(--bad) 20%, transparent); }
+.loss-3 { background: color-mix(in srgb, var(--bad) 32%, transparent); }
+td.gain { color: var(--good); font-weight: 600; }
+td.loss { color: var(--bad); font-weight: 600; }
+
+@media (max-width: 800px) {
+  .plot-curves { height: 400px; }
+  .plot-scatter { height: 320px; }
+}

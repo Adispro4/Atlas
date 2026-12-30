@@ -1,0 +1,88 @@
+{% extends "layout.html" %}
+{% import "macros.html" as ui %}
+{% import "parts/data_chart.html" as price %}
+{% block title %}{{ title }}{% endblock %}
+{% block head %}<link rel="stylesheet" href="/static/builder.css?v={{ asset_version }}">{% endblock %}
+{% block content %}
+<p class="crumb"><a href="/strategies">Strategies</a></p>
+<h1 class="builder-title">{{ title }}</h1>
+{% if problem %}
+{% call ui.notice("bad") %}{{ problem }}{% endcall %}
+{% else %}
+{% for text in notices %}
+{% call ui.notice("good") %}{{ text }}{% endcall %}
+{% endfor %}
+<div class="builder">
+  <form id="builder-form" class="builder-form" novalidate autocomplete="off">
+    <div id="builder-fields"><p class="muted">Loading the form.</p></div>
+    <section class="card builder-save">
+      <div id="builder-problems" class="field-error" tabindex="-1"></div>
+      <div class="form-actions">
+        <button type="submit" id="save-button" class="button button-primary">Save</button>
+        <button type="button" id="wish-button" class="button">Something is missing</button>
+      </div>
+      <p id="save-status" role="status"></p>
+    </section>
+  </form>
+
+  <aside class="builder-side" aria-label="The strategy in words and its versions">
+    <section class="card">
+      <header class="card-head"><h2>In words</h2></header>
+      <p id="words-status" class="muted" role="status">Checking.</p>
+      <div id="builder-words"></div>
+    </section>
+    {% if versions %}
+    <section class="card">
+      <header class="card-head"><h2>Versions</h2></header>
+      <ol class="versions">
+        {% for version in versions %}
+        <li{% if version.shown %} class="shown"{% endif %}>
+          <p><a href="/strategies/{{ version.item.name }}?version={{ version.item.version }}"{% if version.shown %} aria-current="true"{% endif %}>Version {{ version.item.version }}</a>
+            <span class="muted">{{ version.item.created_at | local_time }}, {{ version.item.created_by }}</span></p>
+          {% if version.item.note %}<p class="version-note">{{ version.item.note }}</p>{% endif %}
+          {% if version.item.copied_from and loop.last %}<p class="muted">Copied from {{ version.item.copied_from }}</p>{% endif %}
+          {% if version.changes %}
+          <ul class="changes">
+            {% for change in version.changes %}
+            <li><span class="change-field">{{ change.field }}:</span>
+              {% if change.old %}{{ change.old }} <span aria-label="changed to">&rarr;</span> {% endif %}{{ change.new }}</li>
+            {% endfor %}
+          </ul>
+          {% elif not loop.last %}
+          <p class="muted">The same rules as the version before.</p>
+          {% endif %}
+        </li>
+        {% endfor %}
+      </ol>
+    </section>
+    {% endif %}
+  </aside>
+</div>
+
+<section id="rule-preview" class="card"></section>
+
+<dialog class="dialog" id="wish-dialog" aria-labelledby="wish-title">
+  <h2 id="wish-title">Something is missing</h2>
+  <form id="wish-form" novalidate>
+    <div class="field">
+      <label for="wish-text">What do you want to express?</label>
+      <textarea id="wish-text" rows="5" maxlength="2000" aria-describedby="wish-error"></textarea>
+    </div>
+    <div class="field">
+      <label for="wish-strategy">For which strategy</label>
+      <input id="wish-strategy" type="text" maxlength="64">
+    </div>
+    <p id="wish-error" class="field-error" role="alert"></p>
+    <div class="dialog-actions">
+      <button type="button" class="button" id="wish-cancel">Cancel</button>
+      <button type="submit" class="button button-primary">Save the wish</button>
+    </div>
+  </form>
+</dialog>
+
+<script type="application/json" id="builder-data">{{ data | tojson }}</script>
+{{ price.scripts() }}
+<script src="/static/builder.js?v={{ asset_version }}" defer></script>
+<script src="/static/rule-preview.js?v={{ asset_version }}" defer></script>
+{% endif %}
+{% endblock %}

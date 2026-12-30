@@ -1,0 +1,98 @@
+{% extends "layout.html" %}
+{% import "macros.html" as ui %}
+{% block title %}Strategies{% endblock %}
+{% block head %}<link rel="stylesheet" href="/static/builder.css?v={{ asset_version }}">{% endblock %}
+{% block content %}
+<div class="page-head">
+  <h1>Strategies</h1>
+  <a class="button button-primary" href="/strategies/new">New strategy</a>
+</div>
+<div class="stack">
+  {% if deleted %}
+  {% call ui.notice("good") %}Deleted {{ deleted }}. Its versions, runs and releases stay.{% endcall %}
+  {% endif %}
+  <section class="card">
+    <header class="card-head"><h2>Built strategies</h2></header>
+    {% if problem %}
+    {% call ui.notice("bad") %}{{ problem }}{% endcall %}
+    {% elif total == 0 %}
+    <p class="empty">No strategy is saved yet. Start with "New strategy".</p>
+    {% else %}
+    <form class="fields" method="get" action="/strategies">
+      <label for="filter-by">Created by</label>
+      <select id="filter-by" name="by">
+        <option value="">All</option>
+        {% for value in creators %}<option value="{{ value }}"{% if by == value %} selected{% endif %}>{{ value }}</option>{% endfor %}
+      </select>
+      <label for="filter-batch">Batch</label>
+      <select id="filter-batch" name="batch">
+        <option value="">All</option>
+        {% for value in batches %}<option value="{{ value }}"{% if batch == value %} selected{% endif %}>{{ value }}</option>{% endfor %}
+      </select>
+      <button type="submit" class="button">Show</button>
+    </form>
+    {% if rows %}
+    <div class="table-box" tabindex="0" role="region" aria-label="Built strategies">
+      <table class="strategy-table">
+        <caption class="hidden">Built strategies</caption>
+        <thead>
+          <tr>
+            {% for column in ("Name", "Version", "Symbol", "Decides", "Idea", "Created by", "Batch", "Saved") %}<th scope="col">{{ column }}</th>{% endfor %}
+            <th scope="col"><span class="hidden">Actions</span></th>
+          </tr>
+        </thead>
+        <tbody>
+          {% for row in rows %}
+          <tr>
+            <td><a href="/strategies/{{ row.name }}">{{ row.name }}</a></td>
+            <td>{{ row.version }}</td>
+            <td>{{ row.symbol }}</td>
+            <td>{{ row.decides }}</td>
+            <td class="idea-cell">{{ row.idea }}</td>
+            <td>{{ row.created_by }}</td>
+            <td>{{ row.batch }}</td>
+            <td>{{ row.saved | local_time }}</td>
+            <td>
+              <span class="row-actions">
+                <a class="button" href="/strategies/new?copy={{ row.name }}" aria-label="Copy {{ row.name }}">Copy</a>
+                <a class="button" href="/backtests/new?strategy={{ row.name }}" aria-label="Backtest {{ row.name }}">Backtest</a>
+                <button type="button" class="button button-bad" id="delete-{{ row.name }}" aria-label="Delete {{ row.name }}"
+                        hx-get="/strategies/{{ row.name }}/confirm-delete" hx-target="#dialog-area">Delete</button>
+              </span>
+            </td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+    {% else %}
+    <p class="empty">No strategy matches these filters.</p>
+    {% endif %}
+    {% endif %}
+  </section>
+
+  <section class="card">
+    <header class="card-head"><h2>Wishes</h2></header>
+    <p class="muted">What the builder cannot express yet. Save one from the builder with "Something is missing".</p>
+    {% if wish_problem %}
+    {% call ui.notice("bad") %}{{ wish_problem }}{% endcall %}
+    {% elif wishes %}
+    <ul class="wishes">
+      {% for wish in wishes %}
+      <li{% if wish.done_at %} class="done"{% endif %}>
+        <p class="wish-text">{{ wish.text }}</p>
+        <p class="muted">{{ wish.at | local_time }}{% if wish.strategy %}, for {{ wish.strategy }}{% endif %}</p>
+        {% if wish.done_at %}
+        <p class="muted">Done {{ wish.done_at | local_time }}</p>
+        {% else %}
+        <button type="button" class="button" id="wish-{{ wish.id }}" hx-post="/strategies/wishes/{{ wish.id }}/done" hx-swap="none">Mark as done</button>
+        {% endif %}
+      </li>
+      {% endfor %}
+    </ul>
+    {% else %}
+    <p class="empty">Nothing is wished for.</p>
+    {% endif %}
+  </section>
+</div>
+{% endblock %}

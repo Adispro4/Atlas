@@ -1,0 +1,74 @@
+{% extends "layout.html" %}
+{% import "macros.html" as ui %}
+{% block title %}Backtests{% endblock %}
+{% block head %}<link rel="stylesheet" href="/static/results.css?v={{ asset_version }}">{% endblock %}
+{% block content %}
+<div class="page-head">
+  <h1>Backtests</h1>
+  <a id="new-backtest" class="button button-primary" href="/backtests/new">New backtest</a>
+</div>
+{% if problem %}<div class="notice notice-bad"><p>{{ problem }}</p></div>{% endif %}
+<section class="card">
+  {% if not any_runs %}
+  <p class="empty">No backtest has been saved yet. Press "New backtest" to test a strategy on past prices.</p>
+  {% else %}
+  <form class="fields" method="get" action="/backtests">
+    <label for="filter-strategy">Strategy</label>
+    <select id="filter-strategy" name="strategy">
+      <option value="">All</option>
+      {% for name in strategies %}<option value="{{ name }}"{% if filters.strategy == name %} selected{% endif %}>{{ name }}</option>{% endfor %}
+    </select>
+    <label for="filter-by">Created by</label>
+    <select id="filter-by" name="by">
+      <option value="">All</option>
+      {% for name in creators %}<option value="{{ name }}"{% if filters.by == name %} selected{% endif %}>{{ name }}</option>{% endfor %}
+    </select>
+    <label for="filter-batch">Batch</label>
+    <select id="filter-batch" name="batch">
+      <option value="">All</option>
+      {% for name in batches %}<option value="{{ name }}"{% if filters.batch == name %} selected{% endif %}>{{ name }}</option>{% endfor %}
+    </select>
+    <label for="filter-status">Status</label>
+    <select id="filter-status" name="status">
+      <option value="">All</option>
+      {% for value, words in run_statuses %}<option value="{{ value }}"{% if filters.status == value %} selected{% endif %}>{{ words }}</option>{% endfor %}
+    </select>
+    <button type="submit" class="button">Show</button>
+  </form>
+  {% if rows %}
+  <p class="muted">Money and returns are shown as counted in {{ money_in }}.</p>
+  <div class="table-box" tabindex="0" role="region" aria-label="Backtests">
+    <table class="runs-table">
+      <caption class="hidden">Backtests, newest first</caption>
+      <thead><tr>
+        {% for title in ["Backtest", "Period", "Status", "Return", "Yearly return", "Sharpe", "Largest drawdown", "Trades", "Created", "By", "Batch"] %}
+        <th scope="col">{{ title }}</th>
+        {% endfor %}
+      </tr></thead>
+      <tbody>
+        {% for row in rows %}
+        <tr>
+          <th scope="row"><a href="/backtests/{{ row.run.run_id }}">{{ row.run.title }}</a>
+            {% if row.run.label %}<span class="muted block">{{ row.run.names | join(", ") }}</span>{% endif %}</th>
+          <td>{{ row.period }}</td>
+          <td><span class="run-{{ row.status }}">{{ row.words }}</span></td>
+          {% for figure in row.figures %}<td class="num">{{ figure }}</td>{% endfor %}
+          <td>{{ row.run.created_at | local_time }}</td>
+          <td>{{ row.run.created_by }}</td>
+          <td>{{ row.run.batch or "–" }}</td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  <nav class="pager" aria-label="Pages of backtests">
+    <span class="muted">{{ total }} {{ "backtest" if total == 1 else "backtests" }}, page {{ number }} of {{ pages }}</span>
+    {% if previous %}<a id="page-previous" href="{{ previous }}">Previous</a>{% endif %}
+    {% if following %}<a id="page-next" href="{{ following }}">Next</a>{% endif %}
+  </nav>
+  {% else %}
+  <p class="empty">No backtest matches these filters.</p>
+  {% endif %}
+  {% endif %}
+</section>
+{% endblock %}

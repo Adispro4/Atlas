@@ -35,6 +35,9 @@
   {% call ui.card("What was asked") %}
     <p>{{ asked }}</p>
     <p class="path">{{ command }}</p>
+    {% if row.job.run_id and row.job.kind == "strategy_backtest" %}
+    <p><a id="open-result" class="button" href="/backtests/{{ row.job.run_id }}">Open the result</a></p>
+    {% endif %}
     {% if row.job.run_id %}<p class="muted">Saved run {{ row.job.run_id }}</p>{% endif %}
   {% endcall %}
 

@@ -67,7 +67,9 @@ from src.cli.research.data_commands import (
 from src.cli.research.define_commands import (
     _cmd_components,
     _cmd_define,
+    _cmd_preview,
     add_define_arguments,
+    add_preview_arguments,
 )
 from src.cli.research.import_commands import (
     _cmd_compare_providers,
@@ -122,6 +124,7 @@ __all__: list[str] = [
     "_cmd_monte_carlo",
     "_cmd_normalize",
     "_cmd_pipeline",
+    "_cmd_preview",
     "_cmd_promote",
     "_cmd_rates",
     "_cmd_recheck",
@@ -446,6 +449,7 @@ def _build_parser() -> argparse.ArgumentParser:
     # --- components and define subcommands (built strategies) ---
     subparsers.add_parser("components", help="List what strategies can be built from, as JSON")
     add_define_arguments(subparsers.add_parser("define", help="Check, save, list, show or delete built strategies"))
+    add_preview_arguments(subparsers.add_parser("preview", help="Show on which days the rules of a strategy were true"))
 
     # --- strategy-backtest subcommand ---
     sb = subparsers.add_parser("strategy-backtest", help="Backtest strategy classes by the rules of live trading")
@@ -679,6 +683,8 @@ def main() -> None:
         sys.exit(_cmd_components(args, config))
     elif args.command == "define":
         sys.exit(_cmd_define(args, config))
+    elif args.command == "preview":
+        sys.exit(_cmd_preview(args, config))
     elif args.command == "strategy-backtest":
         sys.exit(_cmd_strategy_backtest(args, config))
     elif args.command == "promote":

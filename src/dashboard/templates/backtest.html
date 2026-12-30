@@ -1,0 +1,137 @@
+{% extends "layout.html" %}
+{% import "macros.html" as ui %}
+{% import "parts/data_chart.html" as charts %}
+{% block title %}{{ run.title }}{% endblock %}
+{% block head %}
+<link rel="stylesheet" href="/static/results.css?v={{ asset_version }}">
+{% if finished %}
+<script src="/static/vendor/plotly.min.js?v={{ asset_version }}" defer></script>
+<script src="/static/vendor/lightweight-charts-5.4.0.min.js?v={{ asset_version }}" defer></script>
+<script src="/static/price-chart.js?v={{ asset_version }}" defer></script>
+<script src="/static/results.js?v={{ asset_version }}" defer></script>
+{% endif %}
+{% endblock %}
+{% block content %}
+<p class="crumb"><a href="/backtests">Backtests</a></p>
+<div class="page-head">
+  <h1>{{ run.title }}</h1>
+  <div class="form-actions">
+    {% if not repeat_of_release %}<a id="run-again" class="button button-primary" href="/backtests/new?run={{ run.run_id }}">Run again</a>{% endif %}
+    {% if job %}<a id="run-job" class="button" href="/runs/{{ job.id }}">Output of the job</a>{% endif %}
+  </div>
+</div>
+<div class="stack">
+  <section class="card">
+    <dl class="facts">
+      <dt>Status</dt><dd><span class="run-{{ status }}">{{ status_words }}</span></dd>
+      <dt>Period</dt><dd>{{ period }}</dd>
+      <dt>Strategies</dt><dd>{% for line in strategies %}<span class="block">{{ line }}</span>{% endfor %}</dd>
+      <dt>Created</dt><dd>{{ run.created_at | local_time }} by {{ run.created_by }}{% if run.batch %}, batch {{ run.batch }}{% endif %}</dd>
+      {% if finished %}<dt>Money</dt><dd>Shown as counted in {{ money_in }}, at the exchange rates of each day.</dd>{% endif %}
+    </dl>
+    {% if repeat_of_release %}<p class="notice">This run repeats the days that a released strategy traded.</p>{% endif %}
+    {% for notice in run.notices %}<p class="notice">{{ notice[:1] | upper }}{{ notice[1:] }}</p>{% endfor %}
+    {% if run.error %}<div class="notice notice-bad" role="alert"><p class="pre">{{ run.error }}</p></div>
+    {% elif status == "failed" %}<div class="notice notice-bad" role="alert"><p>The process ended without a result. The output of the job says more.</p></div>{% endif %}
+    {% if status == "stopped" %}<p>The run was stopped, so there are no results.</p>{% endif %}
+    {% if no_figures is defined %}<p class="notice">{{ no_figures }}</p>{% endif %}
+  </section>
+
+  {% if running %}{% include "parts/backtest_progress.html" %}{% endif %}
+
+  {% if finished %}
+  <section class="card">
+    <header class="card-head"><h2>Figures</h2></header>
+    <dl class="figures">
+      {% for label, value, note in figures %}{{ ui.figure(label, value, note) }}{% endfor %}
+    </dl>
+  </section>
+
+  <section class="card">
+    <header class="card-head">
+      <h2>Equity</h2>
+      <div class="switch" role="group" aria-label="What the curves show">
+        <button type="button" data-curve="return" aria-pressed="true">Return</button>
+        <button type="button" data-curve="profit" aria-pressed="false">Profit in {{ money_in }}</button>
+      </div>
+    </header>
+    <div id="curves" class="plot plot-curves" data-src="/backtests/{{ run.run_id }}/curves" role="img"
+         aria-label="Equity curve of the portfolio with its drawdown below. The values are in the table under the chart."></div>
+    <p id="curves-note" class="muted">Loading the chart.</p>
+    <div id="curve-keys" class="keys" role="group" aria-label="Show a strategy"></div>
+    <details id="equity-values">
+      <summary hx-get="/parts/backtests/{{ run.run_id }}/equity" hx-target="#equity-table" hx-swap="outerHTML" hx-trigger="click once">Show the values as a table</summary>
+      <div id="equity-table"><p class="muted">Loading.</p></div>
+    </details>
+  </section>
+
+  <section class="card">
+    <header class="card-head"><h2>Monthly returns</h2></header>
+    <div class="table-box" tabindex="0" role="region" aria-label="Monthly returns">
+      <table class="months">
+        <caption class="hidden">Return of the portfolio in each month. A plus is a gain, a minus a loss.</caption>
+        <thead><tr><th scope="col">Year</th>{% for name in month_names %}<th scope="col">{{ name }}</th>{% endfor %}</tr></thead>
+        <tbody>
+          {% for year, cells in months %}
+          <tr><th scope="row">{{ year }}</th>{% for text, tone in cells %}<td class="num {{ tone }}">{{ text }}</td>{% endfor %}</tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+    <p class="muted">The first and the last month can be incomplete.</p>
+  </section>
+
+  <section class="card">
+    <header class="card-head"><h2>Trades</h2></header>
+    {% include "parts/backtest_trades.html" %}
+  </section>
+
+  {% if chart_symbols %}
+  <section class="card">
+    <header class="card-head"><h2>Trades on the price chart</h2></header>
+    <form class="fields" hx-get="/parts/backtests/{{ run.run_id }}/chart" hx-target="#trade-chart" hx-swap="outerHTML" hx-trigger="change, submit">
+      <label for="chart-symbol">Symbol</label>
+      <select id="chart-symbol" name="symbol">
+        {% for name in chart_symbols %}<option value="{{ name }}"{% if chart_symbol == name %} selected{% endif %}>{{ name }}</option>{% endfor %}
+      </select>
+    </form>
+    <p class="muted">An arrow up is a purchase, an arrow down a sale. At an exit, "+" is a gain and "−" a loss. Point at a day to read what happened.</p>
+    {% include "parts/backtest_chart.html" %}
+  </section>
+  {% endif %}
+
+  {% if has_trades %}
+  <section class="card">
+    <header class="card-head"><h2>Best and worst point of each trade</h2></header>
+    <p>How far each trade went for you and against you before it closed, in percent of the entry price. A stop-loss that is too tight, or a target that is too far, can show here.</p>
+    <div id="excursions" class="plot plot-scatter" data-src="/backtests/{{ run.run_id }}/excursions" role="img"
+         aria-label="Scatter of the best and worst point of each trade. The same values are in the table of trades."></div>
+    <p id="excursions-note" class="muted">Loading the chart.</p>
+    <p class="muted">Taken from daily prices. The days of entry and exit count in full, so both points can look a little further than they were.</p>
+  </section>
+  {% endif %}
+
+  <section class="card">
+    <header class="card-head"><h2>Signals</h2></header>
+    {% include "parts/backtest_signals.html" %}
+  </section>
+  {% endif %}
+
+  <section class="card">
+    <header class="card-head"><h2>To repeat this run</h2></header>
+    {% for item in repeat %}
+    <h3>{{ item.title }}</h3>
+    {% if item.words %}<ul>{% for line in item.words %}<li>{{ line }}</li>{% endfor %}</ul>{% endif %}
+    <details{% if not item.words %} open{% endif %}><summary>Its numbers</summary><pre class="output" tabindex="0" aria-label="Numbers of the strategy">{{ item.parameters }}</pre></details>
+    {% endfor %}
+    <h3>Costs and limits</h3>
+    <dl class="facts">{% for name, value in settings_lines %}<dt>{{ name }}</dt><dd>{{ value }}</dd>{% endfor %}</dl>
+    <h3>Prices</h3>
+    {{ ui.data_table("Prices used", ["Symbol", "From", "First day", "Last day"], symbol_rows, "Not recorded, because the run did not finish.") }}
+    <h3>Atlas version</h3>
+    <p class="path">{{ code_version }}</p>
+    <details><summary>The whole request</summary><pre class="output" tabindex="0" aria-label="The request">{{ request_text }}</pre></details>
+    {% if run.settings %}<p class="muted">Run {{ run.run_id }}</p>{% endif %}
+  </section>
+</div>
+{% endblock %}

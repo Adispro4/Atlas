@@ -1,0 +1,62 @@
+{# One strategy of the form. row is None for the empty one that "Add a strategy" copies. #}
+{% macro versions(key, name, row) %}
+<div id="versions-{{ key }}" class="field">
+  <label for="version-{{ key }}">Version</label>
+  <select id="version-{{ key }}" name="version-{{ key }}">
+    {% if row and row.versions %}
+    {% for value, words in row.versions %}<option value="{{ value }}"{% if row.version == value %} selected{% endif %}>{{ words }}</option>{% endfor %}
+    {% else %}
+    <option value="">Choose a strategy first</option>
+    {% endif %}
+  </select>
+  <input type="hidden" name="shown-{{ key }}" value="{{ name }}">
+</div>
+{% endmacro %}
+
+{% macro info(key, row) %}
+<div id="info-{{ key }}" class="row-info">
+  {% if row %}
+  {% for text in row.errors %}<p class="field-error" id="row-error-{{ key }}-{{ loop.index }}">{{ text }}</p>{% endfor %}
+  {% for note in row.notes %}<p class="notice">{{ note }}</p>{% endfor %}
+  {% if row.description %}
+  <details><summary>What this strategy does</summary>
+    <ul>{% for line in row.description %}<li>{{ line }}</li>{% endfor %}</ul>
+  </details>
+  {% endif %}
+  {% if row.lines %}
+  <ul class="data-lines" aria-label="Stored prices">
+    {% for text, missing in row.lines %}<li{% if missing %} class="missing"{% endif %}>{{ text }}</li>{% endfor %}
+  </ul>
+  {% endif %}
+  {% if row.download %}
+  <p><button type="button" class="button" id="download-{{ key }}" hx-get="/backtests/confirm/download"
+             hx-vals='{{ {"symbols": row.download[0], "start": row.download[1]} | tojson }}' hx-target="#dialog-area">Download these prices from IBKR…</button></p>
+  {% endif %}
+  {% endif %}
+</div>
+{% endmacro %}
+
+{% macro strategy(key, row, names) %}
+<fieldset class="strategy-row">
+  <legend class="hidden">Strategy</legend>
+  <input type="hidden" name="row" value="{{ key }}">
+  <input type="hidden" name="keep-{{ key }}" value="{{ row.values.keep if row else '' }}">
+  <div class="strategy-fields">
+    <div class="field">
+      <label for="name-{{ key }}">Strategy</label>
+      <select id="name-{{ key }}" name="name-{{ key }}">
+        <option value="">Choose…</option>
+        {% for name in names %}<option value="{{ name }}"{% if row and row.values.name == name %} selected{% endif %}>{{ name }}</option>{% endfor %}
+      </select>
+    </div>
+    {{ versions(key, row.values.name if row else "", row) }}
+    <div class="field field-weight">
+      <label for="weight-{{ key }}">Weight in percent</label>
+      <input id="weight-{{ key }}" name="weight-{{ key }}" type="text" inputmode="decimal" autocomplete="off"
+             value="{{ row.values.weight if row else '' }}">
+    </div>
+    <button type="button" class="button" data-remove-row id="remove-{{ key }}">Remove</button>
+  </div>
+  {{ info(key, row) }}
+</fieldset>
+{% endmacro %}

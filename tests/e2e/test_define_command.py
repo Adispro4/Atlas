@@ -206,3 +206,55 @@ def test_what_does_not_fit_the_saved_strategy_is_refused(
     code, events = research("strategy-backtest", *arguments, *START)
     assert (code, events[-1]["kind"]) == (1, "failed")
     assert text in events[-1]["text"]
+
+
+def test_the_preview_says_when_the_rules_were_true(research: Research, folder: Folder) -> None:  # noqa: F811
+    code, [answer] = research("preview", "-", given=DIP)
+
+    assert (code, answer["ok"]) == (0, True)
+    found, stored = answer["preview"], answer["bars"]["AAA"]
+    assert (found["kind"], found["symbol"]) == ("single", "AAA")
+    assert (found["days"], stored["last"]) == (stored["count"] - 2, "2026-03-13")  # today is left out
+    assert found["last_day"] == stored["last"]
+    assert 0 < len(found["sides"]["long"]["opens"]) < found["days"]
+    assert not folder.database.exists()
+
+
+def test_the_preview_reads_a_file_and_ranks_a_list(research: Research, folder: Folder) -> None:  # noqa: F811
+    path = folder.root / "ranks.json"
+    path.write_text(json.dumps({"definition": ranked(symbols=["AAA", "BBB"], hold=1)}), encoding="utf-8")
+
+    code, [answer] = research("preview", str(path))
+
+    assert (code, answer["preview"]["kind"], list(answer["bars"])) == (0, "ranked", ["AAA", "BBB"])
+    assert [row["held"] for row in answer["preview"]["ranking"]] == [True, False]
+
+
+def test_the_preview_names_each_symbol_without_prices(research: Research) -> None:
+    rule = above({"type": "price", "symbol": "NONE"}, number(1))
+    given = {"definition": single("dip", long=side(rule)), "symbol": "KO"}
+
+    code, [answer] = research("preview", "-", given=given)
+
+    text = "There are no stored daily prices of {}. Download them on the Data page."
+    assert (code, answer["ok"]) == (1, False)
+    assert answer["problems"] == [{"field": "symbol", "text": text.format(name)} for name in ("KO", "NONE")]
+
+
+@pytest.mark.parametrize(
+    ("given", "text"), [("{", "Expecting property name"), ({}, "this is missing"), ([], "must be a JSON object")]
+)
+def test_the_preview_refuses_what_it_cannot_read(research: Research, given: Any, text: str) -> None:
+    code, [answer] = research("preview", "-", given=given)
+
+    assert (code, answer["ok"]) == (1, False)
+    assert text in answer["problems"][0]["text"]
+
+
+def test_a_price_file_that_cannot_be_read_is_a_problem(research: Research, folder: Folder) -> None:  # noqa: F811
+    [stored] = (folder.root / "historical" / "STK" / "AAA").rglob("*.parquet")
+    stored.write_bytes(b"not a price file")
+
+    code, [answer] = research("preview", "-", given=DIP)
+
+    assert (code, answer["ok"]) == (1, False)

@@ -60,6 +60,10 @@ ACTIONS: dict[str, Action] = {
         Action("jobs.stop", "Stop a run, or take it out of the queue.", needs_confirmation=False),
         Action("jobs.kill", "End a run at once that did not stop.", needs_confirmation=True),
         Action("jobs.front", "Move a run to the front of the queue.", needs_confirmation=False),
+        Action("strategies.save", "Save a version of a built strategy.", needs_confirmation=False),
+        Action("strategies.delete", "Delete a built strategy.", needs_confirmation=True),
+        Action("strategies.wish", "Save what the builder cannot express yet.", needs_confirmation=False),
+        Action("strategies.wish_done", "Mark a wish as done.", needs_confirmation=False),
     )
 }
 

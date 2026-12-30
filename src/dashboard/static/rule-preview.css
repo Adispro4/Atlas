@@ -1,0 +1,13 @@
+/* The preview of the rules in the builder (rule-preview.js). */
+#rule-preview { min-width: 0; }
+.rp-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--space); }
+.rp-result { margin-top: calc(var(--space) * 2); }
+.rp-result:empty { display: none; }
+.rp-old > :not(.notice) { opacity: 0.55; }
+.rp-kinds { display: flex; flex-wrap: wrap; gap: var(--space) calc(var(--space) * 2); margin: var(--space) 0; padding: 0; border: 0; }
+.rp-kinds label { display: flex; align-items: center; gap: 6px; }
+.rp-long { color: var(--accent); }
+.rp-short { color: var(--warning); }
+.rp-close-long { color: var(--text); }
+.rp-close-short { color: var(--muted); }
+#rule-preview td.rp-number, #rule-preview th.rp-number { text-align: right; }

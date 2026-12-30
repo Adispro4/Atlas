@@ -1,0 +1,40 @@
+<div id="signals">
+  {% if signals.outcomes %}
+  <form class="fields" hx-get="/parts/backtests/{{ signals.run_id }}/signals" hx-target="#signals" hx-swap="outerHTML" hx-trigger="change, submit">
+    <label for="signal-outcome">What became of it</label>
+    <select id="signal-outcome" name="outcome">
+      <option value="">All</option>
+      {% for value, words in signals.outcomes %}<option value="{{ value }}"{% if signals.outcome == value %} selected{% endif %}>{{ words }}</option>{% endfor %}
+    </select>
+  </form>
+  {% endif %}
+  {% if signals.rows %}
+  <div class="table-box" tabindex="0" role="region" aria-label="Signals">
+    <table>
+      <caption class="hidden">Signals</caption>
+      <thead><tr>
+        {% for title in ["Day", "Strategy", "Symbol", "Wanted position", "Last close", "What became of it", "Why", "Orders"] %}
+        <th scope="col">{{ title }}</th>
+        {% endfor %}
+      </tr></thead>
+      <tbody>
+        {% for row in signals.rows %}
+        <tr>
+          <td class="nowrap">{{ row.day }}</td><td>{{ row.strategy }}</td><td>{{ row.symbol }}</td>
+          <td class="num">{{ row.wanted }}</td><td class="num">{{ row.close }}</td><td>{{ row.outcome }}</td>
+          <td class="wrap">{{ row.why }}</td>
+          <td class="wrap">{% for order in row.orders %}<span class="block">{{ order }}</span>{% endfor %}</td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  <nav class="pager" aria-label="Pages of signals">
+    <span class="muted">{{ signals.total }} {{ "signal" if signals.total == 1 else "signals" }}, page {{ signals.number }} of {{ signals.pages }}, oldest first</span>
+    {% if signals.previous %}<button type="button" class="button" id="signals-previous" hx-get="{{ signals.previous }}" hx-target="#signals" hx-swap="outerHTML">Previous</button>{% endif %}
+    {% if signals.following %}<button type="button" class="button" id="signals-next" hx-get="{{ signals.following }}" hx-target="#signals" hx-swap="outerHTML">Next</button>{% endif %}
+  </nav>
+  {% else %}
+  <p class="empty">No signals.</p>
+  {% endif %}
+</div>

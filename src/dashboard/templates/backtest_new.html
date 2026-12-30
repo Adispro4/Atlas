@@ -1,0 +1,93 @@
+{% extends "layout.html" %}
+{% import "parts/backtest_row.html" as parts %}
+{% block title %}New backtest{% endblock %}
+{% block head %}
+<link rel="stylesheet" href="/static/results.css?v={{ asset_version }}">
+<script src="/static/results.js?v={{ asset_version }}" defer></script>
+{% endblock %}
+{% block content %}
+<p class="crumb"><a href="/backtests">Backtests</a></p>
+<h1>New backtest</h1>
+{% if form.source %}
+<p>Filled in from the run <a href="/backtests/{{ form.source.run_id }}">{{ form.source.title }}</a>.
+  {% if form.source.batch %}Its batch "{{ form.source.batch }}" is kept.{% endif %}
+  {% if form.source.request.get("unseen_from") %}Its unseen days, from {{ form.source.request.get("unseen_from") }}, are kept.{% endif %}</p>
+{% endif %}
+{% if not all_names and not form.source %}
+<section class="card">
+  <p class="empty">There is no strategy to test yet. <a href="/strategies/new">Build a strategy</a> first.</p>
+</section>
+{% else %}
+<div id="queued" role="status"></div>
+<form id="backtest-form" class="stack" hx-post="/backtests/start" hx-swap="none" novalidate>
+  <input type="hidden" name="source_run" value="{{ form.source.run_id if form.source else '' }}">
+  <div hx-post="/parts/backtests/check" hx-trigger="change from:closest form delay:100ms, atlas-recheck from:body"
+       hx-include="closest form" hx-swap="none" hx-sync="closest form:replace"></div>
+
+  <section class="card">
+    <header class="card-head"><h2>Strategies</h2></header>
+    <div id="strategy-rows">
+      {% for row in form.rows %}{{ parts.strategy(row.values.key, row, names[row.values.key]) }}{% endfor %}
+    </div>
+    <p><button type="button" class="button" id="add-row" data-add-row>Add a strategy</button></p>
+    <p id="weights-note" class="muted">{{ form.weights }}</p>
+    <p id="error-strategies" class="field-error" role="alert"></p>
+    <template id="row-template">{{ parts.strategy("__key__", none, all_names) }}</template>
+  </section>
+
+  <section class="card">
+    <header class="card-head"><h2>Period and money</h2></header>
+    <div class="form-grid">
+      <div class="field">
+        <label for="start">First day</label>
+        <input id="start" name="start" type="date" max="{{ today }}" value="{{ form.start_text }}" aria-describedby="error-start">
+        <p id="error-start" class="field-error"></p>
+      </div>
+      <div class="field">
+        <label for="end">Last day</label>
+        <input id="end" name="end" type="date" value="{{ form.end_text }}" aria-describedby="end-help error-end">
+        <small id="end-help">Leave empty to go up to the newest stored price.</small>
+        <p id="error-end" class="field-error"></p>
+      </div>
+      <div class="field">
+        <label for="equity">Starting money in GBP</label>
+        <input id="equity" name="equity" type="text" inputmode="decimal" autocomplete="off" value="{{ form.equity_text }}"
+               aria-describedby="equity-help error-equity">
+        <small id="equity-help">Leave empty to use the amount of the config, {{ config_equity }}, changed into pounds at the rate of the first day.</small>
+        <p id="error-equity" class="field-error"></p>
+      </div>
+      <div class="field">
+        <label for="label">Label</label>
+        <input id="label" name="label" type="text" maxlength="200" autocomplete="off" value="{{ form.label }}" aria-describedby="error-label">
+        <small>A name by which you find this backtest again.</small>
+        <p id="error-label" class="field-error"></p>
+      </div>
+    </div>
+    <div id="rates-info">
+      <p class="{{ 'missing' if form.rates[1] else 'muted' }}">{{ form.rates[0] }}</p>
+      {% if form.rates[1] %}
+      <p><button type="button" class="button" id="download-rates" hx-get="/backtests/confirm/rates"
+                 hx-vals='{{ {"start": form.rates_start} | tojson }}' hx-target="#dialog-area">Download exchange rates from IBKR…</button></p>
+      {% endif %}
+    </div>
+    <p id="error-rates" class="field-error"></p>
+  </section>
+
+  <section class="card">
+    <header class="card-head"><h2>Costs that are counted</h2></header>
+    <dl class="facts">
+      {% for name, value in assumptions %}<dt>{{ name }}</dt><dd>{{ value }}</dd>{% endfor %}
+    </dl>
+    <p class="muted">These come from the research config and cannot be changed here.</p>
+  </section>
+
+  <div>
+    <p id="start-problem" class="field-error" role="alert"></p>
+    <div class="form-actions">
+      <button type="submit" class="button button-primary" id="start-backtest">Start the backtest</button>
+      <button type="button" class="button" data-recheck>Check the stored prices again</button>
+    </div>
+  </div>
+</form>
+{% endif %}
+{% endblock %}

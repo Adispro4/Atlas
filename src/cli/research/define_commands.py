@@ -6,12 +6,17 @@ import json
 import sqlite3
 import sys
 from dataclasses import asdict
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from src.backtest.strategy_runs import _load_symbols
+from src.core.bar_checks import usable_bars
 from src.core.definitions import DefinitionStore, StoredDefinition
-from src.strategy.building import check_draft, save_draft
-from src.strategy.definition import components_schema
+from src.core.errors import StrategyBacktestError
+from src.data.historical.parquet_store import ParquetStore
+from src.strategy.building import check_draft, preview, save_draft
+from src.strategy.definition import RankedDefinition, components_schema
 
 
 if TYPE_CHECKING:
@@ -21,7 +26,7 @@ if TYPE_CHECKING:
     from src.strategy.definition import StrategyDraft
 
 
-__all__: list[str] = ["add_define_arguments"]
+__all__: list[str] = ["add_define_arguments", "add_preview_arguments"]
 
 _IMPLEMENTATIONS = Path("src/strategy/implementations")
 
@@ -42,6 +47,52 @@ def add_define_arguments(parser: argparse.ArgumentParser) -> None:
     show.add_argument("name", metavar="NAME")
     delete = actions.add_parser("delete", help="Hide a strategy. Its versions, runs and releases stay")
     delete.add_argument("name", metavar="NAME")
+
+
+def add_preview_arguments(parser: argparse.ArgumentParser) -> None:
+    """The arguments of ``preview``."""
+    parser.add_argument("file", help="JSON file with the strategy, or - for the standard input")
+
+
+def _cmd_preview(args: argparse.Namespace, config: SystemConfig) -> int:
+    """Say on which days the rules of a strategy were true (R58). Answers with one JSON object. 1 if it cannot."""
+    try:
+        answer = _preview(args.file, config)
+    except (ValueError, OSError, sqlite3.Error, StrategyBacktestError) as exc:
+        answer = _refused(str(exc))
+    _write(answer)
+    return 0 if answer["ok"] else 1
+
+
+def _preview(file: str, config: SystemConfig) -> dict[str, Any]:
+    draft, answer = _checked(file)
+    if draft is None:
+        return answer
+    definition = draft.definition
+    if isinstance(definition, RankedDefinition):
+        symbols = list(definition.symbols)
+    else:
+        symbols = [draft.symbol, *definition.other_symbols]
+
+    # The bars of a backtest: read the same way, without placeholders, impossible bars and today's.
+    parquet = ParquetStore(Path(config.storage.historical_data_path).resolve())
+    today = datetime.now(UTC).date()
+    bars = {}
+    for symbol, data in _load_symbols(symbols, config, parquet).items():
+        usable = usable_bars(data.bars)
+        bars[symbol] = usable[[stamp.date() < today for stamp in usable.index]]
+    if missing := [symbol for symbol, frame in bars.items() if frame.empty]:
+        text = "There are no stored daily prices of {}. Download them on the Data page."
+        return {"ok": False, "problems": [{"field": "symbol", "text": text.format(symbol)} for symbol in missing]}
+    stored = {
+        symbol: {
+            "count": len(frame),
+            "first": frame.index[0].date().isoformat(),
+            "last": frame.index[-1].date().isoformat(),
+        }
+        for symbol, frame in bars.items()
+    }
+    return {"ok": True, "preview": preview(draft, bars), "bars": stored}
 
 
 def _cmd_components(args: argparse.Namespace, config: SystemConfig) -> int:  # noqa: ARG001

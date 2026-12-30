@@ -1,0 +1,4 @@
+{% import "parts/data_chart.html" as charts %}
+<div id="trade-chart">
+  {{ charts.chart("/backtests/" ~ run_id ~ "/bars?symbol=" ~ (chart_symbol | urlencode), "Price chart of " ~ chart_symbol ~ " with the entries and exits of the trades. The trades are listed in the table of trades.") }}
+</div>

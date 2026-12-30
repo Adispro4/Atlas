@@ -1,0 +1,92 @@
+/* The Strategies list and the builder. */
+.button-small { padding: 1px 8px; font-size: 12px; }
+.row-actions { display: inline-flex; gap: 4px; white-space: nowrap; }
+.idea-cell { min-width: 180px; max-width: 320px; white-space: normal; overflow-wrap: anywhere; }
+.strategy-table td:first-child { overflow-wrap: break-word; }
+
+.wishes { margin: var(--space) 0 0; padding: 0; list-style: none; }
+.wishes li { padding: var(--space) 0; border-top: 1px solid var(--line); }
+.wishes p { margin: 0 0 2px; }
+.wish-text { white-space: pre-wrap; overflow-wrap: anywhere; }
+.wishes .done .wish-text { color: var(--muted); }
+
+.starts { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 240px), 1fr)); gap: var(--space); margin: 0; padding: 0; list-style: none; }
+.start { display: flex; flex-direction: column; gap: 4px; height: 100%; padding: calc(var(--space) * 1.5); border: 1px solid var(--line); border-radius: var(--radius); color: var(--text); text-decoration: none; }
+.start:hover { border-color: var(--accent); }
+.start span { color: var(--muted); font-size: 12px; }
+
+.builder-title { overflow-wrap: anywhere; }
+.builder { display: grid; grid-template-columns: minmax(0, 1fr); gap: calc(var(--space) * 2); align-items: start; margin-bottom: calc(var(--space) * 2); }
+@media (min-width: 1100px) {
+  .builder { grid-template-columns: minmax(0, 1fr) 340px; }
+  .builder-side { position: sticky; top: var(--space); max-height: calc(100vh - 2 * var(--space)); overflow-y: auto; }
+}
+.builder-form, #builder-fields, .builder-side { display: grid; grid-template-columns: minmax(0, 1fr); gap: calc(var(--space) * 2); min-width: 0; }
+.builder-side { align-content: start; }
+#builder-words p { overflow-wrap: anywhere; }
+#rule-preview:empty { display: none; }
+
+.fields-grid { display: flex; flex-wrap: wrap; align-items: flex-start; gap: var(--space) calc(var(--space) * 2); min-width: 0; }
+.item { display: flex; flex-direction: column; gap: 2px; min-width: 0; max-width: 100%; margin: 0; padding: 0; border: 0; }
+.item-wide { flex: 1 1 100%; }
+.item > label, .item > legend { padding: 0; font-weight: 600; font-size: 12px; }
+.item > small { color: var(--muted); font-size: 12px; max-width: 70ch; }
+.item > button { align-self: flex-start; }
+.item input[type="text"], .item select, .item textarea, #wish-dialog input, #wish-dialog textarea {
+  min-width: 0;
+  max-width: 100%;
+  padding: 4px var(--space);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--surface);
+  color: var(--text);
+  font: inherit;
+}
+.item input.short { width: 9ch; }
+.item input.symbol { width: 16ch; }
+.item input.name { width: min(100%, 40ch); }
+.item textarea { width: 100%; resize: vertical; }
+.component > select { align-self: flex-start; }
+.item [aria-invalid="true"] { border-color: var(--bad); }
+.item > .field-error, .side > .field-error, .card > .field-error { margin: 0; }
+.field-error span { display: block; }
+.field-error .quiet { color: var(--muted); font-weight: 400; }
+fieldset.item .check { display: inline-flex; margin-right: var(--space); }
+fieldset.item { display: block; }
+
+/* What belongs to a component is indented with a thin line, however deep it goes. */
+.parts { display: flex; flex-wrap: wrap; align-items: flex-start; gap: var(--space) calc(var(--space) * 2); margin-top: 4px; padding-left: calc(var(--space) * 1.25); border-left: 1px solid var(--line); }
+.tools { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 4px; }
+.conditions { display: grid; grid-template-columns: minmax(0, 1fr); gap: calc(var(--space) * 1.5); margin: 0 0 var(--space); padding: 0; list-style: none; }
+
+/* The long and the short side are the one level of cards within a card. */
+.side { flex: 1 1 100%; min-width: 0; padding: var(--space) calc(var(--space) * 1.5); border: 1px solid var(--line); border-radius: var(--radius); }
+.side.on { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space); }
+.side-switch { font-weight: 650; }
+
+.builder-save .form-actions { margin-top: 0; }
+#save-status:empty { display: none; }
+#save-status { margin-top: var(--space); }
+
+.versions, .changes { margin: 0; padding: 0; list-style: none; }
+.versions > li { padding: var(--space) 0 var(--space) var(--space); border-top: 1px solid var(--line); border-left: 3px solid transparent; overflow-wrap: anywhere; }
+.versions > li.shown { border-left-color: var(--accent); }
+.versions p { margin: 0 0 2px; }
+.version-note { white-space: pre-wrap; }
+.changes li { font-size: 12px; padding: 1px 0; }
+.change-field { color: var(--muted); }
+
+#wish-dialog .field { margin-bottom: var(--space); }
+
+@media (max-width: 800px) {
+  .idea-cell { white-space: normal; }
+  .card { padding: calc(var(--space) * 1.5); }
+  .parts { padding-left: var(--space); column-gap: var(--space); }
+}
+
+/* Text for screen readers inside a scrolling table must not widen the page. */
+.table-box { position: relative; }
+
+/* The help of a component inside another one, and of a symbol, is only read out. It would fill the page. */
+.parts .component > small, .item-symbol > small { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+.component { position: relative; }

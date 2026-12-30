@@ -1,0 +1,20 @@
+{# The pieces of the form that change. Each replaces the element with its id. #}
+{% import "parts/backtest_row.html" as parts %}
+{% for row in form.rows %}
+  {% if row.values.name != row.values.shown %}
+  <template>{{ parts.versions(row.values.key, row.values.name, row) | replace('class="field"', 'class="field" hx-swap-oob="true"') | safe }}</template>
+  {% endif %}
+  <template>{{ parts.info(row.values.key, row) | replace('class="row-info"', 'class="row-info" hx-swap-oob="true"') | safe }}</template>
+{% endfor %}
+<p id="weights-note" class="muted" hx-swap-oob="true">{{ form.weights }}</p>
+{% for name in ("strategies", "start", "end", "equity", "label", "rates") %}
+<p id="error-{{ name }}" class="field-error" hx-swap-oob="true"{% if name == "strategies" %} role="alert"{% endif %}>{{ form.errors.get(name, "") }}</p>
+{% endfor %}
+<div id="rates-info" hx-swap-oob="true">
+  <p class="{{ 'missing' if form.rates[1] else 'muted' }}">{{ form.rates[0] }}</p>
+  {% if form.rates[1] %}
+  <p><button type="button" class="button" id="download-rates" hx-get="/backtests/confirm/rates"
+             hx-vals='{{ {"start": form.rates_start} | tojson }}' hx-target="#dialog-area">Download exchange rates from IBKR…</button></p>
+  {% endif %}
+</div>
+<p id="start-problem" class="field-error" role="alert" hx-swap-oob="true">{{ "Not started. Correct what is marked above." if started and form.failed else "" }}</p>
