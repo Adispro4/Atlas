@@ -17,6 +17,8 @@
 
 Immutable during live execution. Loaded by both entry points. Validated via Pydantic at startup (fail-fast before any socket).
 
+Amounts in `risk` are in `risk.base_currency`. `live.py` needs every one of them named in the file, and refuses the old names ending in `_usd`.
+
 ```yaml
 ibkr:
   host: "127.0.0.1"
@@ -37,6 +39,7 @@ storage:
   log_dir: "./logs"
 
 risk:
+  base_currency: "GBP"  # GBP | USD: the base currency of the IBKR account
   kill_switch_max_drawdown_pct: 5.0
   drawdown_reference: "high_water_mark"
   daily_drawdown_reference: "session_start"
@@ -45,6 +48,7 @@ risk:
   per_strategy_max_notional: 25000
   per_strategy_max_contracts: 100
   concentration_limit_pct: 30.0
+  max_currency_exposure_pct: null  # Per foreign currency, % of equity. null: shown, not limited
   margin_excess_liquidity_floor: 5000
   gap_scenario_action: "flatten_and_halt"
   reconciliation_policy: "halt_and_alert"  # halt_and_alert | auto_adopt
@@ -63,7 +67,10 @@ backtest:
   transaction_cost_model: "tiered"
   oos_split_ratio: 0.3
   data_split_method: "temporal"
-  transaction_costs:
+  london_costs:  # London listings, by currency
+    GBP: { model: "basis_points", rate: 5, minimum: 3.00, maximum_pct: 0 }
+    USD: { model: "basis_points", rate: 5, minimum: 4.00, maximum_pct: 0 }
+  transaction_costs:  # equities: US stocks and ETFs
     equities: { model: "per_share", rate: 0.005, minimum: 1.00, maximum_pct: 0.5 }
     futures: { model: "per_contract", rate: 0.85 }
     options: { model: "per_contract", rate: 0.65, minimum: 1.00 }
@@ -105,8 +112,12 @@ execution:
   lifecycle_policy: "market_close"  # market_close | indefinite | time_bound
   time_bound_default_seconds: 30
   strategies: []  # names of releases (research.py promote); each needs a weight in capital.strategy_weights
-  daily_wake_time_et: "09:00"  # when daily, weekly and monthly strategies run
-  order_submission_deadline_et: "09:20"  # at most 09:25
+  markets:  # when daily, weekly and monthly strategies run, in each market's own time
+    US: { run: "09:00", deadline: "09:20" }  # deadline at most 09:25
+    LONDON: { run: "07:15", deadline: "07:45" }  # deadline at most 07:49
+  listings:  # symbols that are not US stocks
+    CSPX: { primary_exchange: LSEETF, currency: USD, market: LONDON, group: SP500 }
+    VUAG: { primary_exchange: LSEETF, currency: GBP, market: LONDON, exposure: USD, group: SP500 }
   weekly_rebalance_day: 0  # 0 = Monday
   min_fresh_data_pct: 90.0  # universe strategies: symbols that must have the last close
   eod_refresh_enabled: true  # download universe bars after the close, to save time in the morning
@@ -218,13 +229,13 @@ Exception: CLI display functions in `src/cli/` and entry point pre-logging boots
 | KS-01 | Cancel all + liquidate open positions, and follow the orders until they fill |
 | KS-02 | HTMX dashboard button trigger |
 | KS-03 | Platform-conditional IPC (pipe/socket) + filesystem lockfile |
-| KS-04 | Auto-trigger on `kill_switch_max_drawdown_pct` breach (from HWM) |
+| KS-04 | Auto-trigger on `kill_switch_max_drawdown_pct` breach (from HWM), in the base currency, exchange rates included |
 | KS-05 | Gap scenario: first tick breaches → immediate flatten |
 
 ### Data Ingestion (DI)
 | ID | Summary |
 |----|---------|
-| DI-01 | Equities, options, futures (extensible) |
+| DI-01 | Equities, options, futures (extensible); London listings by `execution.listings`; daily exchange rates |
 | DI-02 | Strict IB pacing compliance (60 req/10min, 6 concurrent) |
 | DI-03 | Chunked downloads with resumable state |
 | DI-04 | OHLCV Parquet output with filename metadata |
@@ -236,10 +247,10 @@ Exception: CLI display functions in `src/cli/` and entry point pre-logging boots
 ### Risk Management (RM)
 | ID | Summary |
 |----|---------|
-| RM-01 | High-water mark drawdown reference |
+| RM-01 | High-water mark drawdown reference, in the base currency |
 | RM-02 | Pre-market gap risk evaluation |
 | RM-03 | Per-strategy position limits (in the base currency, and in contracts) |
-| RM-04 | Portfolio concentration limit (30% default) |
+| RM-04 | Portfolio concentration limit (30% default); one fund per `group`; optional limit per foreign currency |
 | RM-05 | Margin monitoring (ExcessLiquidity floor) |
 | RM-06 | Computation time budget enforcement (100ms) |
 
@@ -260,13 +271,13 @@ Exception: CLI display functions in `src/cli/` and entry point pre-logging boots
 | CA-01 | Weighted fractional allocation |
 | CA-02 | Weight sum ≤ 1.0 validation |
 | CA-03 | Hard reservation (no cross-strategy borrowing) |
-| CA-04 | Available = (equity × weight) - exposure |
+| CA-04 | Available = (equity × weight) - exposure, in the base currency |
 | CA-05 | Dynamic rebalancing deferred |
 
 ### State & Reconciliation (SR)
 | ID | Summary |
 |----|---------|
-| SR-01 | Position reconciliation on startup |
+| SR-01 | Position reconciliation on startup, by ticker and currency |
 | SR-02 | Order deduplication via PermId |
 | SR-03 | Discrepancy handling (configurable policy) |
 | SR-04 | PermId tracking (not session-scoped OrderId) |
@@ -294,7 +305,7 @@ Exception: CLI display functions in `src/cli/` and entry point pre-logging boots
 | BT-02 | Parameter sweep (grid/random) |
 | BT-03 | Metrics: Sharpe, Sortino, max DD, Calmar, win rate, profit factor |
 | BT-04 | Multi-asset portfolio backtests |
-| BT-05 | Configurable slippage/transaction costs |
+| BT-05 | Configurable slippage and transaction costs, per market |
 | BT-06 | (Reserved — ID retired) |
 | BT-07 | Mandatory IS/OOS temporal split (70/30 default) |
 | BT-08 | Walk-forward optimisation |
