@@ -165,6 +165,7 @@ project-root/
 | `research/registry_commands.py` | Registry and execution report commands — set-timing, execution-report |
 | `research/advanced_commands.py` | Advanced analysis commands — monte-carlo, walk-forward, trade-analysis, simulate |
 | `research/universe_commands.py` | Universe strategy commands — universe-backtest |
+| `research/strategy_backtest_commands.py` | `strategy-backtest`: arguments, output, stop signals and exit codes |
 
 - No imports from `src/gateway/` (enforced by import-linter).
 - `src/execution/` import permitted only for the scoped exception documented in §1 (Feature 9A finalize-cycle/stale-cycle-repair).
@@ -271,6 +272,8 @@ Decomposed into 5 cohesive subpackages plus 2 cross-cutting root modules. The ro
 | `strategy_backtest.py` | Runs strategy classes over daily bars by the rules of live trading (`docs/specs/strategy-backtest/spec.md`) |
 | `daily_fills.py` | Whether and at what price an order fills on a daily bar, and what it costs. Used by `strategy_backtest.py` |
 | `simulated_account.py` | Positions, trades and equity of `strategy_backtest.py`, in each view currency |
+| `strategy_runs.py` | Runs `strategy_backtest.py` on stored data and saves the run in `strategy_registry.sqlite` (tables `backtest_*`) |
+| `sessions.py` | Sessions of the US stock exchanges, from `exchange_calendars` |
 | `portfolio_simulator.py` | RealTest-inspired bar-by-bar portfolio simulation with ranking |
 | `trade_analysis.py` | MAE/MFE trade excursion analysis with entry-factor tagging |
 | `universe_adapter.py` | Universe strategy backtest adapter with turnover tracking (US-10) |

@@ -72,6 +72,9 @@ from src.cli.research.registry_commands import (
     _finalize_execution_report,
     _print_execution_summary,
 )
+from src.cli.research.strategy_backtest_commands import (
+    _cmd_strategy_backtest,
+)
 from src.cli.research.sweep_commands import (
     _auto_download_for_sweep,
     _cmd_backtest,
@@ -112,6 +115,7 @@ __all__: list[str] = [
     "_cmd_sensitivity",
     "_cmd_set_timing",
     "_cmd_simulate",
+    "_cmd_strategy_backtest",
     "_cmd_stress_test",
     "_cmd_sweep",
     "_cmd_trade_analysis",
@@ -419,6 +423,20 @@ def _build_parser() -> argparse.ArgumentParser:
     ub.add_argument("--rebalance-cost", default=0.0, type=float, help="Fixed cost per rebalance (default: 0.0)")
     ub.add_argument("--register", action="store_true", default=False, help="Persist results to Strategy Registry")
 
+    # --- strategy-backtest subcommand ---
+    sb = subparsers.add_parser("strategy-backtest", help="Backtest strategy classes by the rules of live trading")
+    sb_what = sb.add_mutually_exclusive_group(required=True)
+    sb_what.add_argument("--strategy", type=str, help="Strategy name (file in src/strategy/implementations/)")
+    sb_what.add_argument("--request", type=str, help="JSON file with the request, for several strategies")
+    sb.add_argument("--symbol", type=str.upper, help="Symbol of a single-symbol strategy")
+    sb.add_argument("--schedule", choices=["daily", "weekly"], help="When a single-symbol strategy runs")
+    sb.add_argument("--start", type=str, help="First day to trade (YYYYMMDD)")
+    sb.add_argument("--end", type=str, help="Last day (YYYYMMDD, default: newest stored bar)")
+    sb.add_argument("--initial-equity", type=float, help="In GBP (default: risk.initial_equity_usd converted)")
+    sb.add_argument("--label", type=str, help="Name of the run")
+    sb.add_argument("--json", action="store_true", help="Write each event as one JSON object per line")
+    sb.add_argument("--config", type=str, default=argparse.SUPPRESS, help="Path to config.yaml")
+
     # --- execution-report subcommand ---
     er = subparsers.add_parser("execution-report", help="Execution quality report for rebalance cycles")
     er.add_argument("--strategy", default=None, type=str, help="Filter by strategy name")
@@ -626,6 +644,8 @@ def main() -> None:
         sys.exit(_cmd_correlation(args, config))
     elif args.command == "universe-backtest":
         sys.exit(_cmd_universe_backtest(args, config))
+    elif args.command == "strategy-backtest":
+        sys.exit(_cmd_strategy_backtest(args, config))
     elif args.command == "execution-report":
         sys.exit(_cmd_execution_report(args, config))
     elif args.command == "monte-carlo":

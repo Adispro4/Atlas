@@ -284,7 +284,7 @@ Capital weights are not part of a release. They change how large the trades are,
   - `research.py accept-jump SYMBOL DAY` marks a jump as real, `--withdraw` takes it back.
   - A finding in one symbol stops the whole universe strategy for the day. Symbols without the last close still count under `execution.min_fresh_data_pct`.
   - After a split the live scheduler downloads the whole history again by itself, and still skips that day.
-- [ ] 5. `[sonnet]` Tables, saving, progress, command. R12 to R14, R44, R45. Design: section 5b. The full fingerprint of R46 comes with task 8
+- [x] 5. `[sonnet]` Tables, saving, progress, command. R12 to R14, R44, R45. Design: section 5b. The full fingerprint of R46 comes with task 8
 
 **Stage 2: strategies that can be promoted**
 

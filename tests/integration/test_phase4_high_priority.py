@@ -200,7 +200,9 @@ def test_feed_manager_pipeline_aapl_ticks(tmp_path: Path) -> None:
                 dispatcher_task.cancel()
                 with contextlib.suppress(asyncio.CancelledError):
                     await dispatcher_task
-                pytest.skip("No AAPL price in 30s. Atlas reads live ticks only, which need a US market data subscription for the API, and an open market")
+                pytest.skip(
+                    "No AAPL price in 30s. Atlas reads live ticks only, which need a US market data subscription for the API, and an open market"
+                )
 
             last_price = feed_mgr.get_last_price(con_id)
             assert last_price is not None
