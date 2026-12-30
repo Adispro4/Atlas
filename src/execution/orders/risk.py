@@ -1468,13 +1468,15 @@ class KillSwitchMonitor:
             await asyncio.sleep(self._evaluation_interval_seconds)
 
 
-def _pending_exposure(
+def _pending_changes(
     orders: Sequence[AuditedOrder],
     ledger: VirtualLedger | None,
     prices: SymbolPriceProvider | None,
     rates: BaseRates | None,
 ) -> dict[tuple[str, str], Decimal]:
-    """What working orders could still add to each strategy's position in each symbol, in the base currency.
+    """The largest value that working orders could still add to each strategy's position in each symbol.
+
+    It is in the base currency, and negative if they would make the position shorter.
 
     Exits add nothing. Stops and targets are left out while attached to their
     entry, because they can only close what it opens.
@@ -1496,9 +1498,11 @@ def _pending_exposure(
     exposure: dict[tuple[str, str], Decimal] = {}
     for key, price in price_of.items():
         held = ledger.get_position(*key).quantity if ledger is not None else _ZERO
-        largest = max(abs(held + buys.get(key, _ZERO)), abs(held - sells.get(key, _ZERO)))
+        longest, shortest = held + buys.get(key, _ZERO), held - sells.get(key, _ZERO)
+        sign = 1 if abs(longest) >= abs(shortest) else -1
+        largest = max(abs(longest), abs(shortest))
         rate = rates.to_base(key[1]) if rates is not None else _ONE
-        exposure[key] = max(largest - abs(held), _ZERO) * price * rate
+        exposure[key] = sign * max(largest - abs(held), _ZERO) * price * rate
     return exposure
 
 
@@ -1571,7 +1575,8 @@ class RiskGate:
         self, working_orders: Sequence[AuditedOrder], ledger: VirtualLedger | None
     ) -> dict[tuple[str, str], Decimal]:
         """What working orders could still add in the base currency, for each strategy and symbol."""
-        return _pending_exposure(working_orders, ledger, self._price_provider, self._rates)
+        changes = _pending_changes(working_orders, ledger, self._price_provider, self._rates)
+        return {key: abs(value) for key, value in changes.items()}
 
     def evaluate(  # noqa: PLR0911, PLR0912, PLR0913, PLR0915
         self,
@@ -1850,7 +1855,13 @@ class RiskGate:
                 reason = currency_exposure_problem(
                     held,
                     order_notional if action == "BUY" else -order_notional,
-                    sum((n for (_, sym), n in pending.items() if exposure_of[sym] == currency), _ZERO),
+                    [
+                        value
+                        for (_, sym), value in _pending_changes(
+                            working_orders, virtual_ledger, self._price_provider, self._rates
+                        ).items()
+                        if exposure_of[sym] == currency
+                    ],
                     self._equity_provider() if self._equity_provider is not None else None,
                     self._max_currency_exposure_pct,
                 )

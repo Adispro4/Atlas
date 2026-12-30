@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from typing import Any
@@ -231,3 +232,134 @@ def test_capital_exposure_is_the_current_value_in_the_base_currency(base: str, e
     assert allocator.get_capital_summary("s").exposure == Decimal(expected)
     assert allocator.check("s", Decimal(2000) - Decimal(expected))
     assert not allocator.check("s", Decimal(2000) - Decimal(expected) + Decimal("0.01"))
+
+
+# ── The limit on one foreign currency, beside Gate 6 ─────────────────────────
+
+
+def _limited(pct: float, equity: str | None = "10000") -> tuple[RiskGate, LiveRates]:
+    """VUAG and VUKE are priced in pounds, and only VUAG holds US shares."""
+    config = _config(max_currency_exposure_pct=pct, per_strategy_max_notional=100_000)
+    london = {"primary_exchange": "LSEETF", "currency": "GBP", "market": "LONDON"}
+    config.execution.listings["VUAG"] = ListingConfig(**london, exposure="USD")
+    config.execution.listings["VUKE"] = ListingConfig(**london)
+    rates = LiveRates(
+        "GBP",
+        lambda symbol: config.execution.listing(symbol).currency,
+        Source(NewestRate(Decimal("1.25"), datetime.now(UTC))),
+    )
+    asyncio.run(rates.start(Store()))
+    return _gate(rates, config=config, equity=equity), rates
+
+
+def _expect(result: GateResult, refused: bool) -> None:
+    if refused:
+        assert (result.outcome, result.gate_number, result.rejection_reason) == (
+            "rejected",
+            6,
+            "currency_exposure_limit",
+        )
+    else:
+        assert result.outcome == "accepted"
+
+
+@pytest.mark.parametrize(("limit", "refused"), [(14.0, False), (13.99, True)])
+def test_a_fund_in_pounds_that_holds_dollar_shares_counts_as_dollars(limit: float, refused: bool) -> None:
+    """1,000 pounds of VUAG and 400 of AAPL are 14% of 10,000."""
+    gate, rates = _limited(limit)
+    _expect(_evaluate(gate, virtual_ledger=_ledger(rates, 10, "VUAG")), refused)
+
+
+@pytest.mark.parametrize(("limit", "refused"), [(4.0, False), (3.99, True)])
+def test_a_fund_that_holds_pound_shares_does_not_count(limit: float, refused: bool) -> None:
+    gate, rates = _limited(limit)
+    _expect(_evaluate(gate, virtual_ledger=_ledger(rates, 10, "VUKE")), refused)
+
+
+@pytest.mark.parametrize(("limit", "refused"), [(5.0, False), (4.99, True)])
+def test_an_entry_in_a_fund_that_holds_dollar_shares_is_limited(limit: float, refused: bool) -> None:
+    """5 VUAG at 100 pounds are 5% of 10,000."""
+    gate, rates = _limited(limit)
+    _expect(_evaluate(gate, symbol="VUAG", virtual_ledger=VirtualLedger(rates)), refused)
+
+
+def test_what_is_in_the_base_currency_is_never_limited() -> None:
+    gate, rates = _limited(0.01)
+    _expect(_evaluate(gate, symbol="VUKE", virtual_ledger=_ledger(rates, 10, "VUAG")), False)
+
+
+@pytest.mark.parametrize(("limit", "refused"), [(6.0, False), (5.99, True)])
+def test_a_short_position_offsets_a_long_one(limit: float, refused: bool) -> None:
+    """1,000 pounds long in VUAG and 800 short in AAPL, then 400 more are bought: 600 are 6%."""
+    gate, rates = _limited(limit)
+    ledger = _ledger(rates, 10, "VUAG")
+    ledger.on_fill(
+        strategy_name="s",
+        symbol="AAPL",
+        fill_qty=Decimal(-10),
+        fill_price=Decimal(100),
+        perm_id=2,
+        timestamp=datetime.now(UTC),
+    )
+    _expect(_evaluate(gate, symbol="MSFT", virtual_ledger=ledger), refused)
+
+
+@pytest.mark.parametrize(("held", "limit", "refused"), [(10, 5.0, False), (1, 3.0, False), (1, 2.99, True)])
+def test_a_short_entry_may_lower_the_net_exposure_but_not_turn_it_beyond_the_limit(
+    held: int, limit: float, refused: bool
+) -> None:
+    """400 pounds sold short: 1,000 long become 600, still above 500 but lower. 100 long become 300 short."""
+    gate, rates = _limited(limit)
+    result = _evaluate(
+        gate,
+        symbol="MSFT",
+        action="SELL",
+        stop_loss_price=Decimal(105),
+        take_profit_price=Decimal(90),
+        virtual_ledger=_ledger(rates, held, "VUAG"),
+    )
+    _expect(result, refused)
+
+
+@pytest.mark.parametrize(("limit", "refused"), [(12.0, False), (11.99, True)])
+def test_working_entries_in_the_same_currency_count(limit: float, refused: bool) -> None:
+    """10 working MSFT are 800 pounds and the order 400. The working VUKE are pounds."""
+    gate, rates = _limited(limit)
+    working = [_order("MSFT", strategy="other"), _order("VUKE", strategy="other")]
+    _expect(_evaluate(gate, virtual_ledger=VirtualLedger(rates), working_orders=working), refused)
+
+
+def test_the_currency_limit_needs_the_equity() -> None:
+    gate, rates = _limited(50.0, equity=None)
+    result = _evaluate(gate, virtual_ledger=VirtualLedger(rates))
+    assert (result.outcome, result.gate_number, result.rejection_reason) == ("rejected", 6, "equity_unknown")
+
+
+def test_exits_pass_above_the_currency_limit() -> None:
+    gate, rates = _limited(0.01)
+    result = _evaluate(gate, action="SELL", is_exit_order=True, virtual_ledger=_ledger(rates, 10))
+    assert (result.outcome, result.final_quantity) == ("accepted", Decimal(5))
+
+
+def test_exposure_is_the_listing_currency_unless_the_holdings_say_otherwise() -> None:
+    london = {"primary_exchange": "LSEETF", "currency": "GBP", "market": "LONDON"}
+    assert ListingConfig().exposure_currency == "USD"
+    assert ListingConfig(**london).exposure_currency == "GBP"
+    assert ListingConfig(**london, exposure="USD").exposure_currency == "USD"
+    for wrong in ("usd", "DOLLAR", ""):
+        with pytest.raises(ValueError, match="exposure"):
+            ListingConfig(**london, exposure=wrong)
+
+
+@pytest.mark.parametrize("pct", [0.0, -1.0])
+def test_a_currency_limit_of_nothing_is_not_a_setting(pct: float) -> None:
+    with pytest.raises(ValueError, match="max_currency_exposure_pct"):
+        _config(max_currency_exposure_pct=pct)
+
+
+@pytest.mark.parametrize(("limit", "refused"), [(14.0, False), (13.99, True)])
+def test_a_working_short_entry_does_not_add_to_the_exposure(limit: float, refused: bool) -> None:
+    """1,000 pounds long, 800 waiting to be sold short and 400 to be bought: never more than 1,400 are long."""
+    gate, rates = _limited(limit)
+    waiting = replace(_order("MSFT", strategy="other"), action="SELL")
+    _expect(_evaluate(gate, virtual_ledger=_ledger(rates, 10, "VUAG"), working_orders=[waiting]), refused)

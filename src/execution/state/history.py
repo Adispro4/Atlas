@@ -420,9 +420,10 @@ class EquityRecorder:
             return
         exposures = self._exposures()
         self._history.record_equity(day, views, exposures)
-        if day != self._reported_on:
+        if day != self._reported_on and self._report(
+            next(view for view in views if view.currency == self._rates.base), exposures
+        ):
             self._reported_on = day
-            self._report(next(view for view in views if view.currency == self._rates.base), exposures)
 
     def _view(self, currency: str) -> PortfolioEquity:
         broker = self._prices.broker_net_liquidation
@@ -472,15 +473,17 @@ class EquityRecorder:
             for (owner, currency), in_views in sorted(values.items())
         ]
 
-    def _report(self, view: PortfolioEquity, exposures: Iterable[CurrencyExposure]) -> None:
-        """Say in the log, once a day, what a move of each foreign currency would cost or bring."""
+    def _report(self, view: PortfolioEquity, exposures: Iterable[CurrencyExposure]) -> bool:
+        """Say in the log what a move of each foreign currency would cost or bring. ``False`` if there is none."""
+        found = False
         for row in exposures:
             value = row.in_views[view.currency]
             if row.strategy_name or row.currency == view.currency or not value:
                 continue
+            found = True
             logger.info(
                 "Currency risk: %.0f %s, %.1f%% of equity, depends on %s. If %s moves by 1%% that is %.0f %s, by 5%% "
-                "%.0f %s.",
+                "%.0f %s. Cash of %.0f %s is not counted.",
                 value,
                 view.currency,
                 100 * value / view.equity if view.equity else _ZERO,
@@ -490,5 +493,8 @@ class EquityRecorder:
                 view.currency,
                 abs(value) / 20,
                 view.currency,
+                row.cash or _ZERO,
+                row.currency,
                 extra=_DOMAIN,
             )
+        return found

@@ -198,3 +198,23 @@ def test_nothing_to_read_is_an_error(account: Account, tmp_path: Path) -> None:
     with pytest.raises(ReleaseError, match="cannot be read"):
         read_traded_past("trend", "new", tmp_path / "none.sqlite", account.audit, base_currency="GBP")
     assert not (tmp_path / "none.sqlite").exists()
+
+
+def test_days_counted_in_another_base_currency_are_left_out(account: Account) -> None:
+    account.signal("2026-08-03T13:00:00", base_currency="USD", capital=900.0)
+    account.signal("2026-08-04T13:00:00", base_currency="USD", capital=900.0)
+    account.signal("2026-08-05T13:00:00", capital=500.0)
+
+    past = account.past()
+
+    assert past.start == date(2026, 8, 5)
+    assert list(past.terms) == [date(2026, 8, 5)]
+    assert past.terms[date(2026, 8, 5)].capital == D(500)
+    with pytest.raises(ReleaseError, match="has not traded since 2026-08-06"):
+        account.past(start=date(2026, 8, 6))
+
+
+def test_nothing_is_read_if_every_day_was_counted_in_another_base_currency(account: Account) -> None:
+    account.signal("2026-08-03T13:00:00", base_currency="USD")
+    with pytest.raises(ReleaseError, match="has not traded in this account"):
+        account.past()

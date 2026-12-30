@@ -323,6 +323,88 @@ def test_each_strategy_has_its_own_capital() -> None:
     assert two(want(60), want(40), (0.5, 0.5)) == ["insufficient_capital", None]
 
 
+# ── The limit on one foreign currency ────────────────────────────────────────
+
+_LONDON = {"primary_exchange": "LSEETF", "currency": "GBP", "market": "LONDON"}
+
+
+def limited(
+    plan: Callable[[pd.DataFrame], dict[str, Any]],
+    rows: Sequence[Row],
+    pct: float,
+    *,
+    symbol: str = "X",
+    listing: dict[str, str] | None = None,
+) -> StrategyBacktestResult:
+    """An account of 10,000 pounds, with a pound at 2 dollars."""
+    settings = config(max_currency_exposure_pct=pct).model_dump()
+    if listing is not None:
+        settings["execution"]["listings"] = {symbol: listing}
+    days = weekdays(len(rows))
+    rates = ExchangeRates({("GBP", "USD"): dict.fromkeys(days, Decimal(2))})
+    tester = StrategyBacktester(
+        SystemConfig.model_validate(settings), rates, initial_equity=Decimal(10_000), currencies=["GBP", "USD"]
+    )
+    return tester.run(
+        [TradedStrategy(Scripted("one", plan), 1.0, symbol)],
+        {symbol: frame(rows, days)},
+        days,
+        days[1],
+        price_currencies={symbol: listing["currency"]} if listing is not None else None,
+    )
+
+
+@pytest.mark.parametrize(("pct", "reason"), [(10.0, None), (9.99, "currency_exposure_limit")])
+def test_the_currency_limit_refuses_the_entry(pct: float, reason: str | None) -> None:
+    """20 shares at 100 dollars are 1,000 pounds, a tenth of the equity."""
+    record = limited(script(want(20)), [FLAT, FLAT], pct).signals[0]
+    assert (record.outcome, record.reason) == (("rejected", reason) if reason else ("submitted", None))
+    assert record.orders[0].refused == reason
+    assert record.orders[0].filled_quantity == (0 if reason else 20)
+
+
+@pytest.mark.parametrize(
+    ("listing", "refused"),
+    [(_LONDON | {"exposure": "USD"}, True), (_LONDON, False)],
+    ids=["holds-dollar-shares", "holds-pound-shares"],
+)
+def test_the_currency_limit_goes_by_what_a_fund_holds(listing: dict[str, str], refused: bool) -> None:
+    """20 shares at 100 pounds are a fifth of the equity."""
+    record = limited(script(want(20)), [FLAT, FLAT], 10.0, symbol="VUAG", listing=listing).signals[0]
+    assert record.reason == ("currency_exposure_limit" if refused else None)
+
+
+def test_exits_pass_above_the_currency_limit() -> None:
+    """The price rises to 120, so the 20 shares are 12% and one more would be 12.6%."""
+    risen = (120.0, 120.5, 119.5, 120.0)
+    plan = script(want(20, target=200), None, want(21, target=200), want(0))
+    result = limited(plan, [FLAT, FLAT, risen, risen, risen], 10.5)
+    records = result.signals
+    assert [(records[n].outcome, records[n].reason) for n in (0, 2, 3)] == [
+        ("submitted", None),
+        ("rejected", "currency_exposure_limit"),
+        ("submitted", None),
+    ]
+    assert result.open_positions == []
+
+
+def test_orders_of_the_same_morning_count_for_the_currency_limit() -> None:
+    """20 shares each of two symbols are 2,000 pounds together."""
+    days = weekdays(2)
+    rates = ExchangeRates({("GBP", "USD"): dict.fromkeys(days, Decimal(2))})
+    items = [
+        TradedStrategy(Scripted("first", script(want(20))), 0.5, "X"),
+        TradedStrategy(Scripted("second", script(want(20))), 0.5, "Y"),
+    ]
+    bars = {symbol: frame([FLAT, FLAT]) for symbol in "XY"}
+    for pct, expected in ((20.0, [None, None]), (19.99, [None, "currency_exposure_limit"])):
+        tester = StrategyBacktester(
+            config(max_currency_exposure_pct=pct), rates, initial_equity=Decimal(10_000), currencies=["GBP"]
+        )
+        items = [replace(item, strategy=Scripted(item.name, script(want(20)))) for item in items]
+        assert [record.reason for record in tester.run(items, bars, days, days[1]).signals] == expected, pct
+
+
 # ── Universe strategies ──────────────────────────────────────────────────────
 
 

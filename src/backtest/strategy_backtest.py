@@ -819,7 +819,7 @@ class _Run:
                 of_strategy += held * self._marks[position.symbol] * self._into_base(position.symbol, rates_of)
         concentration = concentration_problem(
             in_symbol, self._equity, self._concentration_pct
-        ) or self._currency_problem(symbol, size * price * (1 if order.action == "BUY" else -1), pending, rates_of)
+        ) or self._currency_problem(change, size * price * (1 if order.action == "BUY" else -1), others, rates_of)
 
         if self._terms is not None and self._terms.entry_block is not None:
             order.refused = self._terms.entry_block
@@ -839,10 +839,10 @@ class _Run:
             order.quantity = whole_shares(size)
 
     def _currency_problem(
-        self, symbol: str, order: Decimal, pending: Mapping[tuple[str, str], Decimal], rates_of: date
+        self, change: _Change, order: Decimal, others: Sequence[_Change], rates_of: date
     ) -> str | None:
         """Why the limit on foreign currencies refuses an entry of this signed value, if there is one."""
-        currency = self._exposure_of[symbol]
+        currency = self._exposure_of[change.position.symbol]
         if self._max_currency_pct is None or currency == self._base:
             return None
         held = sum(
@@ -853,7 +853,12 @@ class _Run:
             ),
             _ZERO,
         )
-        waiting = sum((amount for (_, other), amount in pending.items() if self._exposure_of[other] == currency), _ZERO)
+        waiting = [
+            amount if other.order is not None and other.order.action == "BUY" else -amount
+            for other in others
+            if other is not change and self._exposure_of[other.position.symbol] == currency
+            for amount in self._pending([other], rates_of).values()
+        ]
         return currency_exposure_problem(held, order, waiting, self._equity, self._max_currency_pct)
 
     # ── The session ──────────────────────────────────────────────────────

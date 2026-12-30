@@ -14,7 +14,7 @@ from typing import TYPE_CHECKING
 
 
 if TYPE_CHECKING:
-    from collections.abc import Collection
+    from collections.abc import Collection, Iterable
     from datetime import date
 
 
@@ -103,16 +103,20 @@ def concentration_problem(exposure: Decimal, equity: Decimal | None, limit_pct: 
 
 
 def currency_exposure_problem(
-    held: Decimal, order: Decimal, pending: Decimal, equity: Decimal | None, limit_pct: Decimal
+    held: Decimal, order: Decimal, pending: Iterable[Decimal], equity: Decimal | None, limit_pct: Decimal
 ) -> str | None:
     """Beside Gate 6: why an entry into something that depends on a foreign currency is refused, or ``None``.
 
     *held* is the net value that depends on this currency, *order* the signed
-    value of the entry, and *pending* what working entries could add.
+    value of the entry, and *pending* the signed values that working entries
+    could add. Those of the other side do not count for or against the order,
+    because they may never fill.
     """
     if equity is None or equity <= _ZERO:
         return "equity_unknown"
-    return "currency_exposure_limit" if abs(held + order) + pending > equity * limit_pct / _HUNDRED else None
+    side = 1 if order > _ZERO else -1
+    after = side * (held + order) + sum((side * value for value in pending if side * value > _ZERO), _ZERO)
+    return "currency_exposure_limit" if after > equity * limit_pct / _HUNDRED else None
 
 
 def affordable_shares(free_capital: Decimal, price: Decimal) -> Decimal:

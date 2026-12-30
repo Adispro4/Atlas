@@ -465,6 +465,43 @@ def test_no_request_when_there_are_no_trades(tmp_path: Path) -> None:
     assert source.asked == []
 
 
+# ── Values, and the rate of the first day ────────────────────────────────────
+
+
+def test_values_are_signed_and_leave_out_closed_positions(tmp_path: Path) -> None:
+    async def body() -> None:
+        rates = Rates("1.25")
+        async with _open(tmp_path, rates) as (state, ledger):
+            manager = _manager(tmp_path, state, ledger)
+            _fill(manager, 10, 100)
+            _fill(manager, -5, 100, symbol="VUAG", strategy="other")
+            _fill(manager, 3, 100, symbol="MSFT")
+            _fill(manager, -3, 100, symbol="MSFT")
+            ledger.mark_to_market(lambda _symbol: Decimal(110))
+            rates.pound = Decimal("1.6")
+
+            assert ledger.values("GBP") == {("s", "AAPL"): Decimal("687.5"), ("other", "VUAG"): Decimal(-550)}
+            assert ledger.values("USD") == {("s", "AAPL"): Decimal(1100), ("other", "VUAG"): Decimal(-880)}
+
+    _run(body)
+
+
+def test_the_first_rate_stays_through_restarts_until_the_base_currency_changes(tmp_path: Path) -> None:
+    async def first_rate(base: str, rate_now: str) -> Decimal:
+        async with _open(tmp_path) as (state, _ledger):
+            state.use_base_currency(base)
+            return state.first_rate(Decimal(rate_now))
+
+    async def body() -> None:
+        assert await first_rate("GBP", "1.25") == Decimal("1.25")
+        assert await first_rate("GBP", "1.50") == Decimal("1.25")
+        assert await first_rate("USD", "1.60") == Decimal("1.60")
+        assert await first_rate("USD", "1.70") == Decimal("1.60")
+        assert await first_rate("GBP", "1.80") == Decimal("1.80")
+
+    _run(body)
+
+
 # ── Matching broker positions ────────────────────────────────────────────────
 
 LONDON = ("VUSA", "STK", "LSEETF", "GBP")

@@ -1,10 +1,11 @@
-"""E7, E8, E9 and E12: an account in pounds that holds US stocks, through the real ``live.py``.
+"""E7 to E12: an account in pounds that holds US stocks, through the real ``live.py``.
 
 A pound costs 1.25 dollars unless a test moves the rate, so one dollar counts as 0.80 pounds.
 """
 
 from __future__ import annotations
 
+import logging
 import sqlite3
 import sys
 from datetime import date
@@ -16,6 +17,7 @@ import yaml
 
 from src.execution.orders import liquidation, position_changes, rates
 from src.execution.orders.risk import KillSwitchMonitor
+from src.execution.state import history
 from src.gateway.gateway import IBKRGateway
 from tests.e2e.harness import signal
 from tests.e2e.sim_broker import SimPosition
@@ -365,6 +367,215 @@ def test_a_move_of_the_rate_can_pull_the_kill_switch(moving_rate: Harness) -> No
     assert harness.broker.working_orders() == []
     assert (harness.folder / "data/KILLSWITCH_PAPER").exists()
     harness.assert_consistent()
+
+
+# ── E11: the same days in pounds and in dollars ──────────────────────────────
+
+
+@pytest.fixture
+def recording(harness: Harness, monkeypatch: pytest.MonkeyPatch) -> Harness:
+    """Equity and exposure are recorded often."""
+    monkeypatch.setattr(history, "EQUITY_INTERVAL_SECONDS", 0.1)
+    _in_session(harness)
+    return harness
+
+
+def test_each_day_has_its_equity_in_pounds_and_in_dollars(recording: Harness) -> None:
+    """250 shares bought at 100 and 1.25. The next day, at 115 and 1.5625, 100 of them are sold."""
+    harness = recording
+    # The second day loses more than 5% of the peak in pounds.
+    harness.config["risk"]["kill_switch_max_drawdown_pct"] = 50.0
+
+    async def first_day(atlas: Atlas) -> None:
+        await _buy(harness, atlas, 250)
+        harness.broker.trade("AAPL", 110.0)
+        await atlas.settle(0.6)
+        await atlas.stop()
+
+    async def second_day(atlas: Atlas) -> None:
+        await atlas.started()
+        harness.broker.trade("AAPL", 115.0)
+        await atlas.settle()
+        assert (await atlas.want(150, goal=130)).status == "submitted"
+        await atlas.until(lambda: atlas.held("trend", "AAPL") == 150, "the sale")
+        await atlas.settle(0.6)
+        await atlas.stop()
+
+    assert harness.run(first_day) == 0
+    harness.broker.pound_in_dollars = RISEN_RATE
+    harness.set_time("2026-12-30T10:00:00")
+    assert harness.run(second_day) == 0
+
+    columns = "session_date, currency, initial_equity, price_pnl, currency_pnl, commission, equity"
+    rows = harness.rows("audit", f"SELECT {columns} FROM portfolio_equity ORDER BY session_date, currency")  # noqa: S608
+    dollars = 100_000 * RATE
+    price_pounds = 250 * 15 * IN_POUNDS  # the price gain at the rate of the entry
+    currency_pounds = 250 * 115 * (RISEN_IN_POUNDS - IN_POUNDS)  # the value at the change of the rate
+    paid_pounds = 1 * IN_POUNDS + 1 * RISEN_IN_POUNDS
+    expected = [
+        ("2026-12-29", "GBP", 100_000, 250 * 10 * IN_POUNDS, 0, IN_POUNDS),
+        ("2026-12-29", "USD", dollars, 250 * 10, 0, 1),
+        ("2026-12-30", "GBP", 100_000, price_pounds, currency_pounds, paid_pounds),
+        ("2026-12-30", "USD", dollars, 250 * 15, 0, 2),
+    ]
+    assert [row[:2] for row in rows] == [row[:2] for row in expected]
+    for row, (*_, initial, price, currency, commission) in zip(rows, expected, strict=True):
+        equity = initial + price + currency - commission
+        assert row[2:] == pytest.approx((initial, price, currency, commission, equity), abs=1e-6), row[:2]
+
+    columns = "session_date, currency, realized_pnl, unrealized_pnl, price_pnl, currency_pnl, commission"
+    strategy = harness.rows("audit", f"SELECT {columns} FROM strategy_equity ORDER BY session_date, currency")  # noqa: S608
+    sold, kept = 100, 150
+    per_share = {"GBP": 15 * IN_POUNDS + 115 * (RISEN_IN_POUNDS - IN_POUNDS), "USD": 15}
+    for day, view, realized, unrealized, price, currency, commission in strategy:
+        [(total_price, total_currency, paid)] = [
+            (p, c, fee) for when, other, _, p, c, fee, _equity in rows if (when, other) == (day, view)
+        ]
+        assert (price, currency, commission) == pytest.approx((total_price, total_currency, paid), abs=1e-6)
+        assert price + currency == pytest.approx(realized + unrealized, abs=1e-6)
+        if day == "2026-12-30":
+            assert (realized, unrealized) == pytest.approx((sold * per_share[view], kept * per_share[view]))
+    assert len(strategy) == 4
+
+
+def _exposures(harness: Harness) -> list[tuple[str, str, float, float, float | None]]:
+    query = "SELECT strategy_name, currency, exposure_gbp, exposure_usd, cash FROM currency_exposure "
+    return harness.rows("audit", query + "ORDER BY strategy_name, currency")  # type: ignore[return-value]
+
+
+def test_a_us_stock_shows_as_dollar_exposure_until_it_is_sold(recording: Harness) -> None:
+    """250 shares at 100 dollars are 20,000 pounds. The dollars they cost are borrowed."""
+    harness = recording
+    harness.broker.cash = {"GBP": 100_000.0, "USD": -25_000.0}
+
+    async def script(atlas: Atlas) -> None:
+        await _buy(harness, atlas, 250)
+        await atlas.settle(0.6)
+        assert _exposures(harness) == [
+            ("", "GBP", 0.0, 0.0, 100_000.0),
+            ("", "USD", 20_000.0, 25_000.0, -25_000.0),
+            ("trend", "USD", 20_000.0, 25_000.0, None),
+        ]
+        assert (await atlas.want(0)).status == "submitted"
+        await atlas.until(lambda: atlas.held("trend", "AAPL") == 0, "the exit")
+        await atlas.settle(0.6)
+        assert _exposures(harness) == [
+            ("", "GBP", 0.0, 0.0, 100_000.0),
+            ("", "USD", 0.0, 0.0, -25_000.0),
+        ]
+        await atlas.stop()
+
+    assert harness.run(script) == 0
+
+
+def test_a_loan_in_dollars_is_warned_about_when_it_begins(harness: Harness, caplog: pytest.LogCaptureFixture) -> None:
+    harness.broker.cash = {"GBP": 100_000.0, "USD": -25_000.0}
+
+    def warnings() -> list[str]:
+        return [r.getMessage() for r in caplog.records if r.getMessage().startswith("The account owes")]
+
+    async def report(atlas: Atlas, dollars: float) -> None:
+        harness.broker.cash["USD"] = dollars
+        harness.broker.send_marks()
+        await atlas.settle()
+
+    async def script(atlas: Atlas) -> None:
+        await atlas.started()
+        for dollars in (-25_000.0, -25_000.0, -30_000.0):
+            await report(atlas, dollars)
+        assert len(warnings()) == 1
+        assert warnings()[0].startswith("The account owes 25000.0 USD")
+        await report(atlas, 0.0)
+        assert len(warnings()) == 1
+        await report(atlas, -5.0)
+        assert len(warnings()) == 2
+        assert warnings()[1].startswith("The account owes 5.0 USD")
+        await atlas.stop()
+
+    assert harness.run(script) == 0
+
+
+def test_currency_risk_is_logged_once_a_day(recording: Harness, caplog: pytest.LogCaptureFixture) -> None:
+    """20,000 pounds of 99,999.20 are 20.0%. 1% of them are 200 pounds, 5% are 1,000."""
+    harness = recording
+    caplog.set_level(logging.INFO)
+    line = (
+        "Currency risk: 20000 GBP, 20.0% of equity, depends on USD. If USD moves by 1% that is 200 GBP, by 5% 1000 GBP."
+        " Cash of 0 USD is not counted."
+    )
+
+    def lines() -> list[str]:
+        return [r.getMessage() for r in caplog.records if r.getMessage().startswith("Currency risk:")]
+
+    async def buy(atlas: Atlas) -> None:
+        await _buy(harness, atlas, 250)
+        await atlas.stop()
+
+    async def later(atlas: Atlas) -> None:
+        await atlas.started()
+        await atlas.settle(0.8)  # several records
+        assert lines() == [line]
+        harness.set_time("2026-12-31T10:00:00")
+        await atlas.until(lambda: len(lines()) > 1, "the line of the next day")
+        await atlas.settle(0.8)
+        assert lines() == [line, line]
+        await atlas.stop()
+
+    assert harness.run(buy) == 0
+    harness.set_time("2026-12-30T10:00:00")
+    caplog.clear()
+    assert harness.run(later) == 0
+
+
+# ── E10: the limit on one foreign currency ───────────────────────────────────
+
+
+@pytest.mark.parametrize("limit", [None, 25.0], ids=["off", "set"])
+def test_the_currency_limit_counts_working_entries(harness: Harness, limit: float | None) -> None:
+    """25% of 100,000 pounds: 200 waiting shares are 16,000, so 112 more fit and 113 do not."""
+    harness.config["risk"]["max_currency_exposure_pct"] = limit
+    _in_session(harness)
+
+    async def script(atlas: Atlas) -> None:
+        await atlas.started()
+        assert (await atlas.want(200, price=100)).status == "submitted"  # the market is not open: it waits
+        assert atlas.held("trend", "AAPL") == 0
+        second = await atlas.want(113, "MSFT", price=100)
+        if limit is None:
+            assert second.status == "submitted"
+        else:
+            assert second.rejection_reason == "currency_exposure_limit"
+            assert (await atlas.want(112, "MSFT", price=100)).status == "submitted"
+        await atlas.stop()
+
+    assert harness.run(script) == 0
+
+
+def test_above_the_currency_limit_entries_are_refused_and_exits_pass(harness: Harness) -> None:
+    """250 shares are 20% of equity, bought before a limit of 5% was set."""
+    _in_session(harness)
+
+    async def buy(atlas: Atlas) -> None:
+        await _buy(harness, atlas, 250)
+        await atlas.stop()
+
+    async def limited(atlas: Atlas) -> None:
+        await atlas.started()
+        assert (await atlas.want(10, "MSFT")).rejection_reason == "currency_exposure_limit"
+        assert (await atlas.want(260)).rejection_reason == "currency_exposure_limit", "adding is an entry"
+        assert (await atlas.want(100)).status == "submitted", "a reduction passes"
+        await atlas.until(lambda: atlas.held("trend", "AAPL") == 100, "the reduction")
+        await atlas.settle()
+        assert (await atlas.want(0)).status == "submitted"
+        await atlas.until(lambda: atlas.held("trend", "AAPL") == 0, "the exit")
+        await atlas.stop()
+
+    assert harness.run(buy) == 0
+    harness.config["risk"]["max_currency_exposure_pct"] = 5.0
+    harness.set_time("2026-12-30T10:00:00")
+    assert harness.run(limited) == 0
+    assert harness.broker.position("AAPL") == 0
+    assert not any(sim.symbol == "MSFT" for sim in harness.broker.sent)
 
 
 # ── A database from when everything was in dollars ───────────────────────────

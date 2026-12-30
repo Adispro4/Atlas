@@ -364,12 +364,18 @@ class _SameUniverse(BaseUniverseStrategy):
 
 
 def _trade_backtest(
-    harness: Harness, market: Market, name: str | None = None, past: TradedPast | None = None
+    harness: Harness,
+    market: Market,
+    name: str | None = None,
+    past: TradedPast | None = None,
+    *,
+    currencies: tuple[str, ...] = ("USD",),
 ) -> tuple[Records, StrategyBacktestResult]:
     """The run of all strategies, or of *name* alone over its *past*."""
     config = load_and_validate_config(harness.folder / "config.yaml")
     equity = Decimal(str(config.risk.initial_equity)) if past is None else past.terms[past.start].account_equity
-    tester = StrategyBacktester(config, ExchangeRates({}), initial_equity=equity, currencies=["USD"])
+    rates = ExchangeRates({("GBP", "USD"): dict.fromkeys(market.days, Decimal(1))})  # as the simulated broker
+    tester = StrategyBacktester(config, rates, initial_equity=equity, currencies=currencies)
     records = Records()
     rules = {"ruled": market.closing_rule(records.told)}
     items = [
@@ -465,6 +471,21 @@ def test_backtest_and_live_make_the_same_trades(harness: Harness, seed: int) -> 
     assert {trade.side for trade in result.trades} == {"long", "short"}
 
     _check_replays(harness, market, live)
+
+
+def test_backtest_and_live_agree_with_a_limit_on_one_currency(harness: Harness) -> None:
+    """The account counts in pounds, so every share here is dollar exposure."""
+    _settings(harness)
+    harness.config["risk"]["max_currency_exposure_pct"] = 40.0
+    market = _market(2, 25)
+    live = _trade_live(harness, market)
+    backtest, result = _trade_backtest(harness, market, currencies=("GBP", "USD"))
+    for day in market.days[HISTORY:]:
+        for part in ("signals", "fills", "positions", "equity"):
+            tested, traded = _of_day(getattr(backtest, part), day), _of_day(getattr(live, part), day)
+            assert tested == traded, f"{part} on {day}\nbacktest: {tested}\nlive:     {traded}"
+    assert "currency_exposure_limit" in {record.reason for record in result.signals}
+    assert result.trades, "the limit does not stop everything"
 
 
 def _check_replays(harness: Harness, market: Market, live: Records) -> None:
