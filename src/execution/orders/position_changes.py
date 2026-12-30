@@ -16,7 +16,6 @@ from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from typing import TYPE_CHECKING, Any
 
-from src.core.contracts import EquityContract
 from src.core.order_rules import exit_goal, extends_position, to_tick, whole_shares
 from src.core.precision import to_execution_decimal
 from src.execution.orders.execution import OrderResult
@@ -191,7 +190,7 @@ class PositionChanger:
             position = ledger.get_position(strategy_name, symbol)
             change = PositionChange(
                 strategy_name=strategy_name,
-                contract=EquityContract(symbol=symbol),
+                contract=self._manager.contract(symbol),
                 target=position.quantity,
                 last_price=position.avg_entry_price,
                 bar_close_time=datetime.now(UTC),

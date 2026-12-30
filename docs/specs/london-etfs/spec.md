@@ -175,9 +175,9 @@ risk:
 
 **Currencies**
 
-- [ ] 1. `[opus]` Listings, and every contract built from them. R1 to R3, R11. L4
+- [x] 1. `[opus]` Listings, and every contract built from them. R1 to R3, R11. L4. `ExecutionConfig.contract()` is the one place. Until task 9 a release with a London symbol is refused at start (`release_loader.py`)
 - [ ] 2. `[opus]` Exchange rates in the live process. R13, R14. (`src/core/currency.py` and the daily history come with the strategy backtest)
-- [ ] 3. `[opus]` Ledger with currencies, migration, commissions, P&L split. R12, R15, R19, R20
+- [ ] 3. `[opus]` Reconciliation matches broker positions by ticker and currency, not by ticker alone. Ledger with currencies, migration, commissions, P&L split. R12, R15, R19, R20
 - [ ] 4. `[opus]` Equity, gates, capital, sizes and loss limits in GBP, renamed settings, account check. R12, R21. L7
 - [ ] 5. `[opus]` Currency exposure, cash by currency, daily records in GBP and USD. R22 to R24, R26, R27
 - [ ] 6. `[opus]` E7 to E12

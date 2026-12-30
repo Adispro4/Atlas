@@ -79,7 +79,7 @@ def _config(tmp_path: Path, *names: str, mode: str = "paper", **execution: Any) 
     )
 
 
-def _promote(tmp_path: Path, name: str, source: str = _SINGLE, **values: Any) -> None:
+def _promote(tmp_path: Path, name: str, source: str = _SINGLE, primary_exchange: str = "NYSE", **values: Any) -> None:
     """Save a release that nothing is wrong with, apart from what *values* change in its form."""
     universe = source.startswith(_UNIVERSE[:60])
     kind = "universe" if universe else "single"
@@ -98,7 +98,7 @@ def _promote(tmp_path: Path, name: str, source: str = _SINGLE, **values: Any) ->
         brackets=None,
         code_hash=shared_code_hash(source),
     )
-    release = Release(f"id-{name}", name, replace(form, **values), run_id="run", primary_exchange="NYSE")
+    release = Release(f"id-{name}", name, replace(form, **values), run_id="run", primary_exchange=primary_exchange)
     ReleaseStore(tmp_path / "registry.sqlite").add(release)
 
 
@@ -145,6 +145,27 @@ def test_a_release_that_cannot_be_traded_as_tested_is_refused(
     assert reason in loaded.refused["bad"]
     assert "there is no release missing" in loaded.refused["missing"]
     assert "Strategy 'bad' does not trade" in caplog.text
+
+
+@pytest.mark.parametrize("source", [_SINGLE, _UNIVERSE])
+def test_london_is_refused_for_now(tmp_path: Path, source: str) -> None:
+    _promote(tmp_path, "trend", source)
+    listing = {"primary_exchange": "LSEETF", "currency": "GBP", "market": "LONDON"}
+    loaded = load_releases(_config(tmp_path, "trend", listings={"KO": listing}))
+    assert loaded.trading == {}
+    assert "KO is listed in the market LONDON" in loaded.refused["trend"]
+
+
+def test_a_ticker_means_one_contract(tmp_path: Path) -> None:
+    for name, exchange in (("first", ""), ("second", "NYSE"), ("third", "ARCA"), ("fourth", "NYSE")):
+        _promote(tmp_path, name, primary_exchange=exchange)
+    loaded = load_releases(_config(tmp_path, "first", "second", "third", "fourth"))
+    assert set(loaded.refused) == {"third"}
+    assert "trades KO on ARCA" in loaded.refused["third"]
+    assert loaded.config.execution.contract("KO").primary_exchange == "NYSE"
+
+    listed = load_releases(_config(tmp_path, "second", "third", listings={"KO": {"primary_exchange": "ARCA"}}))
+    assert set(listed.refused) == {"second"}
 
 
 def test_only_promotion_to_live_lets_a_release_trade_live(tmp_path: Path) -> None:

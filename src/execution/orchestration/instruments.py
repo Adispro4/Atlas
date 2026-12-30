@@ -5,11 +5,10 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Literal
 
-from src.core.contracts import EquityContract
-
 
 if TYPE_CHECKING:
-    from src.core.config import InstrumentConfig
+    from src.core.config import ExecutionConfig
+    from src.core.contracts import EquityContract
     from src.execution.orchestration.broker_requests import BrokerRequests
     from src.execution.orders.trading_hours import TradingHours
 
@@ -31,14 +30,17 @@ class Instrument:
         return self.model.symbol
 
 
-async def resolve(config: InstrumentConfig, requests: BrokerRequests, hours: TradingHours) -> Instrument:
-    """Find the one IBKR contract that *config* names, and record its trading hours.
+async def resolve(
+    execution: ExecutionConfig, strategy_name: str, requests: BrokerRequests, hours: TradingHours
+) -> Instrument:
+    """Find the one IBKR contract that a strategy trades, and record its trading hours.
 
     Raises ``InstrumentError`` if there is not exactly one, or if it is not
     a US stock or ETF in dollars. Raises ``IBKRError`` or ``TimeoutError``
     if IBKR does not answer.
     """
-    contract = EquityContract(symbol=config.symbol, primary_exchange=config.primary_exchange)
+    config = execution.instruments[strategy_name]
+    contract = execution.contract(config.symbol)
     found: dict[int, dict[str, Any]] = {
         details["conId"]: details for details in await requests.contract_details(contract.to_ibapi_contract())
     }

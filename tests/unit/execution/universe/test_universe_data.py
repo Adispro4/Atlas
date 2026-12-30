@@ -12,6 +12,7 @@ import pytest
 from hypothesis import given, settings
 from hypothesis import strategies as st
 
+from src.core.config import ExecutionConfig
 from src.core.errors import IBKRError
 from src.data.historical.parquet_store import ParquetStore
 from src.execution.orchestration import schedule
@@ -56,7 +57,7 @@ def _load(store: Any, broker: _Broker, symbols: list[str], *, needed: float = 90
     inputs["schedule"].can_retry = lambda: next(remaining, False)
     inputs["schedule"].new_sessions.return_value = [LAST_SESSION]
     context = MagicMock()
-    context.config.execution.min_fresh_data_pct = needed
+    context.config.execution = ExecutionConfig(min_fresh_data_pct=needed)
     scheduler = UniverseRebalanceScheduler(
         context=context,
         execution_manager=MagicMock(),

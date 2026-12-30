@@ -48,6 +48,12 @@ def test_all_files_agree_on_the_client_ids(configs: dict[str, SystemConfig]) -> 
     assert len(ids) == 1
 
 
+def test_all_files_agree_on_what_a_ticker_means(configs: dict[str, SystemConfig]) -> None:
+    listings = [config.execution.listings for config in configs.values()]
+    assert listings[0]
+    assert all(other == listings[0] for other in listings)
+
+
 def test_nothing_trades_until_adam_adds_it(configs: dict[str, SystemConfig]) -> None:
     for config in configs.values():
         assert not config.execution.strategies

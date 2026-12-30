@@ -15,7 +15,7 @@ from hypothesis import given
 from hypothesis import strategies as st
 
 from src.core.bar_checks import BarChecker
-from src.core.config import DataConfig, InstrumentConfig
+from src.core.config import DataConfig, ExecutionConfig, InstrumentConfig
 from src.core.const import EXTRA_BARS
 from src.core.contracts import EquityContract
 from src.core.errors import IBKRError
@@ -82,7 +82,7 @@ def _run(
         prices=MagicMock(),
         state_persistence=state,
         ledger=ledger or VirtualLedger(),
-        instruments={},
+        execution=ExecutionConfig(),
         checker=BarChecker(DataConfig(), frozenset),
         notifier=notifier,
     )
@@ -242,7 +242,7 @@ def test_find_instrument(answers: list[Any], found: bool) -> None:
         prices=MagicMock(),
         state_persistence=MagicMock(),
         ledger=VirtualLedger(),
-        instruments={"trend": InstrumentConfig(symbol="AAPL")},
+        execution=ExecutionConfig(instruments={"trend": InstrumentConfig(symbol="AAPL")}),
         checker=MagicMock(),
     )
     with time_machine.travel("2026-12-29T14:00:00Z", tick=False):

@@ -134,6 +134,11 @@ execution:
   daily_wake_time_et: "09:00"                 # New York time at which strategies run, on the last close
   order_submission_deadline_et: "09:20"       # Later than this, nothing is sent for the open (at most 09:25)
   weekly_rebalance_day: 0                     # Weekly strategies: 0 = Monday, or the next session
+  # Symbols that are not US stocks. A backtest uses the same entry, so a change here needs "research.py recheck".
+  listings:
+    CSPX: {primary_exchange: LSEETF, currency: USD, market: LONDON}
+    VUAG: {primary_exchange: LSEETF, currency: GBP, market: LONDON}
+    VUSA: {primary_exchange: LSEETF, currency: GBP, market: LONDON}
 
 # Operator API of this trading process, on 127.0.0.1 only
 monitoring:

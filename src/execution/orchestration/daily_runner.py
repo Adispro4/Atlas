@@ -27,7 +27,7 @@ if TYPE_CHECKING:
     import pandas as pd
 
     from src.core.bar_checks import BarChecker
-    from src.core.config import InstrumentConfig
+    from src.core.config import ExecutionConfig
     from src.core.types import NotifierProtocol
     from src.execution.orchestration.broker_requests import BrokerRequests
     from src.execution.orchestration.dispatcher import _ActiveStrategy
@@ -59,7 +59,7 @@ class DailyRunner:
         prices: PriceBook,
         state_persistence: StatePersistence,
         ledger: VirtualLedger,
-        instruments: Mapping[str, InstrumentConfig],
+        execution: ExecutionConfig,
         checker: BarChecker,
         notifier: NotifierProtocol | None = None,
     ) -> None:
@@ -69,13 +69,13 @@ class DailyRunner:
         self._prices = prices
         self._state = state_persistence
         self._ledger = ledger
-        self._instruments = instruments
+        self._execution = execution
         self._checker = checker
         self._notifier = notifier
 
     async def find_instrument(self, strategy_name: str, *stop: asyncio.Event) -> Instrument | None:
         """What a strategy trades, or ``None`` with the reason logged."""
-        config = self._instruments.get(strategy_name)
+        config = self._execution.instruments.get(strategy_name)
         if config is None:
             logger.error(
                 "Strategy '%s' is not activated: execution.instruments has no entry for it",
@@ -88,7 +88,7 @@ class DailyRunner:
             if attempt and not await sleep_or_stop(_RESOLVE_RETRY_SECONDS, *stop):
                 return None
             try:
-                return await resolve(config, self._requests, self._hours)
+                return await resolve(self._execution, strategy_name, self._requests, self._hours)
             except (InstrumentError, IBKRError) as exc:
                 problem = exc
                 if isinstance(exc, InstrumentError) or exc.severity == "fatal":

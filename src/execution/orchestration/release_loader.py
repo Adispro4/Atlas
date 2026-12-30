@@ -104,6 +104,8 @@ def load_releases(config: SystemConfig) -> LoadedReleases:
     store = ReleaseStore(Path(config.storage.strategy_registry_db))
     trading: dict[str, TradingRelease] = {}
     refused: dict[str, str] = {}
+    exchanges: dict[str, str] = {}
+    """Listing exchange of each symbol, as the releases before name it."""
     single: list[str] = []
     universe: list[str] = []
     values: dict[str, Any] = {"instruments": {}, "universe_bracket_overrides": {}}
@@ -114,6 +116,7 @@ def load_releases(config: SystemConfig) -> LoadedReleases:
             if form.kind == "universe":
                 # Also if it is refused below, because its positions have no stop-loss that could be missing.
                 universe.append(name)
+            _check_listings(release, config, exchanges)
             trading[name] = _load(release, store, config)
         except Exception as exc:  # code of a strategy can raise anything, and must not stop the others
             expected = isinstance(exc, ReleaseError | ParameterError)
@@ -127,14 +130,32 @@ def load_releases(config: SystemConfig) -> LoadedReleases:
                 values["universe_bracket_overrides"][name] = form.brackets
         else:
             single.append(name)
+            symbol = form.symbols[0]
+            exchanges[symbol] = release.primary_exchange or exchanges.get(symbol, "")
             values["instruments"][name] = {
-                "symbol": form.symbols[0],
+                "symbol": symbol,
                 "schedule": form.schedule,
                 "primary_exchange": release.primary_exchange,
             }
     values |= {"strategies": single, "universe_strategies": universe}
     resolved = ExecutionConfig.model_validate(execution.model_dump() | values)
     return LoadedReleases(config.model_copy(update={"execution": resolved}), trading, refused)
+
+
+def _check_listings(release: Release, config: SystemConfig, exchanges: dict[str, str]) -> None:
+    """Refuse symbols that Atlas cannot trade, or that would mean two different contracts."""
+    for symbol in [*release.form.symbols, *release.form.extra_symbols]:
+        listing = config.execution.listing(symbol)
+        if listing.market != "US":
+            msg = f"{symbol} is listed in the market {listing.market}, which Atlas cannot trade yet"
+            raise ReleaseError(msg)
+    if release.form.kind == "universe" or not release.primary_exchange:
+        return
+    symbol = release.form.symbols[0]
+    known = config.execution.listing(symbol).primary_exchange or exchanges.get(symbol)
+    if known and known != release.primary_exchange:
+        msg = f"it trades {symbol} on {release.primary_exchange}, but execution.listings or a strategy before it says {known}"
+        raise ReleaseError(msg)
 
 
 def _load(release: Release, store: ReleaseStore, config: SystemConfig) -> TradingRelease:

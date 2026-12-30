@@ -18,6 +18,7 @@ from dotenv import load_dotenv
 from pydantic import BaseModel, Field, field_validator, model_validator
 
 from src.core.const import RANKING_MAX_LOOKBACK, RANKING_VALID_LOOKBACK_KEYS, RANKING_VALID_WEIGHT_KEYS
+from src.core.contracts import EquityContract
 from src.core.errors import ConfigurationError
 
 
@@ -32,6 +33,7 @@ __all__: list[str] = [
     "ExecutionConfig",
     "IBKRConfig",
     "LLMConfig",
+    "ListingConfig",
     "LoggingConfig",
     "NotificationsConfig",
     "PerStrategyDriftOverride",
@@ -540,8 +542,30 @@ class UniverseBracketOverrideConfig(BaseModel):
 _LATEST_ORDER_DEADLINE_ET: str = "09:25"
 
 
+class ListingConfig(BaseModel):
+    """Where a stock or ETF is listed. The default is a US stock."""
+
+    model_config = {"frozen": True, "extra": "forbid"}
+
+    primary_exchange: str = ""
+    """Listing exchange, such as ``LSEETF``. Outside the US, IBKR does not find a ticker without it."""
+    currency: Literal["USD", "GBP"] = "USD"
+    market: Literal["US", "LONDON"] = "US"
+    """Whose hours and calendar count."""
+
+    @model_validator(mode="after")
+    def _check(self) -> "ListingConfig":
+        if self.market == "US" and self.currency != "USD":
+            msg = "a listing in the market US must be in USD"
+            raise ValueError(msg)
+        if self.market != "US" and not self.primary_exchange:
+            msg = f"a listing in the market {self.market} needs its primary_exchange"
+            raise ValueError(msg)
+        return self
+
+
 class InstrumentConfig(BaseModel):
-    """The US stock or ETF that a single-symbol strategy trades, and how often it runs."""
+    """The stock or ETF that a single-symbol strategy trades, and how often it runs."""
 
     model_config = {"frozen": True, "extra": "forbid"}
 
@@ -574,6 +598,9 @@ class ExecutionConfig(BaseModel):
     instruments: dict[str, InstrumentConfig] = Field(default_factory=dict)
     """What each strategy trades. ``live.py`` takes it from the releases and refuses to start if a file sets it."""
 
+    listings: dict[str, ListingConfig] = Field(default_factory=dict)
+    """Symbols that are not plain US stocks. One ticker has one listing."""
+
     mode_b_mtm_snapshots: bool = True
     """If *True*, Mode B fetches snapshot prices for mark-to-market.
     Falls back to the latest bar close if snapshot fails.
@@ -599,6 +626,18 @@ class ExecutionConfig(BaseModel):
     # ── Compiled regexes for universe field validation ────────────────
     _HH_MM_RE: ClassVar[re.Pattern[str]] = re.compile(r"^([01]\d|2[0-3]):[0-5]\d$")
     _STRATEGY_NAME_RE: ClassVar[re.Pattern[str]] = re.compile(r"^[a-z][a-z0-9_]{0,63}$")
+
+    def listing(self, symbol: str) -> ListingConfig:
+        """Where *symbol* is listed: its own entry, or a US stock on the exchange its release names."""
+        if symbol in self.listings:
+            return self.listings[symbol]
+        exchanges = (item.primary_exchange for item in self.instruments.values() if item.symbol == symbol)
+        return ListingConfig(primary_exchange=next(filter(None, exchanges), ""))
+
+    def contract(self, symbol: str) -> EquityContract:
+        """The contract of *symbol*. Every order and data request in trading uses this one."""
+        listing = self.listing(symbol)
+        return EquityContract(symbol=symbol, currency=listing.currency, primary_exchange=listing.primary_exchange)
 
     @model_validator(mode="after")
     def _validate_dispatch_modes(self) -> "ExecutionConfig":

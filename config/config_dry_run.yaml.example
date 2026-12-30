@@ -141,6 +141,11 @@ shutdown:
 execution:
   lifecycle_policy: "market_close"
   time_bound_default_seconds: 30
+  # Symbols that are not US stocks. A backtest uses the same entry, so a change here needs "research.py recheck".
+  listings:
+    CSPX: {primary_exchange: LSEETF, currency: USD, market: LONDON}
+    VUAG: {primary_exchange: LSEETF, currency: GBP, market: LONDON}
+    VUSA: {primary_exchange: LSEETF, currency: GBP, market: LONDON}
 
 # Operator API of this trading process, on 127.0.0.1 only
 monitoring:

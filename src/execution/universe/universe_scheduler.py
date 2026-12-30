@@ -465,7 +465,7 @@ class EODRefreshTask:
 
         while True:
             req_id = self._context.request_id_dispenser.next()
-            contract = self._build_contract(symbol, sec_type)
+            contract = self._context.config.execution.contract(symbol).to_ibapi_contract()
 
             try:
                 await self._gateway.request_historical_data(
@@ -791,23 +791,6 @@ class EODRefreshTask:
         """
         return await sleep_until(target_utc, self._kill_switch_event, shutdown_event)
 
-    # ── Contract construction ────────────────────────────────────────────
-
-    @staticmethod
-    def _build_contract(symbol: str, sec_type: str) -> Any:
-        """Build an ibapi-compatible contract for *symbol*.
-
-        Imports ``EquityContract`` inside the method body to avoid
-        circular imports at module level.
-        """
-        from src.core.contracts import EquityContract
-
-        if sec_type == "STK":
-            return EquityContract(symbol=symbol).to_ibapi_contract()
-
-        # Fallback — universe strategies currently only target equities.
-        return EquityContract(symbol=symbol).to_ibapi_contract()
-
 
 # ─── Layer 4: UniverseRebalanceScheduler ─────────────────────────────────────
 
@@ -1129,10 +1112,10 @@ class UniverseRebalanceScheduler:
         """Valid daily bars before *day* from IBKR, or ``None``."""
         import pandas as pd
 
-        from src.core.contracts import EquityContract
-
         try:
-            bars = await self._requests.daily_bars(EquityContract(symbol=symbol).to_ibapi_contract(), sessions)
+            bars = await self._requests.daily_bars(
+                self._context.config.execution.contract(symbol).to_ibapi_contract(), sessions
+            )
         except (IBKRError, TimeoutError) as exc:
             logger.warning("No daily bars of %s yet: %s", symbol, exc or "no answer", extra=_DATA_DOMAIN)
             return None
@@ -1461,14 +1444,12 @@ class UniverseRebalanceScheduler:
         universe_data: dict[str, Any],
         portfolio_target: PortfolioTarget,
     ) -> OrderResult:
-        from src.core.contracts import EquityContract
-
         bracket_policy, _config = self._resolve_bracket_policy(strategy)
         signal = self._build_signal(strategy, delta, universe_data, portfolio_target)
         result = await self._execution_manager.submit_signal(
             strategy_name=strategy.name,
             signal=signal,
-            contract=EquityContract(symbol=delta.symbol),
+            contract=self._context.config.execution.contract(delta.symbol),
             last_price=float(delta.limit_price),
             bar_close_time=datetime.now(UTC),
             timeframe="1 day",
@@ -1546,7 +1527,6 @@ class UniverseRebalanceScheduler:
         portfolio_target: PortfolioTarget,
     ) -> None:
         """Hand the orders to the ranker, which skips buys that lack capital instead of waiting for the sells."""
-        from src.core.contracts import EquityContract
         from src.execution.orders.ranking import UniverseDeltaEntry
 
         assert self._signal_ranker is not None
@@ -1560,7 +1540,7 @@ class UniverseRebalanceScheduler:
                 limit_price=float(delta.limit_price),
                 target_weight=abs(portfolio_target.positions.get(delta.symbol, 0.0)),
                 signal=self._build_signal(strategy, delta, universe_data, portfolio_target),
-                contract=EquityContract(symbol=delta.symbol),
+                contract=self._context.config.execution.contract(delta.symbol),
                 is_exit=(delta.action == "SELL"),
                 bracket_policy=bracket_policy,
                 rebalance_id=delta.rebalance_id,

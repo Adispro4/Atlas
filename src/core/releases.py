@@ -283,6 +283,10 @@ def trade_settings(config: SystemConfig, *, kind: str, schedule: str, symbols: S
             symbol: data.max_daily_move_pct_by_symbol.get(symbol, data.max_daily_move_pct) for symbol in sorted(symbols)
         },
     }
+    if listed := {
+        symbol: config.execution.listings[symbol] for symbol in symbols if symbol in config.execution.listings
+    }:
+        settings["execution.listings"] = {symbol: listed[symbol].model_dump(mode="json") for symbol in sorted(listed)}
     if schedule == "weekly":
         settings["execution.weekly_rebalance_day"] = config.execution.weekly_rebalance_day
     if kind == "universe":
@@ -304,10 +308,11 @@ def settings_today(form: TestedForm, config: SystemConfig) -> dict[str, Any]:
 
 def changes_since(form: TestedForm, config: SystemConfig) -> list[str]:
     """What is different today from what *form* was tested with, in words."""
+    today = settings_today(form, config)
     changes = [
-        f"{name} is {_json(value)} and was {_json(form.settings.get(name))}"
-        for name, value in settings_today(form, config).items()
-        if form.settings.get(name) != value
+        f"{name} is {_json(today.get(name))} and was {_json(form.settings.get(name))}"
+        for name in {**today, **form.settings}
+        if form.settings.get(name) != today.get(name)
     ]
     if shared_code_hash(form.source) != form.code_hash:
         changes.append("the code of Atlas that decides its trades has changed")

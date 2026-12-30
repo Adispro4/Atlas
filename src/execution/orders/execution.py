@@ -43,6 +43,7 @@ if TYPE_CHECKING:
     from pathlib import Path
 
     from src.core.context import LiveContext
+    from src.core.contracts import EquityContract
     from src.core.types import SymbolPriceProvider
     from src.execution.orders.position_changes import PositionChange, Protection
     from src.execution.orders.risk import GateResult, RiskGate
@@ -1716,7 +1717,6 @@ class ExecutionManager:
         OrderResult
             Result from ``submit_signal()``.
         """
-        from src.core.contracts import EquityContract
         from src.execution.orders.risk import BracketPolicy
         from src.strategy.models import SignalMetadata, SignalOutput
 
@@ -1752,7 +1752,7 @@ class ExecutionManager:
             ),
         )
 
-        contract = EquityContract(symbol=symbol, exchange="SMART", currency="USD")
+        contract = self.contract(symbol)
 
         return await self.submit_signal(
             strategy_name=strategy_name,
@@ -2887,6 +2887,10 @@ class ExecutionManager:
 
     # ── Emergency liquidation ────────────────────────────────────────────
 
+    def contract(self, symbol: str) -> EquityContract:
+        """The one contract that Atlas trades under *symbol*."""
+        return self._config.execution.contract(symbol)
+
     def is_market_open(self, symbol: str) -> bool:
         """Whether *symbol* trades now. ``True`` if its hours are not known."""
         return self._trading_hours is None or self._trading_hours.is_within_rth(symbol, datetime.now(UTC))
@@ -2907,14 +2911,10 @@ class ExecutionManager:
         average entry price stands in for an unknown latest price. Options
         use at least 2%. Forex uses ``MKT PRT``, which has no limit price.
         """
-        from ibapi.contract import Contract
         from ibapi.order import Order
 
-        contract = Contract()
-        contract.symbol = pos.symbol
+        contract: Any = self.contract(pos.symbol).to_ibapi_contract()
         contract.secType = pos.sec_type
-        contract.exchange = "SMART"
-        contract.currency = "USD"
 
         if pos.sec_type not in {"STK", "FUT", "OPT", "CASH"}:
             logger.warning("Emergency order: unrecognized sec_type=%r for %s", pos.sec_type, pos.symbol, extra=_DOMAIN)

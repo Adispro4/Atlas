@@ -503,7 +503,7 @@ async def _run_gateway(config: SystemConfig, config_path: Path) -> None:  # noqa
                 prices=prices,
                 state_persistence=state_persistence,
                 ledger=ledger,
-                instruments=config.execution.instruments,
+                execution=config.execution,
                 checker=bar_checker,
                 notifier=context.notifier,
             )
