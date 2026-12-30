@@ -5,13 +5,14 @@ from __future__ import annotations
 import asyncio
 from typing import TYPE_CHECKING
 
+import pytest
+
+from src.core.errors import WrongAccountError
 from src.execution.universe.universe_scheduler import EODRefreshTask
 from src.gateway.gateway import IBKRGateway
 
 
 if TYPE_CHECKING:
-    import pytest
-
     from tests.e2e.harness import Atlas, Harness
 
 
@@ -66,6 +67,36 @@ def test_stops_when_the_connection_cannot_be_restored(harness: Harness, monkeypa
         await asyncio.sleep(30)
 
     assert harness.run(script) == 1
+
+
+def test_paper_mode_refuses_a_live_account(harness: Harness, caplog: pytest.LogCaptureFixture) -> None:
+    harness.broker.account = "U0000000"
+
+    async def script(_atlas: Atlas) -> None:
+        await asyncio.sleep(30)
+
+    with pytest.raises(WrongAccountError):
+        harness.run(script)
+    assert "Atlas runs in paper mode, but TWS is logged in to a live account" in caplog.text
+    assert set(harness.broker.calls) == {"connect", "disconnect"}
+
+
+def test_stops_when_tws_comes_back_with_a_live_account(harness: Harness, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(IBKRGateway, "_RTH_BACKOFF_DELAYS", (0.1,))
+
+    async def script(atlas: Atlas) -> None:
+        await atlas.started()
+        await atlas.place_buy(harness.broker)
+        harness.broker.account = "U0000000"
+        harness.broker.calls.clear()
+        harness.broker.drop_connection()
+        await atlas.until(lambda: harness.broker.calls.count("connect") == 1, "the reconnection")
+        await asyncio.sleep(30)
+
+    assert harness.run(script) == 1
+    calls = harness.broker.calls
+    assert calls.count("connect") == 1
+    assert set(calls) == {"connect", "disconnect"}
 
 
 def test_unexpected_error_in_a_background_task_ends_with_an_error_code(

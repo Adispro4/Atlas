@@ -215,6 +215,7 @@ async def _run_gateway(config: SystemConfig, config_path: Path) -> None:  # noqa
     )
     from src.execution.orders.trading_hours import TradingHours
     from src.execution.shutdown import ShutdownManager
+    from src.execution.state.history import EquityRecorder, report_failure
     from src.execution.state.reconciliation import BootReconciler, ReconciliationResult
     from src.execution.state.reconnection import watch_reconnections
     from src.execution.state.state import StatePersistence
@@ -527,6 +528,21 @@ async def _run_gateway(config: SystemConfig, config_path: Path) -> None:  # noqa
             # Start heartbeat timer (Feature 4.5)
             await state_persistence.start_heartbeat()
 
+            # Its own task, so that a fault in it cannot stop the loss checks or trading.
+            equity_recorder = EquityRecorder(
+                history=state_persistence.history,
+                equity_provider=equity_provider,
+                ledger=ledger,
+                allocator=capital_allocator,
+                initial_equity=starting_equity,
+                commissions=state_persistence.get_commissions,
+                broker_net_liquidation=lambda: prices.broker_net_liquidation,
+            )
+            equity_history_task = asyncio.create_task(
+                equity_recorder.run(kill_switch_monitor.equity_known), name="equity_history"
+            )
+            equity_history_task.add_done_callback(report_failure)
+
             # Strategies need to know the account's equity before they activate.
             waits = {
                 asyncio.create_task(event.wait())
@@ -631,7 +647,12 @@ async def _run_gateway(config: SystemConfig, config_path: Path) -> None:  # noqa
             await order_events.drain()
             order_events_task.cancel()
             prices_task.cancel()
-            await asyncio.wait({broker_events_task, order_events_task, prices_task})
+            equity_history_task.cancel()
+            await asyncio.wait({broker_events_task, order_events_task, prices_task, equity_history_task})
+            if kill_switch_monitor.equity_known.is_set():
+                last_record = asyncio.create_task(equity_recorder.record())
+                last_record.add_done_callback(report_failure)
+                await asyncio.wait({last_record})
 
     rate_limiter.close()
     janus_queue.close()

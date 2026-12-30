@@ -60,8 +60,16 @@ def test_property_5_error_classification(code: int) -> None:
         404: "informational",
         434: "transient",
         10147: "fatal",
+        135: "informational",
+        136: "informational",
+        161: "informational",
+        10148: "informational",
         # Connection codes (Phase 4, ibapi internal)
         502: "fatal",
+        # TWS lost and regained its own link to IBKR
+        1100: "transient",
+        1101: "informational",
+        1102: "informational",
     }
 
     if code in explicit:
@@ -276,7 +284,7 @@ class TestModuleAll:
     """Tests for __all__ exports."""
 
     def test_contains_expected_count(self) -> None:
-        assert len(__all__) == 30
+        assert len(__all__) == 31
 
     def test_contains_expected_names(self) -> None:
         expected = {
@@ -309,6 +317,7 @@ class TestModuleAll:
             "SweepExecutionError",
             "TradeAnalysisError",
             "WalkForwardError",
+            "WrongAccountError",
             "ZiplineCompatibilityError",
         }
         assert set(__all__) == expected
@@ -349,6 +358,7 @@ class TestModuleAll:
             "SweepExecutionError",
             "TradeAnalysisError",
             "WalkForwardError",
+            "WrongAccountError",
             "ZiplineCompatibilityError",
         ]
         assert __all__ == expected

@@ -395,6 +395,7 @@ class TestProperty13ConfigDrivenConnectionParameters:
                     await asyncio.sleep(0)
                     if gw._handshake_event is not None:
                         gw._handshake_event.set()
+                        gw.managedAccounts("DU0000000")
 
                 asyncio.get_event_loop().create_task(_set_handshake())
                 await gw.connect()

@@ -7,8 +7,8 @@ triggers escalating interventions (warn, pause, flatten) when sigma
 deviation thresholds are breached.
 
 Thread boundary: all operations run in the asyncio event loop thread.
-No ``threading.Lock`` is used.  Heavy computation (>500 trades) is
-offloaded via ``asyncio.to_thread()``.
+No ``threading.Lock`` is used, and an evaluation is never moved to another
+thread, because it writes through the shared state connection.
 
 Import constraint (architecture.md S4): this module MUST NOT import
 from ``src.backtest``.
@@ -1458,15 +1458,11 @@ class DriftMonitor:
 
     # ── Evaluation scheduling (Layer 5, Task 9.3) ────────────────────
 
-    _HEAVY_TRADE_THRESHOLD: int = 500
-    """Trade count above which evaluation is offloaded via asyncio.to_thread()."""
-
     async def run_eod_evaluation(self) -> list[DriftEvaluation]:
         """Mandatory end-of-session evaluation for all active strategies.
 
         Waits a 30-second grace period for pending fill callbacks, then
-        evaluates all active strategies in alphabetical order.  Heavy
-        computations (>500 trades) are offloaded via ``asyncio.to_thread()``.
+        evaluates all active strategies in alphabetical order.
         """
         await asyncio.sleep(30)
 
@@ -1475,7 +1471,7 @@ class DriftMonitor:
 
         results: list[DriftEvaluation] = []
         for name in active_names:
-            evaluation = await self._run_single_evaluation(name)
+            evaluation = self.evaluate_strategy(name)
             if evaluation is not None:
                 results.append(evaluation)
 
@@ -1504,7 +1500,7 @@ class DriftMonitor:
                     )
                     continue
 
-            evaluation = await self._run_single_evaluation(name, "intraday")
+            evaluation = self.evaluate_strategy(name, "intraday")
             if evaluation is not None:
                 results.append(evaluation)
 
@@ -1554,23 +1550,11 @@ class DriftMonitor:
                 extra=_STRATEGY_DOMAIN,
             )
 
-            evaluation = await self._run_single_evaluation(name)
+            evaluation = self.evaluate_strategy(name)
             if evaluation is not None:
                 results.append(evaluation)
 
         return results
-
-    async def _run_single_evaluation(
-        self,
-        strategy_name: str,
-        evaluation_type: str = "eod",
-    ) -> DriftEvaluation | None:
-        """Run evaluate_strategy, offloading to thread if trade count is high."""
-        # Check trade count for offloading decision
-        trades = self._state_persistence.get_strategy_trades(strategy_name)
-        if len(trades) > self._HEAVY_TRADE_THRESHOLD:
-            return await asyncio.to_thread(self.evaluate_strategy, strategy_name, evaluation_type)
-        return self.evaluate_strategy(strategy_name, evaluation_type)
 
     # ── Dashboard data API (Layer 6, Task 11.1) ──────────────────────
 

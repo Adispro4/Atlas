@@ -43,6 +43,7 @@ from typing import TYPE_CHECKING
 
 from src.core.errors import PrecisionError, StateCorruptionError, StateError, StateTransitionError
 from src.core.precision import to_execution_decimal
+from src.execution.state.history import HISTORY_DDLS, HistoryStore
 
 
 if TYPE_CHECKING:
@@ -361,8 +362,8 @@ _STATE_DB_MIGRATIONS: dict[int, object] = {
 
 # ── Audit DB schema version (C-26) ──────────────────────────────────────────
 
-CURRENT_AUDIT_SCHEMA_VERSION: int = 1
-"""Current schema version for ``audit.sqlite``."""
+CURRENT_AUDIT_SCHEMA_VERSION: int = 2
+"""Current schema version for ``audit.sqlite``. Version 2 adds the signal and equity history."""
 
 
 def _migrate_audit_v0_to_v1(conn: sqlite3.Connection) -> None:
@@ -377,8 +378,15 @@ def _migrate_audit_v0_to_v1(conn: sqlite3.Connection) -> None:
         conn.execute(_DDL_IDX_ORDER_AUDIT_REBALANCE_ID)
 
 
+def _migrate_audit_v1_to_v2(conn: sqlite3.Connection) -> None:
+    """Add the history of signals and equity."""
+    for ddl in HISTORY_DDLS:
+        conn.execute(ddl)
+
+
 _AUDIT_DB_MIGRATIONS: dict[int, object] = {
     1: _migrate_audit_v0_to_v1,
+    2: _migrate_audit_v1_to_v2,
 }
 
 
@@ -431,9 +439,9 @@ class StatePersistence:
     the ``session_state`` singleton.
 
     All ``sqlite3`` operations are synchronous — they run in the asyncio
-    thread because single-statement commits complete within the 5ms
-    budget.  Only heartbeat batch persist and backup operations use
-    ``asyncio.to_thread()`` (implemented in later layers).
+    thread, heartbeat and backup included.  Never call them from another
+    thread: a transaction belongs to the connection, so two threads would
+    commit or roll back each other's writes.
 
     Parameters
     ----------
@@ -479,6 +487,11 @@ class StatePersistence:
         self._heartbeat_task: asyncio.Task[None] | None = None
         self._consecutive_heartbeat_failures: int = 0
         self._last_backup_second: str = ""
+
+    @property
+    def history(self) -> HistoryStore:
+        """Where signals and equity are recorded for later. Does nothing if the audit DB is off."""
+        return HistoryStore(self._audit_db_path if self._audit_enabled else None)
 
     def _check_conn(self) -> sqlite3.Connection:
         """Return the active connection or raise if used after close / before __aenter__."""
@@ -540,7 +553,7 @@ class StatePersistence:
             raise StateError(msg) from exc
 
         try:
-            self._conn = sqlite3.connect(str(self._state_db_path), check_same_thread=False)
+            self._conn = sqlite3.connect(str(self._state_db_path))
         except (sqlite3.OperationalError, OSError) as exc:
             msg = f"Cannot open state database at {self._state_db_path}: {exc}"
             logger.critical(msg, extra=_DOMAIN)
@@ -1302,8 +1315,9 @@ class StatePersistence:
         """Start the periodic heartbeat timer as a background asyncio task.
 
         The timer fires every ``heartbeat_interval_sec`` seconds,
-        flushing all in-memory positions to SQLite via
-        ``asyncio.to_thread()`` and triggering a backup.
+        flushing all in-memory positions to SQLite and triggering a backup.
+        It runs on the event loop, like every other write: a second thread on
+        the same connection would end or roll back the transaction of a fill.
 
         Consecutive ``sqlite3.Error`` failures are counted.  After
         ``_MAX_CONSECUTIVE_HEARTBEAT_FAILURES``, a CRITICAL log warns
@@ -1318,7 +1332,7 @@ class StatePersistence:
         while True:
             await asyncio.sleep(interval)
             try:
-                await asyncio.to_thread(self._heartbeat_batch_persist)
+                self._heartbeat_batch_persist()
                 self._consecutive_heartbeat_failures = 0
             except sqlite3.Error as exc:
                 self._consecutive_heartbeat_failures += 1
@@ -1338,8 +1352,7 @@ class StatePersistence:
     def _heartbeat_batch_persist(self) -> None:
         """Flush all in-memory positions to SQLite in a single transaction.
 
-        Synchronous — called via ``asyncio.to_thread()`` from the
-        heartbeat loop.  Writes all positions atomically
+        Synchronous, on the event loop.  Writes all positions atomically
         (``BEGIN``/``COMMIT``), then updates the session heartbeat
         timestamp and triggers a backup.
         """
@@ -1402,7 +1415,7 @@ class StatePersistence:
 
         # Final flush — best-effort
         try:
-            await asyncio.to_thread(self._heartbeat_batch_persist)
+            self._heartbeat_batch_persist()
         except (sqlite3.Error, OSError) as exc:
             logger.warning(
                 "Final heartbeat flush failed: %s",
@@ -2698,6 +2711,13 @@ class StatePersistence:
         """Sum of all commissions paid since the start."""
         row = self._check_conn().execute("SELECT COALESCE(SUM(commission), 0) FROM strategy_trades").fetchone()
         return to_execution_decimal(row[0])
+
+    def get_commissions(self) -> dict[str, Decimal]:
+        """All commissions paid since the start, per strategy."""
+        rows = self._check_conn().execute(
+            "SELECT strategy_name, SUM(commission) FROM strategy_trades GROUP BY strategy_name"
+        )
+        return {name: to_execution_decimal(total) for name, total in rows}
 
     def persist_fill(  # noqa: PLR0913 — one row in each of two tables
         self,
