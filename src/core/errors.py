@@ -496,6 +496,11 @@ IBKR_ERROR_POLICIES: dict[int, ErrorPolicy] = {
     404: ErrorPolicy("informational", action="log", alert_level="WARNING"),
     434: ErrorPolicy("transient", max_retries=1, action="truncate_and_resubmit", alert_level="WARNING"),
     10147: ErrorPolicy("fatal", action="halt", alert_level="CRITICAL"),
+    # A cancel request that came too late: the order has already ended or is being cancelled.
+    135: ErrorPolicy("informational", action="log", alert_level="WARNING"),
+    136: ErrorPolicy("informational", action="log", alert_level="WARNING"),
+    161: ErrorPolicy("informational", action="log", alert_level="WARNING"),
+    10148: ErrorPolicy("informational", action="log", alert_level="WARNING"),
     # ── TWS's own link to IBKR. Our connection to TWS stays up. ───────
     1100: ErrorPolicy("transient", action="log", alert_level="CRITICAL"),  # lost
     1101: ErrorPolicy("informational", action="log", alert_level="WARNING"),  # restored, data requests lost

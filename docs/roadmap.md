@@ -2,12 +2,12 @@
 
 What is built, what comes next, and what each feature depends on. Update this file when a feature is finished.
 
-## Status (29 December 2026)
+## Status (30 December 2026)
 
 | Phase | State |
 |---|---|
 | 1 Foundation, 2 Data, 3 Backtesting | Built, except 3.4b position sizing evaluation (deferred, see `position-sizing-evaluation.md`) |
-| 4 Gateway and execution, 5 Live strategies, 8 Universe strategies | Built. Daily and weekly strategies on US stocks and ETFs work end to end against a simulated broker (`tests/e2e`). Paper TWS tests of the whole path are under way. Intraday strategies are deferred |
+| 4 Gateway and execution, 5 Live strategies, 8 Universe strategies | Built. Daily and weekly strategies on US stocks and ETFs work end to end, against a simulated broker (`tests/e2e`) and on paper TWS, opening auction and universe rebalance included. Intraday strategies are deferred |
 | 9 Pre-dashboard enhancements | Built |
 | 6 Operator interface | **Next.** Only the flatten and reduce API exists (`src/dashboard/position_routes.py`). No notifier exists, so alerts currently go nowhere |
 | 7 AI generation | Not started, optional |
@@ -16,10 +16,13 @@ Also required by the rules but not built: named pipe or socket kill switch trigg
 
 ## Recommended order from here
 
-1. Repair the live path for daily and weekly strategies, with end-to-end tests: `docs/specs/live-path-wiring/spec.md` (approved 29 December 2026).
-2. 9.10 stop entries for breakout strategies, in live trading and the backtests.
-3. 6.1 notifications. It implements the existing `NotifierProtocol` in `src/core/types.py`.
-4. 6.2 dashboard, then 6.2a to 6.2e.
+The live path repair (`docs/specs/live-path-wiring/spec.md`) is done. Adam approved the plans for steps 1 to 4 on 29 and 30 December 2026. Each is on its own branch until it is built.
+
+1. Strategy backtest: research runs the rules that trade, and only released strategies may trade. Branch `claude/strategy-backtest`.
+2. London-listed ETFs, currencies, and GBP as the base currency. Branch `claude/london-etfs`.
+3. 9.10 stop entries for breakout strategies, and the simulator faults. Branch `claude/stop-entries`.
+4. 6.2 dashboard. Its research pages are built alongside step 1. Branch `claude/dashboard-plan`.
+5. 6.1 notifications. It implements the existing `NotifierProtocol` in `src/core/types.py`.
 
 A feature is specified only after its dependencies are built, unless Adam decides otherwise.
 

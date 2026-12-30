@@ -39,6 +39,7 @@ Left out of that work:
 - [ ] **Kill switch without a connection.** If TWS is disconnected at that moment, nothing is cancelled or sold. The stops and targets stay, the log says so, and Atlas exits. It could wait a short time for the connection instead.
 - [ ] **Expiry of `time_bound` entries** marks the order `CANCELLED_EXPIRED` before IBKR confirms the cancel, so a fill in between looks like a fill of a cancelled order. Only intraday entries use it.
 - [ ] **US ETFs cannot be bought on this account.** IBKR refuses SPY with error 201, because it has no Key Information Document for retail clients under MiFID. Expect the same for other US ETFs. Their data downloads normally, and SPY's trading hours still serve as the calendar. The refusal comes only with the first order, so a strategy on a US ETF activates and then never trades. Check for this at activation.
+- [ ] **Account names and the handshake cross threads directly.** `nextValidId` sets an `asyncio.Event`, and `managedAccounts` an attribute, from the ibapi thread. The rules want janus for this, but its dispatcher starts only after `connect()`. The rules should name this exception, or `connect()` should read the queue itself.
 - [ ] **Market data after code 1101.** TWS drops data requests then. Account updates are requested again, and tick subscriptions are not. Needed for intraday strategies.
 
 ## Live test faults (29 December 2026)

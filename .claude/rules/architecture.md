@@ -355,7 +355,7 @@ src/notifications/ ← imported by execution, dashboard
 | `audit.sqlite` | `./data/` | `live.py`, `src/execution/` | Signal history, fills, risk events |
 
 - NEVER access `live_state.sqlite` or `audit.sqlite` from backtest code.
-- NEVER share SQLite connections across threads.
+- NEVER share SQLite connections across threads. A transaction belongs to the connection, so a second thread commits or rolls back the first one's writes. Every write to `live_state.sqlite` happens on the event loop, heartbeat and backup included.
 - `order_audit`, `strategy_signals`, `portfolio_equity` and `strategy_equity` are in `audit.sqlite`; positions, trades and session state are in `live_state.sqlite`.
 - New or changed tables need a migration step in `StatePersistence` and an increase of `CURRENT_SCHEMA_VERSION` or `CURRENT_AUDIT_SCHEMA_VERSION`.
 - `src/core/events.py` is the single source of TWS event models. Do not define private copies.

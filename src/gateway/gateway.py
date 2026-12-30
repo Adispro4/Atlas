@@ -312,8 +312,7 @@ class IBKRGateway(EWrapper, EClient):  # type: ignore[misc]
         self._msg_loop_thread: threading.Thread | None = None
         self._handshake_event: asyncio.Event | None = None
         self._next_valid_order_id: int | None = None
-        self._accounts: list[str] = []
-        self._accounts_received = threading.Event()
+        self._accounts: list[str] | None = None  # None until TWS has named them
         self._heartbeat_task: asyncio.Task[None] | None = None
         self._ping_pending: bool = False
 
@@ -426,7 +425,6 @@ class IBKRGateway(EWrapper, EClient):  # type: ignore[misc]
         """Accounts that TWS is logged in to. Sent once after each connection."""
         try:
             self._accounts = [account.strip() for account in accountsList.split(",") if account.strip()]
-            self._accounts_received.set()
         except Exception:
             logger.exception("managedAccounts callback failed", extra=_DOMAIN)
 
@@ -989,7 +987,7 @@ class IBKRGateway(EWrapper, EClient):  # type: ignore[misc]
         self._connection_state = ConnectionState.CONNECTING
         self._intentional_disconnect = False
         self._handshake_event = asyncio.Event()
-        self._accounts_received.clear()
+        self._accounts = None
 
         logger.info(
             "Connecting to %s:%d (client_id=%d, mode=%s)",
@@ -1081,10 +1079,10 @@ class IBKRGateway(EWrapper, EClient):  # type: ignore[misc]
         if self._is_dry_run:
             return
         deadline = time.monotonic() + self._heartbeat_timeout_sec
-        while not self._accounts_received.is_set() and time.monotonic() < deadline:
+        while self._accounts is None and time.monotonic() < deadline:
             await asyncio.sleep(0.01)
 
-        accounts = self._accounts if self._accounts_received.is_set() else []
+        accounts = self._accounts
         if not accounts:
             raise IBKRConnectionError(message="TWS did not say which account it is logged in to")
         if self._trading_mode == "paper" and not all(a.startswith(_PAPER_ACCOUNT_PREFIXES) for a in accounts):
@@ -1770,7 +1768,7 @@ class IBKRGateway(EWrapper, EClient):  # type: ignore[misc]
         """Single reconnection attempt. Returns True on success."""
         self._connection_state = ConnectionState.CONNECTING
         self._handshake_event = asyncio.Event()
-        self._accounts_received.clear()
+        self._accounts = None
 
         # Clean up the old ibapi message-loop thread from the crashed
         # connection BEFORE calling EClient.connect().  Without this,

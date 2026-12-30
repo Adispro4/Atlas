@@ -339,7 +339,7 @@ All are `[opus]`, because all of them can change what is traded. Each task write
 - [x] 11. `[opus]` Universe schedule, targets, and sells before buys. R14. E6
 - [x] 12. `[opus]` Kill switch liquidation with the proven order type. R28. E8
 - [x] 13. `[opus]` Rules, roadmap and backlog updated. Full offline suite, then the `review-feature` skill
-- [ ] 14. `[opus]` Paper TWS tests L1 to L7
+- [x] 14. `[opus]` Paper TWS tests L1 to L7. L6 and L4 ran on 30 December 2026: the exit, the entries and the rebalance all filled in the opening auction
 
 Orders stay impossible until task 9 supplies instruments, so the dangerous faults are fixed before anything can trade.
 

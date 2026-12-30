@@ -60,6 +60,10 @@ def test_property_5_error_classification(code: int) -> None:
         404: "informational",
         434: "transient",
         10147: "fatal",
+        135: "informational",
+        136: "informational",
+        161: "informational",
+        10148: "informational",
         # Connection codes (Phase 4, ibapi internal)
         502: "fatal",
         # TWS lost and regained its own link to IBKR
