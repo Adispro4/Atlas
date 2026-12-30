@@ -40,6 +40,8 @@ def _draw_ibkr_config(draw: st.DrawFn) -> IBKRConfig:
     client_id_dry_run = draw(
         st.integers(min_value=0, max_value=999).filter(lambda x: x not in (client_id_live, client_id_paper))
     )
+    others = (client_id_live, client_id_paper, client_id_dry_run)
+    client_id_research = draw(st.integers(min_value=0, max_value=999).filter(lambda x: x not in others))
     trading_mode = draw(_trading_modes)
     return IBKRConfig(
         host=host,
@@ -47,6 +49,7 @@ def _draw_ibkr_config(draw: st.DrawFn) -> IBKRConfig:
         client_id_live=client_id_live,
         client_id_paper=client_id_paper,
         client_id_dry_run=client_id_dry_run,
+        client_id_research=client_id_research,
         trading_mode=trading_mode,
     )
 

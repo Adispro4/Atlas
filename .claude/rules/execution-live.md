@@ -20,7 +20,7 @@ paths:
 
 ### Pre-Trade Static Matrix (from config.yaml → risk)
 - Per-strategy per-instrument caps (`risk.strategy_limits`: `max_shares`, `max_notional_usd`, `max_contracts`) are planned; the config model does not have them yet.
-- Global caps: `max_position_size`, `per_strategy_max_notional`, `concentration_limit_pct`.
+- Global caps: `max_position_size`, `per_strategy_max_notional`, `concentration_limit_pct`. Amounts, equity and capital are in `risk.base_currency` (GBP); prices are converted at the rate of `LiveRates`. An entry is refused if that rate is older than four days.
 - Loaded at startup, treated as immutable.
 
 ### Truncation Behavior

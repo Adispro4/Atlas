@@ -2866,8 +2866,17 @@ class StatePersistence:
     def persist_commission(
         self, exec_id: str, commission: Decimal, currency: str, in_views: Mapping[str, Decimal]
     ) -> bool:
-        """Store the commission of a recorded execution. ``False`` if it is not recorded."""
+        """Store the commission of a recorded execution. ``False`` if it is not recorded.
+
+        The exchange rates of the fill count. TWS reports the executions of the
+        day again after a restart, and *in_views* is at the rate of now. It is
+        used only for a trade that has no rates.
+        """
         conn = self._check_conn()
+        row = conn.execute("SELECT gbp_rate, usd_rate FROM strategy_trades WHERE exec_id = ?", (exec_id,)).fetchone()
+        if row is not None and None not in row and currency in VIEW_CURRENCIES:
+            of_fill = dict(zip(VIEW_CURRENCIES, map(to_execution_decimal, row), strict=True))
+            in_views = {view: commission * of_fill[view] / of_fill[currency] for view in VIEW_CURRENCIES}
         cursor = conn.execute(
             "UPDATE strategy_trades SET commission = ?, commission_currency = ?, commission_gbp = ?, "
             "commission_usd = ? WHERE exec_id = ?",

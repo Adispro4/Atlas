@@ -37,6 +37,28 @@ for integration test verification (proves the subscription pipeline works).
 
 ---
 
+## Account currency and cash
+
+Checked on paper TWS on 30 December 2026. The account's base currency is GBP. `reqAccountUpdates` sends
+`NetLiquidation` in GBP only, and `CashBalance` for each currency held plus `BASE`, the total. `GBP.USD` comes from
+IDEALPRO as `MIDPOINT` bars, free of charge and without the 15 minutes of delay.
+
+## Funds listed in London
+
+| Symbol | exchange | primaryExchange | Currency | Smallest commission quoted by TWS |
+|--------|----------|-----------------|----------|-----------------------------------|
+| CSPX | SMART | LSEETF | USD | 4.00 USD |
+| VUAG | SMART | LSEETF | GBP | 3.00 GBP |
+| VUSA | SMART | LSEETF | GBP | |
+
+- SMART finds CSPX only with the listing exchange. VUSA is also listed in Amsterdam in EUR.
+- Daily bars need no subscription. Two years of them were downloaded for each fund.
+- Listings are set in `execution.listings`. Downloads, backtests and live trading all use them.
+- IBKR's [fixed prices](https://www.interactivebrokers.co.uk/en/pricing/commissions-stocks.php) are 0.05% of the value,
+  at least 3.00 GBP or 4.00 USD. They are the defaults of `backtest.london_costs`.
+
+---
+
 ## Contract Configuration: `primaryExch` Field
 
 ### What it does

@@ -350,6 +350,10 @@ class Basket(BaseUniverseStrategy):
         pass
 
 
+class TwoBasket(Basket):
+    universe_symbols = property(lambda _self: ["X", "Y"])
+
+
 def run_basket(
     basket: Basket, rows: dict[str, list[Row]], settings: SystemConfig | None = None, weight: float = 1.0
 ) -> StrategyBacktestResult:
@@ -420,11 +424,33 @@ def test_a_basket_can_have_its_own_prices_and_brackets() -> None:
     assert entry.brackets == (Decimal(96), Decimal(106))
 
 
-def test_a_basket_may_not_mix_currencies() -> None:
-    tester = StrategyBacktester(config(), ExchangeRates({}), initial_equity=Decimal(1000), currencies=["USD"])
-    bars = {s: frame([FLAT]) for s in "XYZ"}
-    with pytest.raises(StrategyBacktestError, match="basket trades prices in more than one currency"):
-        tester.run([TradedStrategy(Basket({}), 1.0)], bars, weekdays(1), MONDAY, price_currencies={"Y": "GBP"})
+def test_a_basket_may_hold_symbols_in_pounds_and_dollars() -> None:
+    days = weekdays(3)
+    rates = ExchangeRates({("GBP", "USD"): dict.fromkeys(days, Decimal(2))})
+    tester = StrategyBacktester(config(), rates, initial_equity=Decimal(10_000), currencies=["GBP", "USD"])
+    bars = {s: frame([FLAT] * 3, days) for s in "XYZ"}
+    result = tester.run(
+        [TradedStrategy(Basket({"X": 0.4, "Y": 0.4}), 1.0)], bars, days, days[1], price_currencies={"Y": "GBP"}
+    )
+    # 4,000 pounds each: X costs 100 dollars, which are 50 pounds, and Y costs 100 pounds
+    assert held(result) == {"X": 80, "Y": 40}
+    assert {position.symbol: position.currency for position in result.open_positions} == {"X": "USD", "Y": "GBP"}
+    assert equity(result, "GBP") == [Decimal(10_000), Decimal(10_000)]
+    assert equity(result, "USD") == [Decimal(20_000), Decimal(20_000)]
+    assert [day.exposure for day in result.portfolio if day.currency == "GBP"][-1] == 8_000
+
+
+def test_the_limits_of_a_basket_count_each_currency_once() -> None:
+    days = weekdays(2)
+    rates = ExchangeRates({("GBP", "USD"): dict.fromkeys(days, Decimal(2))})
+    settings = config(per_strategy_max_notional=5_000.0)
+    tester = StrategyBacktester(settings, rates, initial_equity=Decimal(10_000), currencies=["GBP"])
+    bars = {s: frame([FLAT] * 2, days) for s in "XY"}
+    result = tester.run(
+        [TradedStrategy(TwoBasket({"X": 0.4, "Y": 0.6}), 1.0)], bars, days, days[1], price_currencies={"Y": "GBP"}
+    )
+    # An order is at most 5,000 pounds: 4,000 of X passes whole, 6,000 of Y is shortened
+    assert held(result) == {"X": 80, "Y": 50}
 
 
 # ── Closing rules, shares of the capital and other symbols ───────────────────
@@ -621,6 +647,37 @@ def test_costs_are_taken_from_the_settings() -> None:
     trade = result.trades[0]
     assert (trade.entry_price, trade.exit_price, trade.commission) == (Decimal("100.1"), Decimal("99.9"), Decimal(4))
     assert equity(result)[-1] == Decimal(100_000) - 40 - 4
+
+
+@pytest.mark.parametrize(
+    ("symbol", "shares", "commission"),
+    [
+        ("X", 10, "2"),  # no listing: the US costs, here 1.00 each way
+        ("CSPX", 10, "8"),  # the London minimum of 4.00 dollars each way
+        ("VUAG", 10, "6"),  # 3.00 pounds each way
+        ("VUAG", 1000, "100"),  # 0.05% of 100,000 pounds each way
+    ],
+)
+def test_costs_are_those_of_the_market_and_currency_of_the_symbol(symbol: str, shares: int, commission: str) -> None:
+    settings = config().model_dump()
+    settings["backtest"]["transaction_costs"] = {"equities": {"rate": 0.0, "minimum": 1.0, "maximum_pct": 0.0}}
+    settings["execution"]["listings"] = {
+        "CSPX": {"primary_exchange": "LSEETF", "currency": "USD", "market": "LONDON"},
+        "VUAG": {"primary_exchange": "LSEETF", "currency": "GBP", "market": "LONDON"},
+    }
+    days = weekdays(3)
+    rates = ExchangeRates({("GBP", "USD"): dict.fromkeys(days, Decimal("1.25"))})
+    tester = StrategyBacktester(
+        SystemConfig.model_validate(settings), rates, initial_equity=Decimal(1_000_000), currencies=["GBP"]
+    )
+    result = tester.run(
+        [TradedStrategy(Scripted("one", script(want(shares), want(0))), 1.0, symbol)],
+        {symbol: frame([FLAT] * 3, days)},
+        days,
+        days[1],
+        price_currencies={symbol: "GBP"} if symbol == "VUAG" else None,
+    )
+    assert result.trades[0].commission == Decimal(commission)
 
 
 def test_profit_is_split_and_reported_in_both_currencies() -> None:

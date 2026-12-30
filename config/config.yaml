@@ -64,6 +64,9 @@ backtest:
   transaction_cost_model: "tiered"            # "fixed" | "tiered"
   oos_split_ratio: 0.3
   data_split_method: "temporal"               # "temporal" | "k-fold"
+  london_costs:                               # Symbols listed in London, by listing currency
+    GBP: {model: "basis_points", rate: 5, minimum: 3.00, maximum_pct: 0}   # 0.05%, at least 3 GBP, no maximum
+    USD: {model: "basis_points", rate: 5, minimum: 4.00, maximum_pct: 0}   # 0.05%, at least 4 USD, no maximum
   transaction_costs:
     equities:
       model: "per_share"

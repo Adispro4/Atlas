@@ -121,6 +121,7 @@ class Faults:
     ignore_history: bool = False
     auction_cancels: bool = False
     auction_ignores: bool = False
+    no_account_values: bool = False
 
 
 @dataclass
@@ -141,6 +142,8 @@ class SimBroker:
     """The exchange rate now. ``None``: IBKR sends none."""
     past_pound_in_dollars: dict[date, float] = field(default_factory=dict)
     """The rate at the end of past days, where it was not the one of now."""
+    position_currencies: dict[str, str] = field(default_factory=dict)
+    """Positions held on a listing in another currency than the USD one that Atlas finds."""
 
     def __post_init__(self) -> None:
         self._lock = threading.RLock()
@@ -267,7 +270,8 @@ class SimBroker:
         for symbol, pos in self.positions.items():
             if symbol != changed and (changed is not None or pos.quantity == 0):
                 continue
-            self._send(client, "position", ACCOUNT, self.contract(symbol), Decimal(str(pos.quantity)), pos.avg_cost)
+            contract = self._held_contract(symbol)
+            self._send(client, "position", ACCOUNT, contract, Decimal(str(pos.quantity)), pos.avg_cost)
 
     def _req_all_open_orders(self, client: Any) -> None:
         with self._lock:
@@ -396,18 +400,24 @@ class SimBroker:
             else:
                 self._account_subscribers.discard(id(client))
 
+    def _held_contract(self, symbol: str) -> Contract:
+        contract = self.contract(symbol)
+        contract.currency = self.position_currencies.get(symbol, contract.currency)
+        return contract
+
     def _send_portfolio(self, client: Any) -> None:
-        self._send(
-            client, "updateAccountValue", "NetLiquidation", str(self.net_liquidation), self.base_currency, ACCOUNT
-        )
-        for currency, amount in self.cash.items():
-            self._send(client, "updateAccountValue", "CashBalance", str(amount), currency, ACCOUNT)
+        if not self.faults.no_account_values:
+            self._send(
+                client, "updateAccountValue", "NetLiquidation", str(self.net_liquidation), self.base_currency, ACCOUNT
+            )
+            for currency, amount in self.cash.items():
+                self._send(client, "updateAccountValue", "CashBalance", str(amount), currency, ACCOUNT)
         for symbol, pos in self.positions.items():
             price = self.prices.get(symbol, pos.avg_cost)
             self._send(
                 client,
                 "updatePortfolio",
-                self.contract(symbol),
+                self._held_contract(symbol),
                 Decimal(str(pos.quantity)),
                 price,
                 price * pos.quantity,

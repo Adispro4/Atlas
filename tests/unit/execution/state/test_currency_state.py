@@ -302,7 +302,7 @@ def test_the_saved_rate_survives_a_restart_and_is_replaced(tmp_path: Path) -> No
     _run(body)
 
 
-def test_commissions_in_both_views_at_the_rate_of_their_time(tmp_path: Path) -> None:
+def test_a_commission_counts_at_the_rate_of_its_fill_however_late_it_arrives(tmp_path: Path) -> None:
     async def body() -> None:
         rates = Rates("1.25")
         async with _open(tmp_path, rates) as (state, ledger):
@@ -316,7 +316,7 @@ def test_commissions_in_both_views_at_the_rate_of_their_time(tmp_path: Path) -> 
 
             pounds = state.get_commissions("GBP")
             dollars = state.get_commissions("USD")
-            assert float(pounds["s"]) == pytest.approx(3 + 1.0)
+            assert float(pounds["s"]) == pytest.approx(3 + 1.5 / 1.25)
             assert float(dollars["s"]) == pytest.approx(3 * 1.25 + 1.5)
             assert (pounds["other"], dollars["other"]) == (Decimal(4), Decimal(5))
             assert (pounds["free"], dollars["free"]) == (ZERO, ZERO)

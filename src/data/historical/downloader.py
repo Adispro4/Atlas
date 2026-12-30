@@ -59,7 +59,7 @@ from ibapi.contract import Contract
 
 from src.core.const import BAR_PERIOD_SECONDS, DURATION_STR_MAP, MAX_DURATION_MAP
 from src.core.errors import IBKRConnectionError, IBKRError
-from src.data.historical.metadata import MetadataIndex
+from src.data.historical.metadata import MetadataIndex, currency_conflict
 from src.data.historical.models import (
     BatchResult,
     ContractResult,
@@ -248,6 +248,25 @@ class HistoricalDownloader:
             end_date.isoformat(),
             extra=_DOMAIN,
         )
+
+        conflict = currency_conflict(
+            self._metadata,
+            symbol,
+            sec_type,
+            bar_size,
+            currency,
+            has_bars=self._store.exists(symbol, sec_type, bar_size),
+        )
+        if conflict is not None:
+            logger.error("download: %s", conflict, extra=_DOMAIN)
+            return ContractResult(
+                symbol=symbol,
+                sec_type=sec_type,
+                bar_size=bar_size,
+                status="failed",
+                bars_downloaded=0,
+                error_message=conflict,
+            )
 
         # --- compute download segments (backward + forward gaps) ---
         segments = self._compute_download_segments(

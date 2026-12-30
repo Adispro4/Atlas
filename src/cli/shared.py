@@ -35,6 +35,7 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 __all__: list[str] = [
+    "_Default",
     "_fmt_float",
     "_fmt_int",
     "_fmt_pct",
@@ -45,6 +46,11 @@ __all__: list[str] = [
 
 _DOMAIN: dict[str, str] = {"domain": "[SYSTEM.DATA]"}
 """Logging domain tag for CLI operations."""
+
+
+class _Default(str):
+    """The default of an option, so that a command can tell it from the same value given by hand."""
+
 
 _CLI_UNSAFE_PATTERN_STR = r'[/\\<>:"|?*\x00]'
 """Filesystem safety pattern for CLI argument validation."""

@@ -180,7 +180,7 @@ risk:
 - [x] 3. `[opus]` Reconciliation matches broker positions by ticker and currency, not by ticker alone. Ledger with currencies, migration, commissions, P&L split. R12, R15, R19, R20
 - [x] 4. `[opus]` Equity, gates, capital, sizes and loss limits in GBP, renamed settings, account check. R12, R21. L7. Adam chose on 30 December 2026 to convert the old amounts and round them down: at 1.2705 dollars to the pound (IBKR, 18:00 UTC that day) 50,000 became 39,000, 10,000 became 7,800, 25,000 became 19,500, 5,000 became 3,900 and 100,000 became 78,000
 - [ ] 5. `[opus]` Currency exposure, cash by currency, daily records in GBP and USD. R22 to R24, R26, R27
-- [ ] 6. `[sonnet]` E7 to E12, checked by Opus
+- [ ] 6. `[sonnet]` E7 to E12, checked by Opus. Built in `tests/e2e/test_currencies.py`: E7 without London shares, E8, E9, E12. E10 and E11 follow task 5
 
 **London**
 
@@ -192,7 +192,7 @@ risk:
 
 **Research and the end**
 
-- [ ] 11. `[sonnet]` Research downloads of London funds, costs per market, split and USD view in backtests. R17, R18, R25, R26. L10, L11
+- [x] 11. `[sonnet]` Research downloads of London funds, costs per market, split and USD view in backtests. R17, R18, R25, R26. L10, L11. London trading days in the backtest come with task 8
 - [ ] 12. `[opus]` P3, P4, full offline suite, rules, `docs/ibkr-market-data.md`, roadmap, review
 
 Nothing here goes on `claude/fix-live-path` before its paper tests have passed.

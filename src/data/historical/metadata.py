@@ -17,7 +17,7 @@ from pathlib import Path  # noqa: TC003 — used at runtime (is_absolute(), str(
 from typing import Any
 
 
-__all__: list[str] = ["MetadataIndex"]
+__all__: list[str] = ["MetadataIndex", "currency_conflict"]
 
 logger = logging.getLogger(__name__)
 
@@ -366,6 +366,27 @@ AND    bar_size = ?;
 """
 
 _VALID_GAP_TYPES: frozenset[str] = frozenset({"missing_bar", "missing_session"})
+
+
+def currency_conflict(
+    metadata: MetadataIndex, symbol: str, sec_type: str, bar_size: str, currency: str, *, has_bars: bool
+) -> str | None:
+    """Why bars in *currency* must not join what is stored of this ticker. ``None`` if they may.
+
+    The stored file is named by the ticker alone, so bars of two currencies
+    would end up in one price series. Bars without a record count as USD, as
+    backtests read them.
+    """
+    stored = {code for code, _source, _label in metadata.get_provenance(symbol, sec_type, bar_size)}
+    if not stored and has_bars:
+        stored = {"USD"}
+    others = sorted(stored - {currency})
+    if not others:
+        return None
+    return (
+        f"{symbol} already has {bar_size} bars in {' and '.join(others)}, and the new ones are in {currency}. "
+        f"They are not mixed: delete the stored file of {symbol} and run `research.py reconcile-metadata` first"
+    )
 
 
 # ---------------------------------------------------------------------------

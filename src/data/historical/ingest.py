@@ -24,6 +24,8 @@ import numpy as np
 import pandas as pd
 from pydantic import BaseModel, Field, field_validator
 
+from src.data.historical.metadata import currency_conflict
+
 
 if TYPE_CHECKING:
     from src.data.historical.metadata import MetadataIndex
@@ -1251,8 +1253,18 @@ class DataIngester:
 
             # One lock from reading the stored bars to the last write, so no download slips in between.
             with self._store.locked(config.symbol, config.sec_type, config.bar_size):
-                # Step 7: Overlap policy
-                df_to_write, overlap_error = self._apply_overlap_policy(config, valid_df)
+                # Step 7: One currency per ticker, then the overlap policy
+                overlap_error = currency_conflict(
+                    self._metadata,
+                    config.symbol,
+                    config.sec_type,
+                    config.bar_size,
+                    config.currency,
+                    has_bars=self._store.exists(config.symbol, config.sec_type, config.bar_size),
+                )
+                df_to_write = valid_df
+                if overlap_error is None:
+                    df_to_write, overlap_error = self._apply_overlap_policy(config, valid_df)
                 if overlap_error is not None:
                     return IngestResult(
                         success=False,

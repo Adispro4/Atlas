@@ -231,7 +231,7 @@ class StrategyBacktester:
         ``MissingRateError`` if there is no exchange rate for a day.
         """
         price_currencies = price_currencies or {}
-        _check_strategies(strategies, price_currencies)
+        _check_strategies(strategies)
         if past is not None and len(strategies) != 1:
             msg = "only one release at a time can be compared with what it traded"
             raise StrategyBacktestError(msg)
@@ -258,7 +258,15 @@ class StrategyBacktester:
         return run.result
 
 
-def _check_strategies(strategies: Sequence[TradedStrategy], price_currencies: Mapping[str, str]) -> None:
+def _costs_of(config: SystemConfig, symbol: str) -> TransactionCostConfig:
+    """The cost settings of *symbol*'s market. A symbol without a listing is a US stock."""
+    listing = config.execution.listing(symbol)
+    if listing.market == "LONDON":
+        return config.backtest.london_costs[listing.currency]
+    return config.backtest.transaction_costs.get("equities", TransactionCostConfig())
+
+
+def _check_strategies(strategies: Sequence[TradedStrategy]) -> None:
     names = [item.name for item in strategies]
     problems = [f"{name!r} is not a valid name" for name in names if not _is_name(name)]
     problems += [f"{name} is listed twice" for name in sorted({name for name in names if names.count(name) > 1})]
@@ -266,11 +274,6 @@ def _check_strategies(strategies: Sequence[TradedStrategy], price_currencies: Ma
         f"{item.name} works on {item.strategy.timeframe} bars, only '1 day' is possible"
         for item in strategies
         if isinstance(item.strategy, BaseStrategy) and item.strategy.timeframe != "1 day"
-    ]
-    problems += [
-        f"{item.name} trades prices in more than one currency"
-        for item in strategies
-        if len({price_currencies.get(symbol, _USD) for symbol in item.symbols}) > 1
     ]
     problems += [
         f"{item.name} names {symbol} as a symbol that it does not trade, but it trades it"
@@ -376,8 +379,7 @@ class _Run:
         self._initial: dict[str, Decimal] = {}
         self._account = SimulatedAccount([item.name for item in strategies], currencies, rates)
         self._fills = FillRule(config.backtest.default_slippage_bps)
-        costs = config.backtest.transaction_costs.get("equities", TransactionCostConfig())
-        self._commission = CommissionRule(costs)
+        self._commissions = {symbol: CommissionRule(_costs_of(config, symbol)) for symbol in self._bars}
         self._weekly_day = config.execution.weekly_rebalance_day
         self._needed_pct = config.execution.min_fresh_data_pct
         self._bracket_overrides = config.execution.universe_bracket_overrides
@@ -924,7 +926,7 @@ class _Run:
 
     def _enter(self, change: _Change, order: SimulatedOrder, price: Decimal, day: date, *, after_open: bool) -> None:
         signed = order.quantity if order.action == "BUY" else -order.quantity
-        commission = self._commission.commission(order.quantity, price)
+        commission = self._commissions[change.position.symbol].commission(order.quantity, price)
         self._account.open(change.position, signed, price, day, commission)
         if change.brackets is not None:
             change.position.brackets.append(Bracket(order.quantity, *change.brackets, after_open))
@@ -946,7 +948,8 @@ class _Run:
             position.brackets = [Bracket(abs(position.quantity), stop, target)]
 
     def _close(self, position: Position, quantity: Decimal, price: Decimal, day: date, reason: str) -> None:
-        self._account.close(position, quantity, price, day, self._commission.commission(quantity, price), reason)
+        commission = self._commissions[position.symbol].commission(quantity, price)
+        self._account.close(position, quantity, price, day, commission, reason)
 
     # ── The close ────────────────────────────────────────────────────────
 

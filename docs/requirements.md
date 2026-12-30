@@ -238,7 +238,7 @@ Exception: CLI display functions in `src/cli/` and entry point pre-logging boots
 |----|---------|
 | RM-01 | High-water mark drawdown reference |
 | RM-02 | Pre-market gap risk evaluation |
-| RM-03 | Per-strategy position limits (USD + contracts) |
+| RM-03 | Per-strategy position limits (in the base currency, and in contracts) |
 | RM-04 | Portfolio concentration limit (30% default) |
 | RM-05 | Margin monitoring (ExcessLiquidity floor) |
 | RM-06 | Computation time budget enforcement (100ms) |

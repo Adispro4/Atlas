@@ -270,6 +270,22 @@ class TransactionCostConfig(BaseModel):
     maximum_pct: float = Field(default=0.5, ge=0, le=100)
 
 
+def _london_costs() -> dict[Literal["GBP", "USD"], TransactionCostConfig]:
+    """IBKR's fixed prices for shares and ETFs in London with SmartRouting, per order.
+
+    0.05% of the trade value, at least 3.00 GBP or 4.00 USD by the currency of
+    the listing, without a maximum. Source:
+    https://www.interactivebrokers.co.uk/en/pricing/commissions-stocks.php
+    (read 30 December 2026). TWS quoted the same minimum for one VUAG and one
+    CSPX that day. UK stamp duty on purchases of shares is not included; ETFs
+    pay none.
+    """
+    return {
+        "GBP": TransactionCostConfig(model="basis_points", rate=5.0, minimum=3.0, maximum_pct=0.0),
+        "USD": TransactionCostConfig(model="basis_points", rate=5.0, minimum=4.0, maximum_pct=0.0),
+    }
+
+
 class BacktestConfig(BaseModel):
     """Backtesting engine configuration."""
 
@@ -280,6 +296,8 @@ class BacktestConfig(BaseModel):
     oos_split_ratio: float = Field(default=0.3, gt=0, lt=1)
     data_split_method: str = "temporal"
     transaction_costs: dict[str, TransactionCostConfig] = Field(default_factory=dict)
+    london_costs: dict[Literal["GBP", "USD"], TransactionCostConfig] = Field(default_factory=_london_costs)
+    """Costs of symbols that ``execution.listings`` puts in London, by the currency of the listing."""
     evaluation_metrics: list[str] = Field(default_factory=lambda: ["zero_sharpe", "sharpe", "max_drawdown"])
     evaluator_thresholds: dict[str, float] = Field(
         default_factory=lambda: {
@@ -292,6 +310,16 @@ class BacktestConfig(BaseModel):
     rebalance_fixed_cost_usd: float = Field(default=0.0, ge=0.0)
     promotion_min_trades: int = Field(default=1, ge=1)
     """Closed trades that a backtest needs before its strategy can be promoted."""
+
+    @field_validator("london_costs")
+    @classmethod
+    def _validate_both_london_currencies(
+        cls, v: dict[Literal["GBP", "USD"], TransactionCostConfig]
+    ) -> dict[Literal["GBP", "USD"], TransactionCostConfig]:
+        if set(v) != {"GBP", "USD"}:
+            msg = "london_costs needs an entry for GBP and one for USD"
+            raise ValueError(msg)
+        return v
 
     @field_validator("evaluation_metrics")
     @classmethod
