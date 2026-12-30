@@ -80,7 +80,7 @@ def test_a_run_from_options_reports_json_lines_and_saves(
     ]
     assert folder.rows("SELECT COUNT(*) FROM backtest_trades")[0][0] > 0
     assert signal.getsignal(signal.SIGINT) is before
-    assert (folder.root / "logs" / "system.jsonl").exists()
+    assert (folder.root / "logs" / "research.jsonl").exists()
 
 
 def test_a_run_of_several_strategies_from_a_request_file(
