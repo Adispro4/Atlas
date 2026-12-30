@@ -13,12 +13,13 @@ import logging
 import math
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
-from decimal import ROUND_DOWN, Decimal
+from decimal import Decimal
 from typing import TYPE_CHECKING, Any
 
 from src.core.contracts import EquityContract
+from src.core.order_rules import exit_goal, extends_position, to_tick, whole_shares
 from src.core.precision import to_execution_decimal
-from src.execution.orders.execution import OrderResult, to_tick
+from src.execution.orders.execution import OrderResult
 from src.execution.orders.risk import BracketPolicy
 
 
@@ -91,11 +92,6 @@ class Protection:
     entry_order_id: int
 
 
-def whole_shares(quantity: Decimal) -> Decimal:
-    """Round a signed quantity towards zero to whole shares."""
-    return quantity.to_integral_value(rounding=ROUND_DOWN)
-
-
 class PositionChanger:
     """Carries out position changes, one at a time for each strategy and symbol."""
 
@@ -127,7 +123,7 @@ class PositionChanger:
             if change.target == held:
                 logger.debug("No delta: strategy=%s symbol=%s qty=%s", *change.key, held, extra=_DOMAIN)
                 return OrderResult(status="no_delta")
-            if held * change.target >= _ZERO and abs(change.target) > abs(held):
+            if extends_position(held, change.target):
                 return _rejected(change, "would_increase_position") if change.only_reduce else await self._open(change)
             first_order = self._start_exit(change, held)
         return await asyncio.shield(first_order)
@@ -147,7 +143,7 @@ class PositionChanger:
     def _start_exit(self, change: PositionChange, held: Decimal) -> asyncio.Future[OrderResult]:
         """Start the exit procedure and return a future for the outcome of its first order."""
         first_order: asyncio.Future[OrderResult] = asyncio.get_running_loop().create_future()
-        goal = change.target if held * change.target > _ZERO else _ZERO
+        goal = exit_goal(held, change.target)
         # Ask the gate before touching the stop and target: a refused exit leaves them alone.
         gate_result = self._manager.check_risk(
             change, action=_action(goal - held), quantity=abs(goal - held), limit_price=None, is_exit=True

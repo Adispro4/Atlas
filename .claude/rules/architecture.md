@@ -107,6 +107,8 @@ project-root/
 | `config.py` | Pydantic config model, YAML loading, validation (CV-01, CV-02) |
 | `const.py` | System-wide constants, enums not tied to a specific module |
 | `precision.py` | `to_execution_decimal()` and numeric boundary utilities |
+| `order_rules.py` | Prices, size limits, open or exit, and due days: the rules that live trading and the strategy backtest share. Change them here, never in one of the two |
+| `rebalance.py` | Target weights of a universe strategy to orders, shared in the same way |
 | `contracts.py` | Unified contract model (Equity, Future, Option, FX) per CT-01 |
 | `logging.py` | Structured logger setup, dual-storage routing (LG-01) |
 | `errors.py` | Custom exception hierarchy, IBKR error classification table (GW-10) |

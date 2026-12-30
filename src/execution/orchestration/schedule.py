@@ -14,6 +14,7 @@ from zoneinfo import ZoneInfo
 
 from src.core.contracts import EquityContract
 from src.core.errors import IBKRError
+from src.core.order_rules import is_due
 from src.core.waiting import sleep_or_stop, sleep_until
 from src.execution.orders.trading_hours import MARKET_SYMBOL
 
@@ -87,16 +88,8 @@ class MorningSchedule:
         return max(self._past_sessions)
 
     def is_due(self, frequency: str, day: date) -> bool:
-        """Whether strategies with this frequency run on *day*, which is a trading day.
-
-        Weekly means the first session on or after ``weekly_rebalance_day``
-        of that week. Monthly means the first session of the month.
-        """
-        if frequency == "daily":
-            return True
-        weekly_first = day - timedelta(days=day.weekday() - self._weekly_day)
-        first = weekly_first if frequency == "weekly" else day.replace(day=1)
-        return first <= day and not any(first <= session < day for session in self._past_sessions)
+        """Whether strategies with this frequency run on *day*, which is a trading day."""
+        return is_due(frequency, day, weekly_day=self._weekly_day, past_sessions=self._past_sessions)
 
     # ── Times ────────────────────────────────────────────────────────────
 
