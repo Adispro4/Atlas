@@ -187,7 +187,7 @@ def test_brackets_of_a_short_position() -> None:
 
 def test_brackets_work_on_the_day_of_the_entry() -> None:
     assert trades(run(script(want(10)), [FLAT, (100, 101, 89, 95)])) == [("long", 10, 100, 90, "stop_loss")]
-    assert trades(run(script(want(10)), [FLAT, (100, 121, 99, 95)])) == [("long", 10, 100, 120, "take_profit")]
+    assert trades(run(script(want(10)), [FLAT, (100, 121, 94, 95)])) == [("long", 10, 100, 120, "take_profit")]
 
 
 def test_the_high_does_not_count_after_an_entry_during_the_day() -> None:
@@ -475,12 +475,48 @@ def test_a_missing_bar_is_reported_and_nothing_trades() -> None:
     tester = StrategyBacktester(config(), ExchangeRates({}), initial_equity=Decimal(10_000), currencies=["USD"])
     plan = script(want(10), want(20), want(20))
     result = tester.run([TradedStrategy(Scripted("one", plan), 1.0, "X")], {"X": bars}, days, days[1])
-    assert [(gap.symbol, gap.day) for gap in result.missing_bars] == [("X", days[2])]
+    assert [(finding.symbol, finding.day) for finding in result.findings] == [("X", days[2])]
     assert [record.outcome for record in result.signals] == ["submitted", "submitted", "missed", "submitted"]
     assert result.signals[2].reason == f"no daily bar for {days[2]}"
     assert result.signals[1].orders[0].filled_quantity == 0
     assert result.trades == []
     assert result.open_positions[0].quantity == 20
+
+
+def test_the_day_after_a_jump_is_skipped_but_stops_work_on() -> None:
+    crash: Row = (100, 100, 60, 61)
+    rows = [FLAT, FLAT, FLAT, crash, (61, 62, 60, 61), (61, 62, 60, 61)]
+    days = weekdays(6)
+
+    def plan(data: pd.DataFrame) -> dict[str, Any]:
+        close = data["close"].iloc[-1]
+        return want(10, stop=close * 0.9, target=close * 1.2)
+
+    def trade(accepted: list[tuple[str, date]]) -> StrategyBacktestResult:
+        tester = StrategyBacktester(config(), ExchangeRates({}), initial_equity=Decimal(10_000), currencies=["USD"])
+        item = TradedStrategy(Scripted("one", plan), 1.0, "X")
+        return tester.run([item], {"X": frame(rows, days)}, days, days[1], accepted_jumps=accepted)
+
+    result = trade([])
+    assert [(finding.day, finding.kind) for finding in result.findings] == [(days[3], "jump")]
+    assert [record.outcome for record in result.signals] == ["submitted", "no_delta", "no_delta", "missed", "submitted"]
+    assert result.signals[3].reason == (
+        f"daily bars to check: X moved by -40% on {days[3]}, and more than 25% may be wrong data"
+    )
+    assert (result.trades[0].exit_day, result.trades[0].exit_reason) == (days[3], "stop_loss")
+
+    assert [record.outcome for record in trade([("X", days[3])]).signals][3] == "submitted"
+
+
+def test_one_symbol_with_a_jump_stops_the_whole_basket() -> None:
+    rows: dict[str, list[Row]] = {"X": [FLAT] * 4, "Y": [FLAT, FLAT, (100, 140, 100, 140), FLAT], "Z": [FLAT] * 4}
+    result = run_basket(Basket({"X": 0.5}, {"X": 0.2}), rows)
+    assert [(record.symbol, record.outcome) for record in result.signals] == [
+        ("X", "submitted"),
+        ("X", "submitted"),
+        (None, "missed"),
+    ]
+    assert "Y moved by +40%" in str(result.signals[2].reason)
 
 
 # ── Costs, currencies, limits of the account ─────────────────────────────────

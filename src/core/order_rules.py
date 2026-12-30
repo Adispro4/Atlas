@@ -27,6 +27,7 @@ __all__: list[str] = [
     "extends_position",
     "is_due",
     "largest_size",
+    "new_sessions",
     "price_is_acceptable",
     "to_tick",
     "whole_shares",
@@ -130,3 +131,14 @@ def is_due(frequency: str, day: date, *, weekly_day: int, past_sessions: Collect
     weekly_first = day - timedelta(days=day.weekday() - weekly_day)
     first = weekly_first if frequency == "weekly" else day.replace(day=1)
     return first <= day and not any(first <= session < day for session in past_sessions)
+
+
+def new_sessions(frequency: str, day: date, *, weekly_day: int, past_sessions: Collection[date]) -> list[date]:
+    """Sessions whose bars a strategy sees for the first time on *day*, on which it is due."""
+    if frequency == "daily":
+        return sorted(past_sessions)[-1:]
+    if frequency == "weekly":
+        first = day - timedelta(days=day.weekday() - weekly_day + 7)
+    else:
+        first = (day.replace(day=1) - timedelta(days=1)).replace(day=1)
+    return sorted(session for session in past_sessions if session >= first)

@@ -16,12 +16,12 @@ from datetime import timedelta
 from decimal import Decimal
 from typing import TYPE_CHECKING
 
-import numpy as np
 import pandas as pd
 from pydantic import ValidationError
 
 from src.backtest.daily_fills import CommissionRule, DayBar, FillRule
 from src.backtest.simulated_account import Bracket, SimulatedAccount
+from src.core.bar_checks import BarChecker, describe, usable_bars
 from src.core.config import TransactionCostConfig
 from src.core.const import EXTRA_BARS, NAME_MAX_LENGTH, NAME_PATTERN
 from src.core.errors import StrategyBacktestError
@@ -34,6 +34,7 @@ from src.core.order_rules import (
     extends_position,
     is_due,
     largest_size,
+    new_sessions,
     price_is_acceptable,
     to_tick,
     whole_shares,
@@ -47,18 +48,18 @@ from src.strategy.universe_rules import atr_bracket_of, atr_bracket_prices, with
 
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Mapping, Sequence
+    from collections.abc import Callable, Iterable, Mapping, Sequence
     from datetime import date
     from typing import Literal
 
     from src.backtest.simulated_account import ClosedTrade, Position, StrategyDay
+    from src.core.bar_checks import AcceptedJumps, BarFinding
     from src.core.config import SystemConfig
     from src.core.currency import ExchangeRates
     from src.core.rebalance import DeltaOrder
 
 
 __all__: list[str] = [
-    "MissingBar",
     "PortfolioDay",
     "SignalRecord",
     "SimulatedOrder",
@@ -149,14 +150,6 @@ class PortfolioDay:
     cost: Decimal
 
 
-@dataclass(frozen=True)
-class MissingBar:
-    """A session for which a symbol has no usable bar, so that it did not trade."""
-
-    symbol: str
-    day: date
-
-
 @dataclass
 class StrategyBacktestResult:
     """Everything that a run found out."""
@@ -168,7 +161,8 @@ class StrategyBacktestResult:
     trades: list[ClosedTrade] = field(default_factory=list)
     signals: list[SignalRecord] = field(default_factory=list)
     open_positions: list[Position] = field(default_factory=list)
-    missing_bars: list[MissingBar] = field(default_factory=list)
+    findings: list[BarFinding] = field(default_factory=list)
+    """What is wrong or unusual in the bars, also before the first day. Strategies skipped the day after."""
     loss_limit_day: date | None = None
     """First day on which live would have reached the daily loss limit, judged on closes."""
     kill_switch_day: date | None = None
@@ -204,6 +198,7 @@ class StrategyBacktester:
         start: date,
         on_progress: Callable[[date], bool] | None = None,
         price_currencies: Mapping[str, str] | None = None,
+        accepted_jumps: AcceptedJumps = (),
     ) -> StrategyBacktestResult:
         """Trade from *start* to the last of *sessions*.
 
@@ -212,16 +207,19 @@ class StrategyBacktester:
         the daily bars of each symbol with a UTC index, *sessions* all days on
         which the exchange was open, also before *start*. *on_progress* is
         called after each day and stops the run by returning ``False``.
-        *price_currencies* names the symbols whose prices are not in USD.
+        *price_currencies* names the symbols whose prices are not in USD,
+        *accepted_jumps* the price jumps that are real.
 
         Raises ``StrategyBacktestError`` if a strategy fails, and
         ``MissingRateError`` if there is no exchange rate for a day.
         """
         price_currencies = price_currencies or {}
         _check_strategies(strategies, price_currencies)
+        checker = BarChecker(self._config.data, lambda: accepted_jumps)
         run = _Run(
             self._config, self._rates, self._initial_equity, self._currencies, strategies, bars, price_currencies
         )
+        run.check_bars({symbol: checker.findings(symbol, bars[symbol], sessions) for symbol in run.symbols})
         first = next((index for index, day in enumerate(sessions) if day >= start), len(sessions))
         for index in range(first, len(sessions)):
             run.trade_day(sessions[index], sessions[max(index - _RECENT_SESSIONS, 0) : index])
@@ -261,11 +259,8 @@ class _Bars:
     """The usable daily bars of one symbol."""
 
     def __init__(self, frame: pd.DataFrame) -> None:
-        columns = frame[[*_PRICES, "volume"]].astype("float64")
-        finite = np.isfinite(columns).all(axis=1)
-        self._frame = columns[finite & (columns["close"] > 0) & (columns["volume"] >= 0)].sort_index()
+        self._frame = usable_bars(frame)
         self._frame.index = pd.DatetimeIndex(self._frame.index).as_unit("ns").rename("timestamp")
-        self._frame["synthetic"] = False
         self.days = [stamp.date() for stamp in self._frame.index]
         self._row = {day: row for row, day in enumerate(self.days)}
         self._by_day = {
@@ -354,6 +349,18 @@ class _Run:
         """At the last close."""
         self._highest_equity = initial_equity
         self.result = StrategyBacktestResult(currencies)
+        self._findings: dict[str, dict[date, BarFinding]] = {}
+
+    @property
+    def symbols(self) -> list[str]:
+        """Everything that the strategies trade."""
+        return list(self._bars)
+
+    def check_bars(self, findings: Mapping[str, Sequence[BarFinding]]) -> None:
+        """Let strategies skip the day after each of these *findings* by symbol."""
+        self._findings = {symbol: {finding.day: finding for finding in found} for symbol, found in findings.items()}
+        every_one = [finding for found in findings.values() for finding in found]
+        self.result.findings = sorted(every_one, key=lambda finding: (finding.day, finding.symbol))
 
     # ── One day ──────────────────────────────────────────────────────────
 
@@ -373,7 +380,7 @@ class _Run:
         waiting: list[_WaitingBuys] = []
         for item in due:
             if isinstance(item.strategy, BaseStrategy):
-                self._decide(item.strategy, item.symbol, day, past_sessions, changes)
+                self._decide(item, item.strategy, day, past_sessions, changes)
         for item in due:
             if isinstance(item.strategy, BaseUniverseStrategy):
                 self._rebalance(item, item.strategy, day, past_sessions, changes, waiting)
@@ -390,13 +397,14 @@ class _Run:
 
     def _decide(
         self,
+        item: TradedStrategy,
         strategy: BaseStrategy,
-        symbol: str,
         day: date,
         past_sessions: Sequence[date],
         changes: list[_Change],
     ) -> None:
         """Call the strategy and make its first order, if it wants a change."""
+        symbol = item.symbol
         record = self._record(day, strategy.name, symbol, "missed")
         newest = past_sessions[-1] if past_sessions else None
         frame = self._bars[symbol].up_to(newest, strategy.min_warmup_bars + EXTRA_BARS) if newest else None
@@ -405,6 +413,9 @@ class _Run:
             return
         if len(frame) < strategy.min_warmup_bars:
             record.reason = f"it needs {strategy.min_warmup_bars} daily bars and there are {len(frame)}"
+            return
+        if findings := self._new_findings(item, [symbol], day, past_sessions):
+            record.reason = describe(findings)
             return
         last_close = to_execution_decimal(float(frame["close"].iloc[-1]))
         self._marks[symbol] = record.last_close = last_close
@@ -432,6 +443,18 @@ class _Run:
             ),
         )
         self._send(change, newest, changes)
+
+    def _new_findings(
+        self, item: TradedStrategy, symbols: Iterable[str], day: date, past_sessions: Sequence[date]
+    ) -> list[BarFinding]:
+        """What is wrong with the bars that the strategy sees for the first time."""
+        sessions = new_sessions(item.frequency, day, weekly_day=self._weekly_day, past_sessions=past_sessions)
+        return [
+            self._findings[symbol][session]
+            for symbol in symbols
+            for session in sessions
+            if session in self._findings[symbol]
+        ]
 
     def _record(self, day: date, strategy: str, symbol: str | None, outcome: str) -> SignalRecord:
         record = SignalRecord(day, strategy, symbol, outcome)
@@ -461,6 +484,9 @@ class _Run:
                 f"only {len(frames)} of {len(item.symbols)} symbols have the close of {newest}, "
                 f"and it needs {self._needed_pct:.0f}%"
             )
+            return
+        if findings := self._new_findings(item, frames, day, past_sessions):
+            self._record(day, item.name, None, "missed").reason = describe(findings)
             return
         closes = {symbol: float(frame["close"].iloc[-1]) for symbol, frame in frames.items()}
         self._marks |= {symbol: to_execution_decimal(close) for symbol, close in closes.items()}
@@ -658,11 +684,6 @@ class _Run:
 
     def _trade_at_open(self, day: date, rates_of: date, changes: list[_Change], waiting: list[_WaitingBuys]) -> None:
         bars = {symbol: bars.on(day) for symbol, bars in self._bars.items()}
-        self.result.missing_bars += [
-            MissingBar(symbol, day)
-            for symbol, bar in bars.items()
-            if bar is None and self._bars[symbol].days and self._bars[symbol].days[0] < day
-        ]
         held = {position.symbol for position in self._account.positions}
         value_before = self._account.value(self._marks)
 

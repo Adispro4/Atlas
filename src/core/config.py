@@ -694,6 +694,12 @@ class DataConfig(BaseModel):
     base_bar_interval: str = "5 mins"
     aggregation_targets: list[str] = Field(default_factory=list)
 
+    max_daily_move_pct: float = Field(default=25.0, gt=0.0)
+    """A daily bar further than this from the close before counts as wrong until Adam accepts it."""
+
+    max_daily_move_pct_by_symbol: dict[str, Annotated[float, Field(gt=0.0)]] = Field(default_factory=dict)
+    """Limits of single symbols that move more, or less, than others."""
+
 
 class StressTestScenarioConfig(BaseModel):
     """A single named stress test scenario from config.yaml.

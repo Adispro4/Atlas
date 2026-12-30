@@ -7,6 +7,7 @@ from typing import TYPE_CHECKING, Any
 
 import pytest
 
+from src.data.historical.accepted_jumps import accept_jump
 from src.execution.orders import position_changes
 from tests.e2e.harness import signal
 
@@ -151,6 +152,50 @@ def test_entry_that_misses_lapses_and_the_strategy_decides_again(harness: Harnes
 
     assert harness.run(script) == 0
     assert plan.days == [MONDAY, date(2026, 12, 29), date(2026, 12, 30)]
+    harness.assert_consistent()
+
+
+@pytest.mark.parametrize("accepted", [False, True])
+def test_no_trade_on_the_close_of_a_jump_unless_it_is_marked_as_real(harness: Harness, accepted: bool) -> None:
+    """The position stays, with its stop-loss and target, and the next good day counts again."""
+    plan = _Plan(10, stop=50.0, goal=200.0)
+    _start(harness, plan)
+    if accepted:
+        accept_jump(harness.folder / "research/strategy_registry.sqlite", "AAPL", date(2026, 12, 29))
+
+    async def script(atlas: Atlas) -> None:
+        await atlas.started()
+        await atlas.until(lambda: len(harness.broker.sent) == 3, "the entry orders")
+        harness.set_time("2026-12-29T09:30:00")
+        harness.broker.open_market(AAPL=100.0)
+        await atlas.until(lambda: atlas.held("trend", "AAPL") == 10, "the entry")
+        harness.broker.close_market()
+        await atlas.settle()
+
+        plan.target = 20
+        harness.broker.add_history("AAPL", [*[100.0] * 59, 140.0], date(2026, 12, 29))
+        harness.set_time("2026-12-30T09:00:00")
+        await atlas.until(lambda: len(harness.rows("audit", "SELECT 1 FROM strategy_signals")) == 2, "the second run")
+        await atlas.settle()
+        assert len(harness.broker.sent) == (6 if accepted else 3)
+        assert len(harness.broker.working_orders()) == (5 if accepted else 2)
+
+        harness.broker.add_history("AAPL", [*[100.0] * 58, 140.0, 140.0], date(2026, 12, 30))
+        harness.set_time("2026-12-30T09:30:00")
+        harness.broker.open_market(AAPL=140.0)
+        await atlas.until(lambda: atlas.held("trend", "AAPL") == (20 if accepted else 10), "the open")
+        harness.broker.close_market()
+        await atlas.settle()
+        harness.set_time("2026-12-31T09:00:00")
+        await atlas.until(lambda: len(harness.rows("audit", "SELECT 1 FROM strategy_signals")) == 3, "the third run")
+        await atlas.settle()
+        await atlas.stop()
+
+    assert harness.run(script) == 0
+    outcomes = harness.rows("audit", "SELECT outcome, reason FROM strategy_signals ORDER BY id")
+    expected = ["submitted", "submitted", "no_delta"] if accepted else ["submitted", "missed", "submitted"]
+    assert [outcome for outcome, _reason in outcomes] == expected
+    assert accepted or "AAPL moved by +41% on 2026-12-29" in outcomes[1][1]
     harness.assert_consistent()
 
 

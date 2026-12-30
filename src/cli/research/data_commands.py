@@ -327,6 +327,29 @@ def _cmd_rates(args: argparse.Namespace, config: SystemConfig) -> int:
     return 0
 
 
+def _cmd_accept_jump(args: argparse.Namespace, config: SystemConfig) -> int:
+    """Mark a price jump as real, or take the mark back. Returns the exit code."""
+    import sqlite3
+
+    from src.data.historical.accepted_jumps import accept_jump, withdraw_jump
+
+    day = _parse_date(args.day, "day").date()
+    database = Path(config.storage.strategy_registry_db)
+    try:
+        if args.withdraw:
+            if not withdraw_jump(database, args.symbol, day):
+                logger.error("No jump of %s on %s was marked as real", args.symbol, day, extra=_DOMAIN)
+                return 1
+            logger.info("The jump of %s on %s is no longer marked as real", args.symbol, day, extra=_DOMAIN)
+        else:
+            accept_jump(database, args.symbol, day)
+            logger.info("The jump of %s on %s is marked as real", args.symbol, day, extra=_DOMAIN)
+    except (sqlite3.Error, OSError) as exc:
+        logger.error("Cannot save the mark in %s: %s", database, exc, extra=_DOMAIN)
+        return 1
+    return 0
+
+
 def _cmd_update(args: argparse.Namespace, config: SystemConfig) -> int:
     """Execute the update subcommand — extend all tracked contracts to today.
 

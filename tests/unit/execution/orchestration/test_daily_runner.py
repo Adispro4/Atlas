@@ -6,14 +6,15 @@ import asyncio
 from datetime import UTC, date, datetime, timedelta
 from types import SimpleNamespace
 from typing import Any
-from unittest.mock import MagicMock
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 import time_machine
 from hypothesis import given
 from hypothesis import strategies as st
 
-from src.core.config import InstrumentConfig
+from src.core.bar_checks import BarChecker
+from src.core.config import DataConfig, InstrumentConfig
 from src.core.const import EXTRA_BARS
 from src.core.contracts import EquityContract
 from src.core.errors import IBKRError
@@ -55,10 +56,11 @@ def _strategy(name: str = "trend", symbol: str = "AAPL", warmup: int = 5) -> Any
     return SimpleNamespace(name=name, instrument=instrument, min_warmup_bars=warmup, bars_delivered=0)
 
 
-def _run(requests: _Requests, *strategies: Any, tries: int = 3) -> tuple[list[Any], MagicMock]:
+def _run(requests: _Requests, *strategies: Any, tries: int = 3, notifier: Any = None) -> tuple[list[Any], MagicMock]:
     """Run one morning. Returns the calls to the strategies, and the state database."""
     morning = MagicMock(last_session=LAST_SESSION)
     morning.is_past_deadline.return_value = False
+    morning.new_sessions.return_value = [LAST_SESSION]
     morning.can_retry.side_effect = [True] * (tries - 1) + [False]
     state = MagicMock()
     runner = DailyRunner(
@@ -68,6 +70,8 @@ def _run(requests: _Requests, *strategies: Any, tries: int = 3) -> tuple[list[An
         prices=MagicMock(),
         state_persistence=state,
         instruments={},
+        checker=BarChecker(DataConfig(), frozenset),
+        notifier=notifier,
     )
     calls: list[Any] = []
 
@@ -126,6 +130,25 @@ def test_strategy_without_the_last_close_sends_nothing(caplog: pytest.LogCapture
     assert any(r.levelname == "CRITICAL" and "sends no order" in r.getMessage() for r in caplog.records)
 
 
+def test_strategy_skips_the_day_after_a_jump_and_reports_it() -> None:
+    bars = [*_bars(100, newest=LAST_SESSION - timedelta(days=1)), _bar(LAST_SESSION, 50.0)]
+    notifier = MagicMock(send_alert=AsyncMock())
+    calls, state = _run(_Requests(bars), _strategy(), notifier=notifier)
+    assert calls == []
+    state.record_run.assert_not_called()
+    reason = "daily bars to check: AAPL moved by -50% on 2026-12-28, and more than 25% may be wrong data"
+    state.history.record_signal.assert_called_once_with("trend", "missed", reason=reason, symbol="AAPL")
+    severity, event, message, strategy = notifier.send_alert.await_args.args
+    assert (severity, event, strategy) == ("CRITICAL", "strategy_skipped", "trend")
+    assert message.endswith(reason)
+
+
+def test_an_older_jump_does_not_stop_a_strategy() -> None:
+    halved = [_bar(bar["timestamp"].date(), 50.0) for bar in _bars(100)[:-5]]
+    bars = [*halved, *_bars(5)]
+    assert len(_run(_Requests(bars), _strategy())[0]) == 1
+
+
 def test_strategies_on_one_symbol_share_one_download() -> None:
     requests = _Requests(_bars(100))
     calls, _state = _run(requests, _strategy("one"), _strategy("two"))
@@ -174,6 +197,7 @@ def test_find_instrument(answers: list[Any], found: bool) -> None:
         prices=MagicMock(),
         state_persistence=MagicMock(),
         instruments={"trend": InstrumentConfig(symbol="AAPL")},
+        checker=MagicMock(),
     )
     with time_machine.travel("2026-12-29T14:00:00Z", tick=False):
         instrument = asyncio.run(runner.find_instrument("trend", asyncio.Event()))

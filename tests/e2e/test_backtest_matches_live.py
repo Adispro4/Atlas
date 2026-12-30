@@ -88,6 +88,10 @@ UNIVERSES = {
 """Symbols, schedule and weight. ``guarded`` has a stop-loss and target for each entry."""
 
 SHARED = {"KO", "MCD"}
+JUMP = ("PG", HISTORY + 12)
+GAP = ("NKE", HISTORY + 22)
+"""Symbol and session of the bars that a strategy must not act on."""
+
 SYMBOLS = sorted(
     {symbol for symbol, _, _ in STRATEGIES.values()} | {s for names, _, _ in UNIVERSES.values() for s in names}
 )
@@ -99,7 +103,10 @@ def _sessions(count: int) -> list[date]:
 
 
 def _market(seed: int, count: int) -> Market:
-    """Random prices and wishes. Bars are too narrow to reach the stop and the target of one entry."""
+    """Random prices and wishes. Bars are too narrow to reach the stop and the target of one entry.
+
+    One symbol has a session without a bar, and another moves by a third in a day.
+    """
     dice = random.Random(seed)  # noqa: S311 — not a secret
     days = _sessions(HISTORY + count)
     bars: dict[str, list[Bar]] = {}
@@ -107,7 +114,9 @@ def _market(seed: int, count: int) -> Market:
     for symbol in SYMBOLS:
         close = dice.uniform(60, 140)
         rows: list[Bar] = []
-        for day in days:
+        for number, day in enumerate(days):
+            if (symbol, number) == JUMP:
+                close *= 1.4
             open_ = close * dice.choice([1.0, dice.uniform(0.985, 1.015), dice.uniform(0.95, 1.05)])
             close = open_ * dice.uniform(0.97, 1.03)
             high = max(open_, close) * dice.uniform(1.0, 1.02)
@@ -125,6 +134,10 @@ def _market(seed: int, count: int) -> Market:
             else:
                 wishes[name][day] = _portfolio(dice, {symbol: bars[symbol][number][4] for symbol in symbols})
     return Market(days, bars, wishes)
+
+
+def _without_gap(symbol: str, rows: list[Bar]) -> list[Bar]:
+    return [row for number, row in enumerate(rows) if (symbol, number) != GAP]
 
 
 def _portfolio(dice: random.Random, closes: dict[str, float]) -> dict[str, Any]:
@@ -167,9 +180,10 @@ def _trade_live(harness: Harness, market: Market) -> Records:
     async def script(atlas: Atlas) -> None:
         await atlas.started()
         for number, day in enumerate(trading_days, start=HISTORY):
+            today = {symbol: rows[number] for symbol, rows in market.bars.items() if (symbol, number) != GAP}
             for symbol, rows in market.bars.items():
-                broker.bars[symbol] = rows[:number]
-                broker.prices[symbol] = rows[number - 1][4]
+                broker.bars[symbol] = _without_gap(symbol, rows[:number])
+                broker.prices[symbol] = broker.bars[symbol][-1][4]
             await _refresh_equity(atlas)
             harness.set_time(f"{day}T09:00:00")
             new_week = market.days[number - 1].isocalendar()[1] != day.isocalendar()[1]
@@ -179,10 +193,10 @@ def _trade_live(harness: Harness, market: Market) -> Records:
             await atlas.until(lambda day=day, due=due: _answered(harness, day) >= due, f"the run of {day}")
             await _quiet(harness, atlas, before_open=True)
             harness.set_time(f"{day}T09:30:01")
-            broker.open_market(**{symbol: rows[number][1] for symbol, rows in market.bars.items()})
+            broker.open_market(**{symbol: bar[1] for symbol, bar in today.items()})
             await _quiet(harness, atlas)
-            for symbol, rows in market.bars.items():
-                await _walk(harness, atlas, symbol, rows[number])
+            for symbol, bar in today.items():
+                await _walk(harness, atlas, symbol, bar)
             harness.set_time(f"{day}T16:00:01")
             broker.close_market()
             broker.send_marks()
@@ -322,7 +336,8 @@ def _trade_backtest(harness: Harness, market: Market) -> tuple[Records, Strategy
     ]
     items += [TradedStrategy(_SameUniverse(name, market.plan(name)), UNIVERSES[name][2]) for name in UNIVERSES]
     frames = {}
-    for symbol, rows in market.bars.items():
+    for symbol, every_row in market.bars.items():
+        rows = _without_gap(symbol, every_row)
         index = pd.DatetimeIndex([datetime(row[0].year, row[0].month, row[0].day, tzinfo=UTC) for row in rows])
         columns = ["open", "high", "low", "close", "volume"]
         frames[symbol] = pd.DataFrame([row[1:] for row in rows], columns=columns, index=index)
@@ -390,6 +405,9 @@ def test_backtest_and_live_make_the_same_trades(harness: Harness, seed: int) -> 
     # The scenario is worth something only if it covers the cases that matter.
     reasons = {record.reason for record in result.signals}
     assert {"concentration_limit", "price_cap_exceeded", "insufficient_capital"} <= reasons
+    assert [(finding.symbol, finding.kind) for finding in result.findings] == [(JUMP[0], "jump"), (GAP[0], "missing")]
+    skipped = [record.strategy for record in result.signals if "daily bars to check" in str(record.reason)]
+    assert skipped == ["rotate", "guarded"]
     assert {trade.exit_reason for trade in result.trades} == {"signal", "reversal", "stop_loss", "take_profit"}
     assert {trade.side for trade in result.trades} == {"long", "short"}
 

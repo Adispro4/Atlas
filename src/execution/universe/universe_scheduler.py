@@ -15,7 +15,6 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import logging
-import math
 import time
 import uuid
 from copy import deepcopy
@@ -29,6 +28,7 @@ from zoneinfo import ZoneInfo
 import numpy as np
 from pydantic import ValidationError as _PydanticValidationError
 
+from src.core.bar_checks import BarFinding, describe, scale_change, usable_bars
 from src.core.const import EXTRA_BARS
 from src.core.errors import ConfigurationError, IBKRConnectionError, IBKRError, PrecisionError, StateTransitionError
 from src.core.order_rules import affordable_shares
@@ -41,8 +41,11 @@ from src.strategy.universe_rules import atr_bracket_of, atr_bracket_prices, with
 
 
 if TYPE_CHECKING:
+    from collections.abc import Iterable
+
     import pandas as pd
 
+    from src.core.bar_checks import BarChecker
     from src.core.context import LiveContext
     from src.core.types import NotifierProtocol
     from src.data.historical.parquet_store import ParquetStore
@@ -115,6 +118,9 @@ _DAILY_BAR_FINAL_ET = datetime_time(16, 15)
 """From then on, the daily bar of the current day counts as complete."""
 
 _MAX_GAP_DAYS = 365
+
+_OVERLAP_DAYS = 7
+"""Asked for again with the missing days, to see whether IBKR has adjusted the prices for a split."""
 
 
 def _parse_bar_date(text: str) -> datetime | None:
@@ -204,6 +210,17 @@ def _validate_bar(df: pd.DataFrame, symbol: str) -> bool:
         return False
 
     return True
+
+
+def _with_older_bars(stored: pd.DataFrame, received: pd.DataFrame, factor: float) -> pd.DataFrame:
+    """*received*, preceded by the *stored* bars that are older, on the new scale."""
+    import pandas as pd
+
+    older = stored[stored.index < received.index[0]]
+    prices = ["open", "high", "low", "close"]
+    older = older.assign(**{column: older[column] * factor for column in prices}, volume=older["volume"] / factor)
+    synthetic = older["synthetic"].eq(True) if "synthetic" in older.columns else False
+    return pd.concat([older.assign(synthetic=synthetic), received.assign(synthetic=False)])
 
 
 # ─── Layer 3: EODRefreshTask ────────────────────────────────────────────────
@@ -556,12 +573,12 @@ class EODRefreshTask:
             return self._write_bars(bars, symbol, sec_type)
 
     def _missing_duration(self, symbol: str, sec_type: str) -> str:
-        """How far back to ask, so that days without a refresh leave no gap."""
+        """How far back to ask, so that days without a refresh leave no gap and some known days come again."""
         stored = self._parquet_store.read(symbol, sec_type, "1 day")
         if stored is None or stored.empty:
             return "1 D"
         days = (datetime.now(UTC).date() - stored.index[-1].date()).days
-        return f"{min(max(days, 1), _MAX_GAP_DAYS)} D"
+        return f"{min(max(days, 1) + _OVERLAP_DAYS, _MAX_GAP_DAYS)} D"
 
     async def _collect_response(
         self,
@@ -662,6 +679,12 @@ class EODRefreshTask:
         df.index.name = "timestamp"
 
         if not _validate_bar(df, symbol):
+            return False
+
+        stored = self._parquet_store.read(symbol, sec_type, "1 day")
+        if stored is not None and scale_change(stored, df) is not None:
+            # The next morning's run downloads the whole history again and reports the split.
+            logger.warning("EOD refresh: %s looks split, so its new bars are not stored", symbol, extra=_DATA_DOMAIN)
             return False
 
         try:
@@ -846,6 +869,7 @@ class UniverseRebalanceScheduler:
         prices: PriceBook,
         equity_provider: DrawdownMonitor,
         kill_switch_event: asyncio.Event,
+        checker: BarChecker,
         notifier: NotifierProtocol | None = None,
         portfolio_risk_policy: PortfolioRiskPolicy | None = None,
         theoretical_monitor: TheoreticalPerformanceMonitor | None = None,
@@ -861,6 +885,9 @@ class UniverseRebalanceScheduler:
         self._prices = prices
         self._equity_provider = equity_provider
         self._kill_switch_event = kill_switch_event
+        self._checker = checker
+        self._splits: dict[tuple[str, date], BarFinding] = {}
+        """Splits by symbol and the morning on which they were noticed."""
         self._notifier = notifier
         self._portfolio_risk_policy = portfolio_risk_policy
         self._theoretical_monitor = theoretical_monitor
@@ -1121,7 +1148,8 @@ class UniverseRebalanceScheduler:
 
         Downloads what is missing and asks again for bars that are late.
         Returns ``None`` if too few symbols have the last close, because the
-        strategy would then rank an incomplete universe.
+        strategy would then rank an incomplete universe, and if the bars of
+        one symbol look wrong.
         """
         symbols, warmup = strategy.universe_symbols, strategy.min_warmup_bars
         needed_pct = self._context.config.execution.min_fresh_data_pct
@@ -1152,41 +1180,49 @@ class UniverseRebalanceScheduler:
                 missing,
                 extra=_DOMAIN,
             )
-        if enough:
+        findings = self._check_bars(strategy, data, day) if enough else []
+        if enough and not findings:
             return data
-        message = (
-            f"Universe strategy {strategy.name} does not rebalance on {day}: only {len(data)} of {len(symbols)} "
-            f"symbols have the close of {self._schedule.last_session}, and it needs {needed_pct:.0f}%"
+        reason = (
+            describe(findings)
+            if findings
+            else f"only {len(data)} of {len(symbols)} symbols have the close of {self._schedule.last_session}, "
+            f"and it needs {needed_pct:.0f}%"
         )
+        message = f"Universe strategy {strategy.name} does not rebalance on {day}: {reason}"
         logger.critical(message, extra=_DOMAIN)
-        self._record(strategy, "missed", reason=message)
+        self._record(strategy, "missed", reason=reason)
         if self._notifier is not None:
             with contextlib.suppress(OSError, RuntimeError, TypeError, AttributeError):
                 await self._notifier.send_alert("CRITICAL", "rebalance_skipped", message, strategy.name)
         return None
 
+    def _check_bars(self, strategy: _ActiveUniverseStrategy, symbols: Iterable[str], day: date) -> list[BarFinding]:
+        """What is wrong with the bars that are new to *strategy*, of the *symbols* that it would rank."""
+        sessions = self._schedule.new_sessions(strategy.rebalance_frequency, day)
+        findings = [self._splits[symbol, day] for symbol in strategy.universe_symbols if (symbol, day) in self._splits]
+        for symbol in symbols:
+            stored = self._parquet_store.read(symbol, "STK", "1 day")
+            if stored is not None:
+                findings += self._checker.findings(symbol, stored, sessions)
+        return findings
+
     def _completed_bars(self, symbol: str, warmup: int, day: date) -> pd.DataFrame | None:
-        """Stored bars before *day*, or ``None`` if they are too few or lack the last session."""
+        """Stored usable bars before *day*, or ``None`` if they are too few or lack the last session."""
         stored = self._parquet_store.read(symbol, "STK", "1 day")
         if stored is None or stored.empty:
             return None
-        bars = stored[stored.index < datetime(day.year, day.month, day.day, tzinfo=UTC)]
+        bars = usable_bars(stored[stored.index < datetime(day.year, day.month, day.day, tzinfo=UTC)])
         if len(bars) < warmup or bars.index[-1].date() != self._schedule.last_session:
             return None
-        close = float(bars["close"].iloc[-1])
-        if not (math.isfinite(close) and close > 0):
-            return None
-        bars = bars.iloc[-(warmup + EXTRA_BARS) :]  # the same number as in a backtest, however much is stored
-        if "synthetic" in bars.columns:  # downloads after the first have no such column
-            bars = bars.assign(synthetic=bars["synthetic"].eq(True))
-        return bars
+        return bars.iloc[-(warmup + EXTRA_BARS) :]  # the same number as in a backtest, however much is stored
 
     async def _download(self, symbols: list[str], warmup: int, day: date, shutdown_event: asyncio.Event) -> None:
-        """Bring the stored daily bars of *symbols* up to date, while there is time before the deadline."""
-        import pandas as pd
+        """Bring the stored daily bars of *symbols* up to date, while there is time before the deadline.
 
-        from src.core.contracts import EquityContract
-
+        If IBKR has adjusted the prices for a split, the whole history is
+        replaced, because old and new bars would be on different scales.
+        """
         for symbol in symbols:
             if not self._schedule.can_retry() or self._kill_switch_event.is_set() or shutdown_event.is_set():
                 return
@@ -1194,20 +1230,36 @@ class UniverseRebalanceScheduler:
             sessions = warmup + EXTRA_BARS
             if stored is not None and len(stored) >= warmup:
                 sessions = max((day - stored.index[-1].date()).days, 1)
-            try:
-                bars = await self._requests.daily_bars(EquityContract(symbol=symbol).to_ibapi_contract(), sessions)
-            except (IBKRError, TimeoutError) as exc:
-                logger.warning("No daily bars of %s yet: %s", symbol, exc or "no answer", extra=_DATA_DOMAIN)
-                continue
-            frame = pd.DataFrame([bar for bar in bars if bar["timestamp"].date() < day])
-            if frame.empty:
-                continue
-            frame = frame.set_index("timestamp")[["open", "high", "low", "close", "volume"]]
-            if _validate_bar(frame, symbol):
+            frame = await self._request_bars(symbol, sessions, day)
+            if stored is not None and frame is not None and (factor := scale_change(stored, frame)) is not None:
+                text = f"IBKR's prices of {symbol} are now {factor:.4g} times the stored ones, which points to a split"
+                logger.warning("%s. Downloading the whole history again.", text, extra=_DATA_DOMAIN)
+                self._splits[symbol, day] = BarFinding(symbol, frame.index[-1].date(), "split", text)
+                frame = await self._request_bars(symbol, max(len(stored), warmup + EXTRA_BARS), day)
+                if frame is not None:
+                    frame = _with_older_bars(stored, frame, factor)
+            if frame is not None:
                 try:
                     self._parquet_store.write(frame, symbol, "STK", "1 day")
                 except (OSError, ValueError):
                     logger.exception("Could not store the daily bars of %s", symbol, extra=_DATA_DOMAIN)
+
+    async def _request_bars(self, symbol: str, sessions: int, day: date) -> pd.DataFrame | None:
+        """Valid daily bars before *day* from IBKR, or ``None``."""
+        import pandas as pd
+
+        from src.core.contracts import EquityContract
+
+        try:
+            bars = await self._requests.daily_bars(EquityContract(symbol=symbol).to_ibapi_contract(), sessions)
+        except (IBKRError, TimeoutError) as exc:
+            logger.warning("No daily bars of %s yet: %s", symbol, exc or "no answer", extra=_DATA_DOMAIN)
+            return None
+        frame = pd.DataFrame([bar for bar in bars if bar["timestamp"].date() < day])
+        if frame.empty:
+            return None
+        frame = frame.set_index("timestamp")[["open", "high", "low", "close", "volume"]]
+        return frame if _validate_bar(frame, symbol) else None
 
     # ── Signal generation ────────────────────────────────────────────────
 

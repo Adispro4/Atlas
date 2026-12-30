@@ -109,6 +109,7 @@ project-root/
 | `precision.py` | `to_execution_decimal()` and numeric boundary utilities |
 | `order_rules.py` | Prices, size limits, open or exit, and due days: the rules that live trading and the strategy backtest share. Change them here, never in one of the two |
 | `rebalance.py` | Target weights of a universe strategy to orders, shared in the same way |
+| `bar_checks.py` | Checks on daily bars before a strategy sees them: missing, impossible, large jump, split. Shared by live trading and the strategy backtest |
 | `currency.py` | Exchange rates by day, conversion, and profit split into price and currency. Shared by live trading and the backtest |
 | `contracts.py` | Unified contract model (Equity, Future, Option, FX) per CT-01 |
 | `logging.py` | Structured logger setup, dual-storage routing (LG-01) |
@@ -284,6 +285,7 @@ Decomposed into 5 cohesive subpackages plus 2 cross-cutting root modules. The ro
 | `historical/downloader.py` | IBKR historical data fetcher with pacing (DI-01–DI-08) |
 | `historical/normalizer.py` | Trading hours parsing, gap detection, placeholder insertion |
 | `historical/parquet_store.py` | Parquet read/write, append-and-rename |
+| `historical/accepted_jumps.py` | Price jumps marked as real (`research.py accept-jump`), read by live trading and the backtest |
 | `historical/exchange_rates.py` | Daily exchange rates from IBKR (`research.py rates`), stored under `CASH/GBP.USD` |
 | `historical/metadata.py` | SQLite metadata index for download state |
 | `historical/download_service.py` | Batch download orchestration |
@@ -358,7 +360,7 @@ src/notifications/ ← imported by execution, dashboard
 
 | Database | Location | Accessed By | Purpose |
 |----------|----------|-------------|---------|
-| `strategy_registry.sqlite` | `./research/` | `research.py`, `src/backtest/` | Strategy lineage, backtest metrics |
+| `strategy_registry.sqlite` | `./research/` | `research.py`, `src/backtest/`. Live trading only reads the accepted jumps | Strategy lineage, backtest metrics, accepted price jumps |
 | `live_state.sqlite` | `./data/` | `live.py`, `src/execution/` | Positions, orders, PnL, PermIds |
 | `audit.sqlite` | `./data/` | `live.py`, `src/execution/` | Signal history, fills, risk events |
 

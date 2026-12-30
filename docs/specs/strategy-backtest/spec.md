@@ -221,7 +221,12 @@ Capital weights are not part of a release. They change how large the trades are,
 - [x] 2. `[opus]` Daily loop for single-symbol strategies. R1 to R6, R8 to R11, R15 to R17
 - [x] 3. `[opus]` Universe strategies and several strategies at once. R7, R48
 - [x] 4. `[opus]` Same-as-live test through `live.py`: `tests/e2e/test_backtest_matches_live.py`, random markets instead of scripted ones
-- [ ] 4b. `[opus]` Checks on daily bars, live and backtest. R40, R41
+- [x] 4b. `[opus]` Checks on daily bars, live and backtest. R40, R41. As built:
+  - A bar counts on the first run that sees it: the last session for a daily strategy, all since the previous run for a weekly or monthly one. After that the strategy trades again.
+  - The move of a day is measured from the last close to the high and the low. Limits: `data.max_daily_move_pct` and `data.max_daily_move_pct_by_symbol`.
+  - `research.py accept-jump SYMBOL DAY` marks a jump as real, `--withdraw` takes it back.
+  - A finding in one symbol stops the whole universe strategy for the day. Symbols without the last close still count under `execution.min_fresh_data_pct`.
+  - After a split the live scheduler downloads the whole history again by itself, and still skips that day.
 - [ ] 5. `[sonnet]` Tables, saving, progress, command. R12 to R14, R44 to R46
 
 **Stage 2: strategies that can be promoted**

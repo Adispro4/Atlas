@@ -54,6 +54,7 @@ from src.cli.research.analysis_commands import (
 from src.cli.research.data_commands import (
     _PARQUET_SEC_TYPE_PRIORITY,
     _auto_repair_stale_cycles,
+    _cmd_accept_jump,
     _cmd_download,
     _cmd_ingest,
     _cmd_normalize,
@@ -95,6 +96,7 @@ __all__: list[str] = [
     "_auto_download_for_sweep",
     "_auto_repair_stale_cycles",
     "_build_correlation_equity_curve",
+    "_cmd_accept_jump",
     "_cmd_backtest",
     "_cmd_correlation",
     "_cmd_download",
@@ -179,6 +181,14 @@ def _build_parser() -> argparse.ArgumentParser:
     rates = subparsers.add_parser("rates", help="Download daily exchange rates from IBKR and keep them up to date")
     rates.add_argument("--pair", default="GBP.USD", type=str, help="Currency pair as IBKR names it (default: GBP.USD)")
     rates.add_argument("--start", default="20100101", type=str, help="Start date (YYYYMMDD, default: 20100101)")
+
+    # --- accept-jump subcommand ---
+    jump = subparsers.add_parser(
+        "accept-jump", help="Mark a large price move as real, so that strategies no longer skip the day after it"
+    )
+    jump.add_argument("symbol", type=str.upper, help="Symbol as it is traded")
+    jump.add_argument("day", type=str, help="Day of the move (YYYYMMDD)")
+    jump.add_argument("--withdraw", action="store_true", help="Take the mark back")
 
     # --- update subcommand ---
     up = subparsers.add_parser("update", help="Update all previously downloaded symbols to today")
@@ -578,6 +588,8 @@ def main() -> None:
 
     if args.command == "download":
         sys.exit(_cmd_download(args, config))
+    elif args.command == "accept-jump":
+        sys.exit(_cmd_accept_jump(args, config))
     elif args.command == "rates":
         sys.exit(_cmd_rates(args, config))
     elif args.command == "update":

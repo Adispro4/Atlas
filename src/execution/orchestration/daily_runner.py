@@ -6,9 +6,11 @@ that session's close, and its orders go into the day's opening auction.
 
 from __future__ import annotations
 
+import contextlib
 import logging
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING
 
+from src.core.bar_checks import describe, usable_bars
 from src.core.const import EXTRA_BARS
 from src.core.errors import IBKRError
 from src.core.waiting import sleep_or_stop
@@ -23,7 +25,9 @@ if TYPE_CHECKING:
 
     import pandas as pd
 
+    from src.core.bar_checks import BarChecker
     from src.core.config import InstrumentConfig
+    from src.core.types import NotifierProtocol
     from src.execution.orchestration.broker_requests import BrokerRequests
     from src.execution.orchestration.dispatcher import _ActiveStrategy
     from src.execution.orchestration.schedule import MorningSchedule
@@ -53,6 +57,8 @@ class DailyRunner:
         prices: PriceBook,
         state_persistence: StatePersistence,
         instruments: Mapping[str, InstrumentConfig],
+        checker: BarChecker,
+        notifier: NotifierProtocol | None = None,
     ) -> None:
         self._schedule = schedule
         self._requests = requests
@@ -60,6 +66,8 @@ class DailyRunner:
         self._prices = prices
         self._state = state_persistence
         self._instruments = instruments
+        self._checker = checker
+        self._notifier = notifier
 
     async def find_instrument(self, strategy_name: str, *stop: asyncio.Event) -> Instrument | None:
         """What a strategy trades, or ``None`` with the reason logged."""
@@ -107,7 +115,7 @@ class DailyRunner:
         self, day: date, waiting: list[_ActiveStrategy], dispatch: Dispatch, *stop: asyncio.Event
     ) -> None:
         """Run each strategy as soon as the bar of the last session is there."""
-        fetched: dict[str, list[dict[str, Any]]] = {}
+        fetched: dict[str, pd.DataFrame] = {}
         logger.info(
             "Morning run of %s on the close of %s: %s",
             day,
@@ -124,73 +132,65 @@ class DailyRunner:
                     continue
                 waiting.remove(strategy)
                 if self._schedule.is_past_deadline():
-                    self._give_up(day, [strategy, *waiting], "the deadline for orders has passed")
+                    await self._give_up(day, [strategy, *waiting], "the deadline for orders has passed")
                     return
                 await self._run_strategy(strategy, day, bars, dispatch)
             if waiting and not self._schedule.can_retry():
-                self._give_up(day, waiting, f"IBKR has no daily bar for {self._schedule.last_session}")
+                await self._give_up(day, waiting, f"IBKR has no daily bar for {self._schedule.last_session}")
                 return
             if waiting and not await sleep_or_stop(schedule_module.RETRY_SECONDS, *stop):
                 return
 
     async def _completed_bars(
-        self, strategy: _ActiveStrategy, day: date, fetched: dict[str, list[dict[str, Any]]]
-    ) -> list[dict[str, Any]] | None:
-        """Daily bars up to the last session, or ``None`` if IBKR does not have them yet."""
+        self, strategy: _ActiveStrategy, day: date, fetched: dict[str, pd.DataFrame]
+    ) -> pd.DataFrame | None:
+        """Daily bars up to the last session as IBKR sent them, or ``None`` if a usable last one is not there yet."""
+        import pandas as pd
+
         assert strategy.instrument is not None
         symbol = strategy.instrument.symbol
         wanted = strategy.min_warmup_bars + EXTRA_BARS
-        bars = fetched.get(symbol, [])
-        if len(bars) < wanted:
+        if symbol not in fetched or len(fetched[symbol]) < wanted:
             try:
                 every_bar = await self._requests.daily_bars(strategy.instrument.model.to_ibapi_contract(), wanted)
             except (IBKRError, TimeoutError) as exc:
                 logger.warning("No daily bars of %s yet: %s", symbol, exc or "no answer", extra=_DOMAIN)
                 return None
-            bars = [bar for bar in every_bar if bar["timestamp"].date() < day and _is_valid(bar)]
-            if not bars or bars[-1]["timestamp"].date() != self._schedule.last_session:
-                newest = bars[-1]["timestamp"].date() if bars else None
+            completed = [bar for bar in every_bar if bar["timestamp"].date() < day]
+            bars = pd.DataFrame(completed).set_index("timestamp") if completed else None
+            usable = usable_bars(bars) if bars is not None else None
+            newest = usable.index[-1].date() if usable is not None and len(usable) else None
+            if bars is None or newest != self._schedule.last_session:
                 logger.warning("The newest daily bar of %s is from %s", symbol, newest, extra=_DOMAIN)
                 return None
             fetched[symbol] = bars
-        return bars
+        return fetched[symbol]
 
-    async def _run_strategy(
-        self, strategy: _ActiveStrategy, day: date, bars: list[dict[str, Any]], dispatch: Dispatch
-    ) -> None:
-        import pandas as pd
-
-        if len(bars) < strategy.min_warmup_bars:
-            logger.error(
-                "Strategy '%s' does not run: it needs %d daily bars and IBKR has %d",
-                strategy.name,
-                strategy.min_warmup_bars,
-                len(bars),
-                extra=_DOMAIN,
-            )
-            self._record_missed(strategy, f"it needs {strategy.min_warmup_bars} daily bars and IBKR has {len(bars)}")
-            return
+    async def _run_strategy(self, strategy: _ActiveStrategy, day: date, bars: pd.DataFrame, dispatch: Dispatch) -> None:
         assert strategy.instrument is not None
-        newest = bars[-1]
-        self._prices.update_close(strategy.instrument.symbol, newest["close"], newest["timestamp"])
-        frame = pd.DataFrame(bars[-(strategy.min_warmup_bars + EXTRA_BARS) :]).set_index("timestamp")
+        symbol = strategy.instrument.symbol
+        frame = usable_bars(bars).iloc[-(strategy.min_warmup_bars + EXTRA_BARS) :]
+        if len(frame) < strategy.min_warmup_bars:
+            reason = f"it needs {strategy.min_warmup_bars} daily bars and IBKR has {len(frame)}"
+            await self._give_up(day, [strategy], reason)
+            return
+        sessions = self._schedule.new_sessions(strategy.instrument.schedule, day)
+        if findings := self._checker.findings(symbol, bars, sessions):
+            await self._give_up(day, [strategy], describe(findings))
+            return
+        when, close = frame.index[-1].to_pydatetime(), float(frame["close"].iloc[-1])
+        self._prices.update_close(symbol, close, when)
         strategy.bars_delivered = max(strategy.bars_delivered, len(frame))
-        await dispatch(strategy, newest["timestamp"], frame, newest["close"])
+        await dispatch(strategy, when, frame, close)
         self._state.record_run(strategy.name, day)
 
-    def _give_up(self, day: date, strategies: list[_ActiveStrategy], reason: str) -> None:
+    async def _give_up(self, day: date, strategies: list[_ActiveStrategy], reason: str) -> None:
+        """Log, record and report that these strategies skip the day. Their positions stay as they are."""
         for strategy in strategies:
-            logger.critical(
-                "Strategy '%s' sends no order for the open of %s: %s", strategy.name, day, reason, extra=_DOMAIN
-            )
-            self._record_missed(strategy, reason)
-
-    def _record_missed(self, strategy: _ActiveStrategy, reason: str) -> None:
-        symbol = strategy.instrument.symbol if strategy.instrument is not None else None
-        self._state.history.record_signal(strategy.name, "missed", reason=reason, symbol=symbol)
-
-
-def _is_valid(bar: dict[str, Any]) -> bool:
-    from src.execution.orchestration.dispatcher import _validate_bar
-
-    return _validate_bar(bar) and bar["close"] > 0
+            message = f"Strategy '{strategy.name}' sends no order for the open of {day}: {reason}"
+            logger.critical(message, extra=_DOMAIN)
+            symbol = strategy.instrument.symbol if strategy.instrument is not None else None
+            self._state.history.record_signal(strategy.name, "missed", reason=reason, symbol=symbol)
+            if self._notifier is not None:
+                with contextlib.suppress(OSError, RuntimeError, TypeError, AttributeError):
+                    await self._notifier.send_alert("CRITICAL", "strategy_skipped", message, strategy.name)

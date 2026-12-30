@@ -115,6 +115,8 @@ execution:
 data:
   base_bar_interval: "5 mins"
   aggregation_targets: ["5 mins", "15 mins", "1 hour", "4 hours", "1 day"]
+  max_daily_move_pct: 25  # A daily bar further than this from the close before stops the strategies that use it
+  max_daily_move_pct_by_symbol: {}  # For example {TSLA: 40}
 
 stress_test:
   scenarios: []  # list of {name, start, end, fail_action} scenario objects

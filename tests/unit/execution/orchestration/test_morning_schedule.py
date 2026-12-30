@@ -94,6 +94,22 @@ def test_last_session_skips_the_weekend_and_a_holiday() -> None:
     assert schedule.last_session == date(2026, 12, 24)
 
 
+@pytest.mark.parametrize(
+    ("day", "frequency", "first", "count"),
+    [
+        ("2026-12-28", "daily", date(2026, 12, 24), 1),
+        ("2026-12-28", "weekly", date(2026, 12, 21), 4),
+        ("2026-12-01", "monthly", date(2026, 11, 2), 21),
+    ],
+)
+def test_new_sessions_are_those_since_the_last_run(day: str, frequency: str, first: date, count: int) -> None:
+    schedule = _schedule(date(2026, 12, 25))
+    with time_machine.travel(f"{day}T14:00:00Z", tick=False):
+        asyncio.run(schedule.refresh())
+    sessions = schedule.new_sessions(frequency, date.fromisoformat(day))
+    assert (sessions[0], len(sessions)) == (first, count)
+
+
 @pytest.mark.parametrize(("day", "hour"), [(date(2026, 12, 29), 14), (date(2026, 7, 1), 13)])
 def test_deadline_follows_new_york_clock_changes(day: date, hour: int) -> None:
     assert _schedule().deadline(day) == datetime(day.year, day.month, day.day, hour, 20, tzinfo=UTC)
