@@ -220,6 +220,7 @@ def test_package_init_has_no_logic_symbols() -> None:
         "base_universe",
         "models",
         "decision",
+        "implementations",
         "parameters",
         "universe_rules",
         "validation_gate",
