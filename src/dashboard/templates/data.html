@@ -1,0 +1,41 @@
+{% extends "layout.html" %}
+{% block title %}Data{% endblock %}
+{% block content %}
+<div class="page-head">
+  <h1>Data</h1>
+  <a class="button" href="/data/import">Import a file</a>
+</div>
+{% for problem in problems %}
+<div class="notice notice-bad"><p>{{ problem }}</p></div>
+{% endfor %}
+{% if not total %}
+<section class="card">
+  <p class="empty">No prices are stored yet.</p>
+  <p><a href="/data/import">Import a price file</a>, or download from IBKR with TWS running:</p>
+  <p><code>python research.py download --symbols SPY --start 20160101</code></p>
+</section>
+{% else %}
+<form id="data-filter" class="fields" action="/data" method="get" hx-get="/data" hx-target="#data-list"
+      hx-push-url="true" hx-trigger="submit, input changed delay:300ms from:#data-q, change from:#data-provider, change from:#data-size" hx-sync="this:replace">
+  <label>Symbol
+    <input type="search" id="data-q" name="q" value="{{ filters.q }}" autocomplete="off">
+  </label>
+  <label>Provider
+    <select name="provider" id="data-provider">
+      <option value="">All</option>
+      {% for name in providers %}<option value="{{ name }}"{% if name == filters.provider %} selected{% endif %}>{{ name }}</option>{% endfor %}
+    </select>
+  </label>
+  <label>Bar size
+    <select name="bar_size" id="data-size">
+      <option value="">All</option>
+      {% for size in bar_sizes %}<option value="{{ size }}"{% if size == filters.bar_size %} selected{% endif %}>{{ size }}</option>{% endfor %}
+    </select>
+  </label>
+  <noscript><button type="submit" class="button">Show</button></noscript>
+</form>
+<div id="data-list">
+  {% include "parts/data_list.html" %}
+</div>
+{% endif %}
+{% endblock %}

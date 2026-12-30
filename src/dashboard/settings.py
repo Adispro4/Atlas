@@ -41,6 +41,7 @@ class _DashboardFile(BaseModel):
     research_config: str = "config/config.yaml"
     accounts: list[str] = Field(min_length=1)
     allow_live_start: bool = False
+    research_jobs: int = Field(default=1, ge=1, le=8)
 
     @field_validator("time_zone")
     @classmethod
@@ -84,6 +85,8 @@ class Settings:
     accounts: tuple[Account, ...]
     allow_live_start: bool
     own_database: Path
+    research_jobs: int
+    """How many research processes run at once."""
 
     @property
     def url(self) -> str:
@@ -110,6 +113,7 @@ def load_settings(path: Path) -> Settings:
         accounts=accounts,
         allow_live_start=file.allow_live_start,
         own_database=_OWN_DATABASE.resolve(),
+        research_jobs=file.research_jobs,
     )
 
 

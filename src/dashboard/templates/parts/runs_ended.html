@@ -1,0 +1,19 @@
+{% import "macros.html" as ui %}
+<div id="runs-ended" hx-get="/parts/runs/ended?{{ ended.query }}" hx-trigger="every {{ interval }}s, runs-changed from:body"
+     hx-swap="outerHTML">
+  {% set rows = [] %}
+  {% for row in ended.rows %}
+    {% set link %}<a id="job-{{ row.job.id }}" href="/runs/{{ row.job.id }}">{{ row.job.title }}</a>{% endset %}
+    {% set state %}<span class="run-{{ row.job.status }}">{{ row.job.status | capitalize }}</span>{% endset %}
+    {% set _ = rows.append([row.job.id, state, link, row.duration, row.job.finished_at | local_time]) %}
+  {% endfor %}
+  {{ ui.data_table("Ended runs", ["Run", "Status", "Work", "Duration", "Ended"], rows,
+                   "No run matches these filters." if ended.filtered else "No run has ended yet.") }}
+  {% if ended.total %}
+  <nav class="pager" aria-label="Pages of ended runs">
+    <span class="muted">{{ ended.total }} {{ "run" if ended.total == 1 else "runs" }}, page {{ ended.number }} of {{ ended.pages }}</span>
+    {% if ended.previous %}<a id="page-previous" href="{{ ended.previous }}">Previous</a>{% endif %}
+    {% if ended.next %}<a id="page-next" href="{{ ended.next }}">Next</a>{% endif %}
+  </nav>
+  {% endif %}
+</div>

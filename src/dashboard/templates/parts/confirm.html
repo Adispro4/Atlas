@@ -1,0 +1,12 @@
+<dialog class="dialog" aria-labelledby="dialog-title" aria-describedby="dialog-text">
+  <h2 id="dialog-title">{{ title }}</h2>
+  <p id="dialog-text">{{ sentence }}</p>
+  <div class="dialog-actions">
+    <form method="dialog"><button type="submit" class="button" autofocus>Cancel</button></form>
+    <form hx-post="{{ url }}" hx-swap="none">
+      {% for name, value in values.items() %}<input type="hidden" name="{{ name }}" value="{{ value }}">{% endfor %}
+      <input type="hidden" name="confirmed" value="yes">
+      <button type="submit" class="button button-primary">{{ button }}</button>
+    </form>
+  </div>
+</dialog>

@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
-from contextlib import closing
+from contextlib import closing, contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING
@@ -16,7 +16,7 @@ from src.core.errors import ConfigurationError
 
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping
+    from collections.abc import Iterator, Mapping
     from pathlib import Path
 
 
@@ -42,6 +42,27 @@ _DDL: tuple[str, ...] = (
         finished_at TEXT
     )
     """,
+    """
+    CREATE TABLE IF NOT EXISTS jobs (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        created_at TEXT NOT NULL,
+        kind TEXT NOT NULL,
+        title TEXT NOT NULL,
+        arguments TEXT NOT NULL,
+        status TEXT NOT NULL CHECK (status IN ('queued', 'running', 'stopping', 'finished', 'failed', 'stopped')),
+        started_at TEXT,
+        finished_at TEXT,
+        exit_code INTEGER,
+        run_id TEXT,
+        share REAL,
+        progress_text TEXT,
+        result TEXT,
+        error TEXT,
+        action_id INTEGER,
+        queue_order INTEGER NOT NULL
+    )
+    """,
+    "CREATE INDEX IF NOT EXISTS jobs_status ON jobs (status)",
 )
 
 
@@ -62,7 +83,7 @@ class ActionRecord:
 
 
 class OwnDatabase:
-    """Settings of the display, and the record of every action."""
+    """Settings of the display, the record of every action, and the jobs."""
 
     def __init__(self, path: Path) -> None:
         self.path = path
@@ -75,6 +96,12 @@ class OwnDatabase:
 
     def _connect(self) -> sqlite3.Connection:
         return sqlite3.connect(self.path, timeout=_TIMEOUT_SECONDS)
+
+    @contextmanager
+    def connect(self) -> Iterator[sqlite3.Connection]:
+        """A connection for one transaction, which is saved at the end of the block and closed."""
+        with closing(self._connect()) as connection, connection:
+            yield connection
 
     def _create(self) -> None:
         with closing(self._connect()) as connection:

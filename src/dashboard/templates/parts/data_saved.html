@@ -1,0 +1,5 @@
+{% if done %}
+<div class="notice notice-good"><p><strong>{{ result }}</strong> <a href="{{ link }}">Look at the series</a></p></div>
+{% else %}
+<div class="notice notice-bad"><p><strong>Not imported.</strong> {{ result }}</p></div>
+{% endif %}

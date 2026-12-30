@@ -1,0 +1,52 @@
+{% import "macros.html" as ui %}
+<div id="runs-active" class="stack" hx-get="/parts/runs/active" hx-trigger="every {{ interval }}s, runs-changed from:body"
+     hx-swap="outerHTML">
+  {% call ui.card("Running") %}
+    {% for row in running %}
+    <article class="job">
+      <p class="job-head">
+        <a id="job-{{ row.job.id }}" href="/runs/{{ row.job.id }}">{{ row.job.title }}</a>
+        <span class="muted">Run {{ row.job.id }}, since {{ row.job.started_at | local_time }} ({{ row.job.started_at | age }})</span>
+        {% if row.job.status == "stopping" %}{{ ui.badge("Stopping") }}{% endif %}
+      </p>
+      <div class="job-progress">
+        <progress max="100"{% if row.percent is not none %} value="{{ row.percent }}"{% endif %} aria-label="Progress of run {{ row.job.id }}"></progress>
+        <span>{% if row.percent is not none %}{{ row.percent }}%{% endif %}</span>
+      </div>
+      {% if row.text %}<p class="job-text">{{ row.text }}</p>{% endif %}
+      <p class="job-actions">
+        {% if row.job.status == "running" %}
+        <button type="button" class="button" id="stop-{{ row.job.id }}" hx-post="/runs/{{ row.job.id }}/stop" hx-swap="none">Stop</button>
+        {% elif row.can_kill %}
+        <button type="button" class="button button-bad" id="end-{{ row.job.id }}" hx-get="/runs/{{ row.job.id }}/confirm-end"
+                hx-target="#dialog-area">End it now…</button>
+        {% else %}
+        <span class="muted">Waiting for it to stop.</span>
+        {% endif %}
+      </p>
+    </article>
+    {% else %}
+    <p class="empty">Nothing is running.</p>
+    {% endfor %}
+  {% endcall %}
+
+  {% call ui.card("Waiting") %}
+    {% if waiting %}
+    <ol class="queue">
+      {% for job in waiting %}
+      <li>
+        <span><a id="job-{{ job.id }}" href="/runs/{{ job.id }}">{{ job.title }}</a> <span class="muted">Run {{ job.id }}</span></span>
+        <span class="job-actions">
+          {% if not loop.first %}
+          <button type="button" class="button" id="front-{{ job.id }}" hx-post="/runs/{{ job.id }}/front" hx-swap="none">To the front</button>
+          {% endif %}
+          <button type="button" class="button" id="remove-{{ job.id }}" hx-post="/runs/{{ job.id }}/stop" hx-swap="none">Remove</button>
+        </span>
+      </li>
+      {% endfor %}
+    </ol>
+    {% else %}
+    <p class="empty">Nothing is waiting.</p>
+    {% endif %}
+  {% endcall %}
+</div>

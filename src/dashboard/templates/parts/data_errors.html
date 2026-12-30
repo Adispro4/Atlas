@@ -1,0 +1,4 @@
+{# What is wrong, next to the fields of the import form. Every field, so that old messages go. #}
+{% for field in fields %}
+<span id="error-{{ field }}" class="field-error" hx-swap-oob="true">{{ errors.get(field, []) | join(" ") }}</span>
+{% endfor %}

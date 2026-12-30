@@ -32,6 +32,7 @@ __all__: list[str] = [
     "FileFacts",
     "RunState",
     "account_state",
+    "backtest_run_status",
     "file_facts",
     "read_account",
 ]
@@ -132,6 +133,22 @@ def read_account(account: Account) -> AccountSnapshot:
         problems.append(_problem(account.state_db, exc))
 
     return AccountSnapshot(equity, positions, heartbeat, tuple(problems))
+
+
+def backtest_run_status(stored: str, job: str | None) -> str:
+    """The true status of a saved backtest run.
+
+    A process that was killed leaves ``running`` in the registry, which the dashboard must not
+    change (R3). *stored* is the status in ``backtest_runs``. *job* is the status of the job
+    that made the run (``JobQueue.status_of_run``), or ``None`` if no job of ours knows it.
+    """
+    if stored != "running":
+        return stored
+    if job in ("running", "stopping"):
+        return "running"
+    if job is not None:
+        return "failed"
+    return "unknown, started outside the dashboard"
 
 
 def file_facts(path: Path) -> FileFacts:

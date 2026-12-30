@@ -1,0 +1,4 @@
+<div class="notice notice-bad"><p><strong>No preview.</strong> Correct what is marked above.</p>
+  <ul>{% for field, texts in errors.items() %}{% for text in texts %}<li>{{ text }}</li>{% endfor %}{% endfor %}</ul>
+</div>
+{% include "parts/data_errors.html" %}

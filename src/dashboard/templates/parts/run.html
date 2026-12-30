@@ -1,0 +1,55 @@
+{% import "macros.html" as ui %}
+<div id="run" class="stack"{% if interval %} hx-get="/parts/runs/{{ row.job.id }}" hx-trigger="every {{ interval }}s, runs-changed from:body" hx-swap="outerHTML"{% endif %}>
+  {% call ui.card("Status") %}
+    <dl class="figures">
+      {{ ui.figure("Status", row.job.status | capitalize, "Exit code " ~ row.job.exit_code if row.job.exit_code is not none else none) }}
+      {{ ui.figure("Queued", row.job.created_at | local_time) }}
+      {{ ui.figure("Started", row.job.started_at | local_time) }}
+      {{ ui.figure("Ended", row.job.finished_at | local_time) }}
+      {{ ui.figure("Duration", row.duration) }}
+    </dl>
+    {% if row.job.status in ("running", "stopping") %}
+    <div class="job-progress">
+      <progress max="100"{% if row.percent is not none %} value="{{ row.percent }}"{% endif %} aria-label="Progress"></progress>
+      <span>{% if row.percent is not none %}{{ row.percent }}%{% endif %}</span>
+    </div>
+    {% endif %}
+    {% if row.text %}<p class="job-text">{{ row.text }}</p>{% endif %}
+    <p class="job-actions">
+      {% if row.job.status == "running" %}
+      <button type="button" class="button" id="stop-{{ row.job.id }}" hx-post="/runs/{{ row.job.id }}/stop" hx-swap="none">Stop</button>
+      {% elif row.job.status == "queued" %}
+      <button type="button" class="button" id="remove-{{ row.job.id }}" hx-post="/runs/{{ row.job.id }}/stop" hx-swap="none">Remove</button>
+      {% elif row.can_kill %}
+      <button type="button" class="button button-bad" id="end-{{ row.job.id }}" hx-get="/runs/{{ row.job.id }}/confirm-end"
+              hx-target="#dialog-area">End it now…</button>
+      {% elif row.job.status == "stopping" %}
+      <span class="muted">Waiting for it to stop.</span>
+      {% endif %}
+    </p>
+    {% if row.job.error %}
+    <div class="notice notice-bad"><p class="pre">{{ row.job.error }}</p></div>
+    {% endif %}
+  {% endcall %}
+
+  {% call ui.card("What was asked") %}
+    <p>{{ asked }}</p>
+    <p class="path">{{ command }}</p>
+    {% if row.job.run_id %}<p class="muted">Saved run {{ row.job.run_id }}</p>{% endif %}
+  {% endcall %}
+
+  {% if result %}
+  {% call ui.card("Result") %}
+    {{ ui.data_table("Result", ["Name", "Value"], result, "No values") }}
+  {% endcall %}
+  {% endif %}
+
+  {% call ui.card("Output") %}
+    {% if output %}
+    <pre id="output" class="output" tabindex="0" aria-label="Last lines of the output">{{ output }}</pre>
+    {% else %}
+    <p class="empty">{{ "No output yet." if interval else "There is no output." }}</p>
+    {% endif %}
+    {% if has_output %}<p><a id="whole-output" href="/runs/{{ row.job.id }}/output">Whole output as text</a></p>{% endif %}
+  {% endcall %}
+</div>

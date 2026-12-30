@@ -129,8 +129,11 @@ def test_navigation_leaves_out_empty_sections(client: TestClient) -> None:
 
     assert ">Trading</p>" in text
     assert ">System</p>" in text
-    assert ">Research</p>" not in text
     assert '<a href="/system" aria-current="page">System</a>' in text
+
+    navigation = Navigation()
+    navigation.add(Page("System", "/system", Section.SYSTEM))
+    assert [section for section, _ in navigation.sections()] == [Section.SYSTEM]
 
 
 def test_navigation_order_and_double_pages() -> None:

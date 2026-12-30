@@ -1,0 +1,22 @@
+{# A chart of price-chart.js. The page that includes it loads the two scripts. #}
+{% macro chart(src, label, ranges=true, zone="") %}
+<figure class="chart" data-src="{{ src }}" data-zone="{{ zone }}">
+  <div class="chart-bar">
+    <p class="chart-legend" data-legend>Loading the chart.</p>
+    {% if ranges %}
+    <div class="switch" role="group" aria-label="Period shown">
+      <button type="button" data-range="1">1Y</button>
+      <button type="button" data-range="5">5Y</button>
+      <button type="button" data-range="all" aria-pressed="true">All</button>
+    </div>
+    {% endif %}
+  </div>
+  <div class="chart-box" data-box role="img" aria-label="{{ label }}"></div>
+  <p class="muted" data-note></p>
+</figure>
+{% endmacro %}
+
+{% macro scripts() %}
+<script src="/static/vendor/lightweight-charts-5.4.0.min.js?v={{ asset_version }}" defer></script>
+<script src="/static/price-chart.js?v={{ asset_version }}" defer></script>
+{% endmacro %}

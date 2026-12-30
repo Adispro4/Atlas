@@ -1,0 +1,47 @@
+<input type="hidden" name="sort" value="{{ sort }}" form="data-filter">
+<input type="hidden" name="dir" value="{{ direction }}" form="data-filter">
+<p class="muted">{{ "{:,}".format(matching) }} of {{ "{:,}".format(total) }} series</p>
+{% if rows %}
+<section class="card">
+  <div class="table-box" tabindex="0" role="region" aria-label="Stored price series">
+    <table>
+      <caption class="hidden">Stored price series</caption>
+      <thead>
+        <tr>
+          {% for column in columns %}
+          <th scope="col"{% if column.sorted %} aria-sort="{{ column.sorted }}"{% endif %}>
+            <a class="sort" href="{{ column.url }}" hx-get="{{ column.url }}" hx-target="#data-list" hx-push-url="true">{{ column.title }}{% if column.sorted %} <span class="sort-mark sort-{{ column.sorted }}" aria-hidden="true"></span>{% endif %}</a>
+          </th>
+          {% endfor %}
+        </tr>
+      </thead>
+      <tbody>
+        {% for row in rows %}
+        <tr>
+          <td>
+            <a href="{{ row.url }}">{{ row.series.symbol }}</a>{% if row.series.sec_type != "STK" %} <span class="muted">{{ row.series.sec_type }}</span>{% endif %}
+            {% if row.series.problem %}<span class="cell-problem">{{ row.series.problem }}</span>{% endif %}
+          </td>
+          <td>{{ row.series.provider }}</td>
+          <td>{{ row.series.bar_size }}</td>
+          <td>{{ row.first }}</td>
+          <td>{{ row.last }}</td>
+          <td>{{ "{:,}".format(row.series.bars) if row.series.bars is not none else "–" }}</td>
+          <td>{{ row.series.currency or "–" }}</td>
+          <td>{{ row.age }}</td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% if last_page > 1 %}
+  <nav class="pager" aria-label="Pages of the list">
+    {% if previous %}<a href="{{ previous }}" hx-get="{{ previous }}" hx-target="#data-list" hx-push-url="true">Previous</a>{% endif %}
+    <span class="muted">Page {{ page }} of {{ last_page }}</span>
+    {% if following %}<a href="{{ following }}" hx-get="{{ following }}" hx-target="#data-list" hx-push-url="true">Next</a>{% endif %}
+  </nav>
+  {% endif %}
+</section>
+{% else %}
+<p class="empty">No series matches.</p>
+{% endif %}

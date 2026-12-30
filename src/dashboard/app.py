@@ -6,6 +6,7 @@ import mimetypes
 import secrets
 import shutil
 import subprocess  # noqa: TID251 - asks git which version runs
+from contextlib import asynccontextmanager
 from importlib.util import find_spec
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -17,8 +18,9 @@ from starlette.responses import FileResponse
 from starlette.staticfiles import StaticFiles
 
 from src.core.errors import ConfigurationError
-from src.dashboard import system_routes, trading_routes
+from src.dashboard import data_routes, research_routes, system_routes, trading_routes
 from src.dashboard.actions import ActionRunner
+from src.dashboard.jobs import JobQueue
 from src.dashboard.navigation import Navigation
 from src.dashboard.own_db import OwnDatabase
 from src.dashboard.rendering import Dashboard
@@ -26,6 +28,8 @@ from src.dashboard.security import SecurityMiddleware, error_response
 
 
 if TYPE_CHECKING:
+    from collections.abc import AsyncIterator
+
     from starlette.requests import Request
     from starlette.responses import Response
 
@@ -61,9 +65,21 @@ def create_app(settings: Settings) -> FastAPI:
         version=_git_version(),
     )
 
-    app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
+    jobs = JobQueue(database, limit=settings.research_jobs)
+
+    @asynccontextmanager
+    async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
+        jobs.start()
+        try:
+            yield
+        finally:
+            jobs.close()
+
+    app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None, lifespan=lifespan)
     app.state.dashboard = dashboard
-    for module in (trading_routes, system_routes):
+    app.state.jobs = jobs
+    app.state.data_pages = data_routes.DataPages(dashboard)
+    for module in (research_routes, data_routes, trading_routes, system_routes):
         app.include_router(module.router)
         dashboard.navigation.add(*module.PAGES)
 

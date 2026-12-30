@@ -571,9 +571,9 @@ It is merged into `SystemConfig` at load, so the code behind it keeps reading `e
 - [x] 3. `[sonnet]` `dashboard.py`, application, layout, own database, security of the pages. R1 to R6, R39, R40, R42, R43, R82
 - [ ] 4. `[opus]` Components, definition, and the two classes that trade it. Critical, because they decide what is traded. With another symbol in conditions, in the backtest and in `live.py`. Commands to list, check, save and describe. R60, R62, R63, R83, R104, R105
 - [ ] 5. `[opus]` Same trades in the backtest and through `live.py`; time of one run measured. R60
-- [ ] 6. `[sonnet]` Jobs: queue, progress, stop, recovery. R7, R8
+- [x] 6. `[sonnet]` Jobs: queue, progress, stop, recovery. R7, R8
 - [ ] 7. `[sonnet]` Builder: form, checks, text, versions, templates, wishes. R56, R57, R59, R61
-- [ ] 8. `[sonnet]` Import by provider, prices kept apart, comparison of providers. R88 to R90 (*import, storage and comparison built; signals that would differ, and the pages, not yet*). Then the Data and Strategies pages, preview on the chart. R9, R14, R58
+- [ ] 8. `[sonnet]` Import by provider, prices kept apart, comparison of providers. R88 to R90 (*import, storage, comparison and the Data page built; signals that would differ, and the Strategies page, not yet*). Then the Data and Strategies pages, preview on the chart. R9, R14, R58
 - [ ] 9. `[sonnet]` New backtest and Result pages. R10, R11, R67, R68
 - [ ] 10. `[sonnet]` Compare and reference runs. R12
 - [ ] 11. `[opus]` Candidate and fingerprint through all steps, search and walk-forward on the live rules. An error here would falsify every later result. R64, R70, R71, R84, R96

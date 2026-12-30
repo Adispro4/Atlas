@@ -7,6 +7,9 @@ time_zone: Europe/London                  # Pages show times in this zone, the e
 # The config of research: its logging section and log folder are used for the dashboard's own log
 research_config: config/config.yaml
 
+# How many research processes run at once (1 to 8). The others wait in a queue.
+research_jobs: 1
+
 # One config file for each account that the dashboard shows. Accounts must not share
 # a trading mode, a database or an API port.
 accounts:

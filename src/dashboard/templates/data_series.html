@@ -1,0 +1,59 @@
+{% extends "layout.html" %}
+{% import "macros.html" as ui %}
+{% import "parts/data_chart.html" as charts %}
+{% block title %}{{ series.symbol }} {{ series.bar_size }}{% endblock %}
+{% block content %}
+<p class="crumb"><a href="/data">Data</a></p>
+<div class="page-head">
+  <h1>{{ series.symbol }} <span class="muted">{{ series.bar_size }}, {{ series.provider }}</span></h1>
+  {% for other, url in comparisons %}
+  <a class="button" href="{{ url }}">Compare with {{ other }}</a>
+  {% endfor %}
+</div>
+{% for problem in problems %}
+<div class="notice notice-bad"><p>{{ problem }}</p></div>
+{% endfor %}
+<div class="stack">
+  <section class="card">
+    <dl class="figures figures-tight">
+      {{ ui.figure("Period", first ~ " to " ~ last) }}
+      {{ ui.figure("Bars", "{:,}".format(series.bars) if series.bars is not none else "–", "{:,} placeholders not counted".format(series.placeholders) if series.placeholders else none) }}
+      {{ ui.figure("Age", age) }}
+      {{ ui.figure("Currency", series.currency or "Unknown") }}
+      {{ ui.figure("Security type", series.sec_type) }}
+      {{ ui.figure("Source", "Imported file" if series.source == "user_import" else ("IBKR download" if series.source == "ibkr" else "Unknown"), series.filename) }}
+    </dl>
+    {% if series.updated %}<p class="muted">Last update {{ series.updated | local_time }}</p>{% endif %}
+  </section>
+
+  {% if chart %}
+  <section class="card">
+    <header class="card-head"><h2>Price</h2></header>
+    {{ charts.chart(chart, "Price chart of " ~ series.symbol ~ ". The last 20 bars are in the table below.", zone=zone) }}
+  </section>
+
+  {% call ui.card("Findings") %}
+    {% if findings is none %}
+    <p class="empty">Findings are made for daily bars of shares and indices only.</p>
+    {% else %}
+    {{ ui.data_table("Findings", ["Day", "Size", "What was found"], findings, "Nothing found.") }}
+    {% endif %}
+    <p class="muted">Accepted as real jumps: {{ accepted | join(", ") if accepted else "none" }}</p>
+  {% endcall %}
+
+  {% call ui.card("Gaps", "{:,}".format(gap_count) if gap_count else none) %}
+    {{ ui.data_table("Bars without a price", ["Time", "Kind"], gap_rows, "No gaps recorded.") }}
+    {% if gap_count > gap_rows | length %}<p class="muted">The newest {{ gap_rows | length }} of {{ "{:,}".format(gap_count) }} are shown.</p>{% endif %}
+    {% if skipped %}
+    <h3>Skipped by a download</h3>
+    {{ ui.data_table("Skipped by a download", ["From", "To", "Reason"], skipped, "") }}
+    {% endif %}
+  {% endcall %}
+
+  {% call ui.card("Last 20 bars") %}
+    {{ ui.data_table("Last 20 bars", ["Time", "Open", "High", "Low", "Close", "Volume"], recent, "No bars with prices.") }}
+  {% endcall %}
+  {% endif %}
+</div>
+{% if chart %}{{ charts.scripts() }}{% endif %}
+{% endblock %}

@@ -1,0 +1,125 @@
+{% extends "layout.html" %}
+{% import "parts/data_chart.html" as charts %}
+{% block title %}Import prices{% endblock %}
+
+{% macro problem(name) %}<span id="error-{{ name }}" class="field-error"></span>{% endmacro %}
+
+{% block content %}
+<p class="crumb"><a href="/data">Data</a></p>
+<h1>Import prices</h1>
+<p>A file of one symbol: CSV, TSV, Excel or Parquet, at most {{ max_bytes // 1048576 }} MB. Look at the preview first. Nothing is stored until you import.</p>
+<section class="card">
+  <form id="import-form" class="form-grid" hx-post="/data/import" hx-encoding="multipart/form-data" hx-target="#preview"
+        hx-request='{"timeout": 600000}' hx-indicator="#preview-wait" hx-disabled-elt="#preview-button"
+        hx-sync="this:drop">
+    <div class="field field-wide">
+      <label for="f-file">File</label>
+      <input type="file" id="f-file" name="file" accept=".csv,.tsv,.xlsx,.parquet" required data-max-bytes="{{ max_bytes }}">
+      {{ problem("file") }}
+    </div>
+    <div class="field">
+      <label for="f-symbol">Symbol</label>
+      <input id="f-symbol" name="symbol" required maxlength="10" autocomplete="off">
+      <small>The name to store the prices under, such as SPY.</small>
+      {{ problem("symbol") }}
+    </div>
+    <div class="field">
+      <label for="f-provider">Provider</label>
+      <input id="f-provider" name="provider" list="providers" maxlength="32" autocomplete="off">
+      <datalist id="providers">{% for name in providers %}<option value="{{ name }}"></option>{% endfor %}</datalist>
+      <small>Where the prices come from: small letters, digits and _.</small>
+      {{ problem("provider") }}
+    </div>
+    <div class="field">
+      <label for="f-currency">Currency</label>
+      <input id="f-currency" name="currency" maxlength="3" autocomplete="off">
+      <small>Such as USD or GBP. Not needed if the file has a currency column.</small>
+      {{ problem("currency") }}
+    </div>
+    <div class="field">
+      <label for="f-bar-size">Bar size</label>
+      <select id="f-bar-size" name="bar_size">{% for size in bar_sizes %}<option value="{{ size }}">{{ size }}</option>{% endfor %}</select>
+      {{ problem("bar_size") }}
+    </div>
+    <div class="field">
+      <label for="f-preset">Layout</label>
+      <select id="f-preset" name="preset">
+        <option value="auto">Automatic</option>
+        <option value="databento">Databento</option>
+      </select>
+      {{ problem("preset") }}
+    </div>
+    <div class="field">
+      <label for="f-delimiter">Column separator</label>
+      <select id="f-delimiter" name="delimiter">
+        <option value="">Usual for the file type</option>
+        <option value="comma">Comma</option>
+        <option value="semicolon">Semicolon</option>
+        <option value="tab">Tab</option>
+        <option value="pipe">Vertical bar</option>
+      </select>
+      <small>For CSV and TSV files only.</small>
+      {{ problem("delimiter") }}
+    </div>
+    <div class="field">
+      <label for="f-date-order">Date order</label>
+      <select id="f-date-order" name="date_order">
+        <option value="">Ask me if unclear</option>
+        <option value="dmy">Day first (31/01/2024)</option>
+        <option value="mdy">Month first (01/31/2024)</option>
+      </select>
+      {{ problem("date_order") }}
+    </div>
+    <div class="field">
+      <label for="f-timezone">Time zone</label>
+      <input id="f-timezone" name="timezone" autocomplete="off">
+      <small>Of times without an offset, such as America/New_York.</small>
+      {{ problem("timezone") }}
+    </div>
+    <div class="field">
+      <label for="f-file-symbol">Symbol in the file</label>
+      <input id="f-file-symbol" name="file_symbol" autocomplete="off">
+      <small>Only if the file holds several symbols.</small>
+      {{ problem("file_symbol") }}
+    </div>
+    <div class="field">
+      <label for="f-splits">Splits</label>
+      <textarea id="f-splits" name="splits" rows="3"></textarea>
+      <small>One per line, such as 2024-06-10:10 for ten new shares for one old.</small>
+      {{ problem("splits") }}
+    </div>
+    <div class="field">
+      <label for="f-overlap">Bars that are already stored</label>
+      <select id="f-overlap" name="overlap_policy">
+        <option value="reject">Stop the import</option>
+        <option value="merge">Keep them and add other days</option>
+        <option value="overwrite">Replace them</option>
+      </select>
+      {{ problem("overlap_policy") }}
+    </div>
+    <div class="field">
+      <label class="check"><input type="checkbox" name="official_daily" value="yes"> Official daily bars</label>
+      <small>Databento only: the exchange's own daily bars, such as ohlcv-eod.</small>
+      {{ problem("official_daily") }}
+    </div>
+    <div class="field field-wide">
+      {{ problem("columns") }}
+      <details>
+        <summary>Columns</summary>
+        <p class="muted">Only if the file's column names are not recognised.</p>
+        <div class="form-grid">
+          {% for name, label in (("timestamp_col", "Time"), ("open_col", "Open"), ("high_col", "High"), ("low_col", "Low"), ("close_col", "Close"), ("volume_col", "Volume")) %}
+          <label class="field">{{ label }} <input name="{{ name }}" autocomplete="off"></label>
+          {% endfor %}
+        </div>
+      </details>
+    </div>
+    <div class="field-wide form-actions">
+      <button type="submit" class="button button-primary" id="preview-button">Preview</button>
+      <span id="preview-wait" class="htmx-indicator" role="status">Reading the file. A large file takes a while.</span>
+    </div>
+  </form>
+</section>
+<div id="preview" aria-live="polite"></div>
+{{ charts.scripts() }}
+{% endblock %}

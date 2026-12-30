@@ -1,0 +1,7 @@
+{% extends "layout.html" %}
+{% block title %}Run {{ row.job.id }}{% endblock %}
+{% block content %}
+<p><a href="/runs">All runs</a></p>
+<h1>{{ row.job.title }} <span class="muted">Run {{ row.job.id }}</span></h1>
+{% include "parts/run.html" %}
+{% endblock %}

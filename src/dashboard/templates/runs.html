@@ -1,0 +1,45 @@
+{% extends "layout.html" %}
+{% import "macros.html" as ui %}
+{% block title %}Runs{% endblock %}
+{% block content %}
+<h1>Runs</h1>
+<div class="stack">
+  {% call ui.card("Update stored prices") %}
+    <form class="fields" hx-get="/runs/confirm/update-prices" hx-target="#dialog-area">
+      <label for="update-scope">Symbols</label>
+      <select id="update-scope" name="scope">
+        <option value="all">All stored symbols</option>
+        <option value="universe">Those of the universe strategies that trade</option>
+        <option value="symbols">The ones named here</option>
+      </select>
+      <label for="update-symbols">Names</label>
+      <input id="update-symbols" name="symbols" type="text" placeholder="KO, PEP" autocomplete="off">
+      <button id="update-start" type="submit" class="button">Update stored prices…</button>
+    </form>
+  {% endcall %}
+
+  {% include "parts/runs_active.html" %}
+
+  <section class="card">
+    <header class="card-head"><h2>Ended</h2></header>
+    <form class="fields" method="get" action="/runs">
+      <label for="filter-status">Status</label>
+      <select id="filter-status" name="status">
+        <option value="">All</option>
+        {% for value in statuses_ended %}
+        <option value="{{ value }}"{% if ended.status == value %} selected{% endif %}>{{ value | capitalize }}</option>
+        {% endfor %}
+      </select>
+      <label for="filter-kind">Kind</label>
+      <select id="filter-kind" name="kind">
+        <option value="">All</option>
+        {% for kind in kinds %}
+        <option value="{{ kind.name }}"{% if ended.kind == kind.name %} selected{% endif %}>{{ kind.title }}</option>
+        {% endfor %}
+      </select>
+      <button type="submit" class="button">Show</button>
+    </form>
+    {% include "parts/runs_ended.html" %}
+  </section>
+</div>
+{% endblock %}

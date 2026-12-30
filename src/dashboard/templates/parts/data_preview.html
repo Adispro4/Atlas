@@ -1,0 +1,50 @@
+{% import "parts/data_chart.html" as charts %}
+<input type="hidden" name="replaces" value="{{ upload_id }}" form="import-form">
+<section class="card">
+  <header class="card-head"><h2>Preview of {{ name }}</h2></header>
+  {% if problems %}
+  <div class="notice notice-bad">
+    <p><strong>This file cannot be imported as it is.</strong></p>
+    <ul>{% for text in problems %}<li>{{ text }}</li>{% endfor %}</ul>
+  </div>
+  {% endif %}
+  {% for text in warnings %}<div class="notice"><p>{{ text }}</p></div>{% endfor %}
+  <dl class="facts">
+    <dt>Stored as</dt><dd>{{ preview.symbol }}, {{ preview.bar_size }}, provider {{ preview.provider or "not given" }}</dd>
+    <dt>Currency</dt><dd>{{ preview.currency or "Not known" }}</dd>
+    <dt>Bars</dt><dd>{{ "{:,}".format(preview.bars) }}{% if preview.bars %} from {{ preview.first }} to {{ preview.last }}{% endif %}</dd>
+    {% if preview.time_zone %}<dt>Dates</dt><dd>{{ preview.time_zone }}</dd>{% endif %}
+    {% if preview.columns %}<dt>Columns</dt><dd>{% for field, column in preview.columns.items() %}{{ field }} = {{ column }}{% if not loop.last %}, {% endif %}{% endfor %}</dd>{% endif %}
+    {% if preview.adjustments %}<dt>Adjusted</dt><dd>{{ preview.adjustments | join("; ") }}</dd>{% endif %}
+    {% if preview.overlap %}<dt>Already stored</dt><dd>{{ "{:,}".format(preview.overlap.stored_bars) }} bars from {{ preview.overlap.stored_first }} to {{ preview.overlap.stored_last }}, {{ "{:,}".format(preview.overlap.shared_bars) }} of them also in the file</dd>{% endif %}
+  </dl>
+  {% if preview.findings %}
+  <h3>To check</h3>
+  <ul>{% for text in preview.findings[:50] %}<li>{{ text }}</li>{% endfor %}</ul>
+  {% if preview.findings | length > 50 %}<p class="muted">{{ preview.findings | length - 50 }} more.</p>{% endif %}
+  {% endif %}
+  {% if chart %}{{ charts.chart(chart, "Price chart of the bars in the file. The first and last bars are in the table below.") }}{% endif %}
+  {% if rows %}
+  <h3>First and last bars</h3>
+  <div class="table-box" tabindex="0" role="region" aria-label="First and last bars of the file">
+    <table>
+      <thead><tr>{% for title in ("Time", "Open", "High", "Low", "Close", "Volume") %}<th scope="col">{{ title }}</th>{% endfor %}</tr></thead>
+      <tbody>
+        {% for row in rows %}
+        <tr><td>{{ row.time }}</td><td>{{ "%g" | format(row.open) }}</td><td>{{ "%g" | format(row.high) }}</td><td>{{ "%g" | format(row.low) }}</td><td>{{ "%g" | format(row.close) }}</td><td>{{ "{:,.0f}".format(row.volume) }}</td></tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% endif %}
+  {% if not problems %}
+  <div class="form-actions">
+    <button type="button" class="button button-primary" hx-post="/data/import/{{ upload_id }}" hx-target="#preview"
+            hx-request='{"timeout": 600000}' hx-indicator="#import-wait" hx-disabled-elt="this">
+      {% if replacing %}Replace stored bars and import {{ "{:,}".format(preview.bars) }} bars{% else %}Import {{ "{:,}".format(preview.bars) }} bars{% endif %}
+    </button>
+    <span id="import-wait" class="htmx-indicator" role="status">Importing.</span>
+  </div>
+  {% endif %}
+</section>
+{% include "parts/data_errors.html" %}

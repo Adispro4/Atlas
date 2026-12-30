@@ -9,6 +9,7 @@ from __future__ import annotations
 import logging
 import secrets
 from dataclasses import dataclass
+from functools import partial
 from typing import TYPE_CHECKING
 
 
@@ -54,6 +55,11 @@ ACTIONS: dict[str, Action] = {
     for action in (
         Action("display.currency", "Show money in GBP or USD.", needs_confirmation=False),
         Action("display.theme", "Show the pages light, dark, or as the computer is set.", needs_confirmation=False),
+        Action("data.import", "Import a price file.", needs_confirmation=False),
+        Action("jobs.start", "Start a piece of research work.", needs_confirmation=False),
+        Action("jobs.stop", "Stop a run, or take it out of the queue.", needs_confirmation=False),
+        Action("jobs.kill", "End a run at once that did not stop.", needs_confirmation=True),
+        Action("jobs.front", "Move a run to the front of the queue.", needs_confirmation=False),
     )
 }
 
@@ -112,10 +118,23 @@ class ActionRunner:
         *function* returns a sentence about the result, and raises ``ActionRefused``
         if it must not be done. If the action cannot be recorded, it is not run.
         """
+        return self.run_numbered(who, name, target, details, lambda _action_id: function(), confirmed=confirmed)
+
+    def run_numbered(
+        self,
+        who: RequestInfo,
+        name: str,
+        target: str,
+        details: Mapping[str, object],
+        function: Callable[[int], str],
+        *,
+        confirmed: bool = False,
+    ) -> ActionOutcome:
+        """As ``run``, for a *function* that keeps the number of the action beside what it makes."""
         action_id = self._database.start_action(
             who=who.who, from_address=who.from_address, action=name, target=target, details=details
         )
-        status, result = self._carry_out(name, function, confirmed=confirmed)
+        status, result = self._carry_out(name, partial(function, action_id), confirmed=confirmed)
         self._database.finish_action(action_id, status, result)
         return ActionOutcome(action_id, status, result)
 

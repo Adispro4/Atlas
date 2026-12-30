@@ -1,0 +1,56 @@
+{% extends "layout.html" %}
+{% import "macros.html" as ui %}
+{% import "parts/data_chart.html" as charts %}
+{% block title %}Compare {{ symbol }}{% endblock %}
+{% block content %}
+<p class="crumb"><a href="/data">Data</a> / <a href="{{ series_url }}">{{ symbol }}</a></p>
+<h1>Compare {{ symbol }} <span class="muted">{{ bar_size }}</span></h1>
+<form class="fields" action="/data/compare" method="get">
+  <input type="hidden" name="symbol" value="{{ symbol }}">
+  <input type="hidden" name="bar_size" value="{{ bar_size }}">
+  <input type="hidden" name="sec_type" value="{{ sec_type }}">
+  {% for name, label, chosen in (("first", "First provider", first), ("second", "Second provider", second)) %}
+  <label>{{ label }}
+    <select name="{{ name }}">
+      {% for provider in providers %}<option value="{{ provider }}"{% if provider == chosen %} selected{% endif %}>{{ provider }}</option>{% endfor %}
+    </select>
+  </label>
+  {% endfor %}
+  <button type="submit" class="button">Compare</button>
+</form>
+{% if problem %}
+<div class="notice notice-bad"><p>{{ problem }}</p></div>
+{% else %}
+<div class="stack">
+  <section class="card">
+    <dl class="figures figures-tight">
+      {{ ui.figure("Bars in both", "{:,}".format(result.shared)) }}
+      {{ ui.figure("Median difference", "{:.2%}".format(result.median_difference) if result.median_difference is not none else "–", "of the close") }}
+      {{ ui.figure("Largest difference", "{:.2%}".format(result.largest_difference) if result.largest_difference is not none else "–", "of the close") }}
+      {{ ui.figure("Only in " ~ first, "{:,}".format(result.only_first | length)) }}
+      {{ ui.figure("Only in " ~ second, "{:,}".format(result.only_second | length)) }}
+    </dl>
+    {% if factor %}<div class="notice"><p>{{ factor }}</p></div>{% endif %}
+  </section>
+  {% if chart %}
+  <section class="card">
+    <header class="card-head"><h2>{{ second }} against {{ first }}, in percent</h2></header>
+    {{ charts.chart(chart, "Difference of the close in percent over time. The largest are in the table below.") }}
+  </section>
+  {% endif %}
+  {% call ui.card("Largest differences") %}
+    {{ ui.data_table("Largest differences", ["Time", first, second, "Difference"], largest, "The providers share no bar.") }}
+  {% endcall %}
+  {% for name, days in ((first, result.only_first), (second, result.only_second)) %}
+    {% if days %}
+    <details class="card">
+      <summary>{{ "{:,}".format(days | length) }} bars only in {{ name }}</summary>
+      <p>{% for day in days[-200:] | reverse %}{{ day[:16].replace("T", " ") }}{% if not loop.last %}, {% endif %}{% endfor %}</p>
+      {% if days | length > 200 %}<p class="muted">The newest 200 are shown.</p>{% endif %}
+    </details>
+    {% endif %}
+  {% endfor %}
+</div>
+{% if chart %}{{ charts.scripts() }}{% endif %}
+{% endif %}
+{% endblock %}
