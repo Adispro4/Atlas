@@ -120,7 +120,7 @@ def _write_csv_for_ingest(
         }
 
     ohlcv = _make_valid_ohlcv_rows(n_rows)
-    dates = pd.date_range(start_date, periods=n_rows, freq="D", tz="UTC")
+    dates = pd.bdate_range(start_date, periods=n_rows, tz="UTC")
     date_strs = [d.strftime("%Y-%m-%d %H:%M:%S+00:00") for d in dates]
 
     header = ",".join(col_names[c] for c in _CANONICAL_SIX)
@@ -276,6 +276,7 @@ def test_schema_invariance(alias_choices: dict[str, str], n_rows: int) -> None:
             symbol="TEST",
             bar_size="1 day",
             timezone="UTC",
+            currency="USD",
             skip_normalize=True,
         )
 
@@ -315,18 +316,18 @@ def test_schema_invariance(alias_choices: dict[str, str], n_rows: int) -> None:
 )
 @settings(max_examples=100, suppress_health_check=[HealthCheck.too_slow], deadline=None)
 def test_round_trip_fidelity(n_valid: int, n_invalid: int, n_duplicate: int) -> None:
-    """rows_imported == total_rows - expected_rejections - expected_dedup_removals."""
+    """All rows are imported, or none: a bad bar or two different bars for one time stop the import."""
     tmp_dir = None
     try:
         tmp_dir, store, metadata = _make_temp_env()
 
         # Build rows: valid rows first, then invalid, then duplicates of valid
         lines = ["date,open,high,low,close,volume"]
-        base_date = datetime(2024, 1, 1, tzinfo=UTC)
+        days = pd.bdate_range("2024-01-01", periods=n_valid + n_invalid, tz="UTC")
 
         # Valid rows
         for i in range(n_valid):
-            dt = base_date + timedelta(days=i)
+            dt = days[i]
             date_str = dt.strftime("%Y-%m-%d %H:%M:%S+00:00")
             o = 100.0 + i
             h = o + 5.0
@@ -337,13 +338,13 @@ def test_round_trip_fidelity(n_valid: int, n_invalid: int, n_duplicate: int) -> 
 
         # Invalid rows (non-positive open price → rejected)
         for i in range(n_invalid):
-            dt = base_date + timedelta(days=n_valid + i)
+            dt = days[n_valid + i]
             date_str = dt.strftime("%Y-%m-%d %H:%M:%S+00:00")
             lines.append(f"{date_str},0.0,110.0,90.0,105.0,1000.0")
 
-        # Duplicate rows (same timestamps as first n_duplicate valid rows, keep last)
+        # Different bars for the times of the first n_duplicate valid rows
         for i in range(min(n_duplicate, n_valid)):
-            dt = base_date + timedelta(days=i)
+            dt = days[i]
             date_str = dt.strftime("%Y-%m-%d %H:%M:%S+00:00")
             o = 200.0 + i  # Different values — last occurrence kept
             h = o + 5.0
@@ -360,23 +361,19 @@ def test_round_trip_fidelity(n_valid: int, n_invalid: int, n_duplicate: int) -> 
             file_path=csv_path,
             symbol="TEST",
             bar_size="1 day",
+            currency="USD",
             skip_normalize=True,
         )
 
         result = ingester.ingest(config)
 
-        # Expected: duplicates are deduped (keep last), then invalid rows rejected.
-        # After dedup: n_valid unique valid timestamps + n_invalid unique invalid timestamps.
-        # The duplicates replace valid rows (same timestamps), so unique count stays n_valid + n_invalid.
-        # After validation: n_invalid rows rejected.
-        # Result: n_valid rows imported.
-        expected_imported = n_valid
-
-        if expected_imported == 0:
+        if n_invalid or n_duplicate:
             assert result.success is False
+            assert result.rows_imported == 0
+            assert not store.exists("TEST", "STK", "1 day")
         else:
             assert result.success is True
-            assert result.rows_imported == expected_imported
+            assert result.rows_imported == n_valid
 
     finally:
         if tmp_dir is not None:
@@ -406,6 +403,7 @@ def test_idempotent_overwrite(n_rows: int) -> None:
             file_path=csv_path,
             symbol="TEST",
             bar_size="1 day",
+            currency="USD",
             overlap_policy="overwrite",
             skip_normalize=True,
         )
@@ -418,6 +416,7 @@ def test_idempotent_overwrite(n_rows: int) -> None:
             file_path=csv_path,
             symbol="TEST",
             bar_size="1 day",
+            currency="USD",
             overlap_policy="overwrite",
             skip_normalize=True,
         )
@@ -457,6 +456,7 @@ def test_metadata_parquet_consistency(n_rows: int) -> None:
             file_path=csv_path,
             symbol="TEST",
             bar_size="1 day",
+            currency="USD",
             skip_normalize=True,
         )
 

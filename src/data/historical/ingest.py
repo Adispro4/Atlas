@@ -14,15 +14,22 @@ from __future__ import annotations
 import logging
 import sqlite3  # noqa: F401 — documents sqlite3.DatabaseError as propagating exception from ingest()
 import zipfile
-from dataclasses import dataclass, field
-from datetime import UTC
+from dataclasses import dataclass, field, replace
+from datetime import UTC, date
 from pathlib import Path
-from typing import TYPE_CHECKING, Literal, Never
+from typing import TYPE_CHECKING, Any, Literal, Never
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import numpy as np
 import pandas as pd
 from pydantic import BaseModel, Field, field_validator
+
+from src.core.bar_checks import BarChecker
+from src.core.config import DataConfig
+from src.data.historical import import_checks as checks
+from src.data.historical.import_preview import ImportPreview, bar_rows, bar_time
+from src.data.historical.import_validation import OhlcvValidator
+from src.data.historical.providers import check_provider
 
 
 if TYPE_CHECKING:
@@ -66,15 +73,20 @@ class IngestConfig(BaseModel):
     bar_size: str
     sec_type: str = Field(default="STK")
     exchange: str = Field(default="SMART", min_length=1)
-    currency: str = Field(
-        default="USD",
+    currency: str | None = Field(
+        default=None,
         min_length=3,
         max_length=3,
         pattern=r"^[A-Z]{3}$",
     )
     timezone: str | None = None
     delimiter: str | None = None
-    source_label: str | None = Field(default=None, max_length=128)
+    provider: str | None = None
+    preset: Literal["auto", "databento"] = "auto"
+    file_symbol: str | None = None
+    date_order: Literal["dmy", "mdy"] | None = None
+    splits: tuple[tuple[date, float], ...] = ()
+    official_daily: bool = False
     overlap_policy: Literal["reject", "merge", "overwrite"] = "reject"
     skip_normalize: bool = False
 
@@ -95,6 +107,11 @@ class IngestConfig(BaseModel):
         if _UNSAFE_PATTERN.search(v):
             raise ValueError(f"Symbol contains unsafe characters: {v!r}")
         return v
+
+    @field_validator("provider")
+    @classmethod
+    def _validate_provider(cls, v: str | None) -> str | None:
+        return v if v is None else check_provider(v)
 
     @field_validator("bar_size")
     @classmethod
@@ -148,6 +165,7 @@ class IngestResult:
     normalization_result: NormalizationResult | None = None
     warnings: list[str] = field(default_factory=list)
     error_message: str | None = None
+    preview: ImportPreview | None = None
 
 
 # ---------------------------------------------------------------------------
@@ -196,6 +214,23 @@ ALIAS_TABLE: dict[str, str] = {
 # Column resolution constants.
 # ---------------------------------------------------------------------------
 
+_DATABENTO_COLUMNS: dict[str, str] = {
+    "timestamp_col": "ts_event",
+    "open_col": "open",
+    "high_col": "high",
+    "low_col": "low",
+    "close_col": "close",
+    "volume_col": "volume",
+}
+
+_ADJUSTED_ALIASES: frozenset[str] = frozenset(name for name, target in ALIAS_TABLE.items() if target == "adj_close")
+
+_EXTENSIONS: tuple[str, ...] = (".csv", ".tsv", ".xlsx", ".parquet")
+
+_EXCHANGE_TIMEZONE = "America/New_York"
+
+_FILE_ADJUSTED = "adjusted for splits and dividends by the file"
+
 _CANONICAL_FIELDS: tuple[str, ...] = ("timestamp", "open", "high", "low", "close", "volume")
 """The six required canonical column names after resolution."""
 
@@ -215,25 +250,34 @@ _OVERRIDE_ATTRS: tuple[tuple[str, str], ...] = (
 # ---------------------------------------------------------------------------
 
 
-class DataIngester:
+class DataIngester(OhlcvValidator):
     """Parses, validates, and stores user-sourced OHLCV data.
 
     Composes :class:`ParquetStore`, :class:`MetadataIndex`, and optionally
     :class:`DataNormalizer`.  All dependencies injected via constructor — no
     global singletons.
+
+    *store* is the store of the provider. *reference* holds IBKR's prices, which
+    are only read, to notice prices in another unit. *metadata* may be ``None``
+    for ``inspect()``, which writes nothing.
     """
 
     def __init__(
         self,
         store: ParquetStore,
-        metadata: MetadataIndex,
+        metadata: MetadataIndex | None,
         normalizer: DataNormalizer | None = None,
+        *,
+        reference: ParquetStore | None = None,
+        data: DataConfig | None = None,
     ) -> None:
         self._store = store
+        self._reference = reference
+        self._data = data or DataConfig()
         self._metadata = metadata
         self._normalizer = normalizer
         self._overwrite_backup_path: Path | None = None
-        if normalizer is None:
+        if normalizer is None and metadata is not None:
             logger.warning(
                 "DataIngester created without DataNormalizer — post-import normalization will be skipped",
                 extra=_DOMAIN,
@@ -283,7 +327,7 @@ class DataIngester:
 
         raise ValueError("No reliable delimiter detected from candidates: comma, tab, semicolon, pipe")
 
-    def _parse_file(self, config: IngestConfig) -> pd.DataFrame:
+    def _parse_file(self, config: IngestConfig, *, as_text: bool = False) -> pd.DataFrame:
         """Parse CSV/TSV/Excel into a raw :class:`~pandas.DataFrame`.
 
         Dispatches by file extension (case-insensitive):
@@ -310,15 +354,20 @@ class DataIngester:
         suffix = file_path.suffix.lower()
 
         # --- Reject unsupported extensions ---
-        if suffix not in (".csv", ".tsv", ".xlsx"):
-            raise ValueError(f"Unsupported file extension '{suffix}'. Supported: .csv, .tsv, .xlsx")
+        if suffix not in _EXTENSIONS:
+            raise ValueError(f"Unsupported file extension '{suffix}'. Supported: {', '.join(_EXTENSIONS)}")
 
         # --- Reject empty files (0 bytes) ---
         if file_path.stat().st_size == 0:
             raise ValueError("Input file contains no data rows")
 
         # --- Dispatch by format ---
-        df = self._read_text_file(config, suffix) if suffix in (".csv", ".tsv") else self._read_excel_file(config)
+        if suffix in (".csv", ".tsv"):
+            df = self._read_text_file(config, suffix, as_text=as_text)
+        elif suffix == ".parquet":
+            df = self._read_parquet_file(config)
+        else:
+            df = self._read_excel_file(config)
 
         # --- Reject headers-only files ---
         if len(df) == 0:
@@ -326,7 +375,7 @@ class DataIngester:
 
         return df
 
-    def _read_text_file(self, config: IngestConfig, suffix: str) -> pd.DataFrame:
+    def _read_text_file(self, config: IngestConfig, suffix: str, *, as_text: bool = False) -> pd.DataFrame:
         """Read a CSV or TSV file with delimiter resolution and encoding fallback.
 
         Encoding chain: ``utf-8-sig`` → ``latin-1``.  If the first
@@ -335,14 +384,7 @@ class DataIngester:
         immediately (ragged rows are not an encoding issue).
         """
         file_path = config.file_path
-
-        # Resolve delimiter
-        if config.delimiter is None:
-            delimiter = "," if suffix == ".csv" else "\t"
-        elif config.delimiter == "auto":
-            delimiter = self._detect_delimiter(file_path)
-        else:
-            delimiter = config.delimiter
+        delimiter = self._delimiter(config, suffix)
 
         # Encoding fallback chain: utf-8-sig → latin-1
         df: pd.DataFrame | None = None
@@ -353,6 +395,7 @@ class DataIngester:
                     sep=delimiter,
                     encoding=encoding,
                     header=0,
+                    dtype=str if as_text else None,
                 )
                 break
             except UnicodeDecodeError:
@@ -364,6 +407,26 @@ class DataIngester:
             raise ValueError(f"Cannot decode file as UTF-8 or Latin-1: {file_path.resolve()}")
 
         return df
+
+    def _delimiter(self, config: IngestConfig, suffix: str) -> str:
+        """The column separator of a text file, and ``""`` for other files."""
+        if suffix not in (".csv", ".tsv"):
+            return ""
+        if config.delimiter is None:
+            return "," if suffix == ".csv" else "\t"
+        return self._detect_delimiter(config.file_path) if config.delimiter == "auto" else config.delimiter
+
+    def _read_parquet_file(self, config: IngestConfig) -> pd.DataFrame:
+        """Read a Parquet file. A named index, such as ``ts_event``, becomes a column."""
+        if config.delimiter is not None:
+            raise ValueError("Delimiter configuration is not applicable to Parquet files")
+        try:
+            df = pd.read_parquet(config.file_path)
+        except (ValueError, KeyError) as exc:
+            raise ValueError(f"Invalid Parquet file: {exc}") from exc
+        if df.index.name is not None:
+            df = df.reset_index()
+        return df.reset_index(drop=True)
 
     def _read_excel_file(self, config: IngestConfig) -> pd.DataFrame:
         """Read an Excel (``.xlsx``) file via ``openpyxl``.
@@ -444,6 +507,17 @@ class DataIngester:
         """
         # Phase 1: strip whitespace from headers
         df = df.rename(columns=lambda c: c.strip() if isinstance(c, str) else c)
+        resolved = self._map_columns(df, config)
+
+        # Phase 8: select and rename to canonical ordering
+        canonical_to_input = {c: i for i, c in resolved.items()}
+        selected = [canonical_to_input[c] for c in _CANONICAL_FIELDS]
+        result = df[selected].copy()
+        rename_map = {canonical_to_input[c]: c for c in _CANONICAL_FIELDS}
+        return result.rename(columns=rename_map)
+
+    def _map_columns(self, df: pd.DataFrame, config: IngestConfig) -> dict[str, str]:
+        """Which column of the file is which field. Raises ``ValueError`` if a field is missing or ambiguous."""
         available_cols: list[str] = sorted(df.columns.tolist())
 
         # Phase 2: CLI overrides (skip alias table for these)
@@ -470,12 +544,7 @@ class DataIngester:
         if unresolved:
             raise ValueError(f"Cannot resolve columns: {unresolved}. Available: {available_cols}")
 
-        # Phase 8: select and rename to canonical ordering
-        canonical_to_input = {c: i for i, c in resolved.items()}
-        selected = [canonical_to_input[c] for c in _CANONICAL_FIELDS]
-        result = df[selected].copy()
-        rename_map = {canonical_to_input[c]: c for c in _CANONICAL_FIELDS}
-        return result.rename(columns=rename_map)
+        return resolved
 
     @staticmethod
     def _apply_overrides(
@@ -606,14 +675,14 @@ class DataIngester:
         # Path A: All values are numeric → Unix epoch seconds
         # ----------------------------------------------------------
         if self._is_numeric_column(col):
-            numeric_vals = pd.to_numeric(col, errors="coerce")
-            result = pd.to_datetime(numeric_vals, unit="s", utc=True)
-            return pd.DatetimeIndex(result).floor("s")
+            col = checks.read_stamp_numbers(col, config.preset)
+            if col.dt.tz is not None:
+                return pd.DatetimeIndex(col).tz_convert("UTC").floor("s")
 
         # ----------------------------------------------------------
         # Path B: String-based parsing with format detection
         # ----------------------------------------------------------
-        parsed = self._try_parse_string_timestamps(col)
+        parsed = self._try_parse_string_timestamps(checks.apply_date_order(col, config.date_order))
 
         # ----------------------------------------------------------
         # Timezone awareness classification
@@ -737,7 +806,7 @@ class DataIngester:
             try:
                 pd.to_datetime(val)
             except (ValueError, TypeError):
-                failures.append(f"  row {idx}: {val!r}")
+                failures.append(f"  line {int(str(idx)) + 2}: {val!r}")
             if len(failures) >= cls._MAX_FAILURE_SAMPLES:
                 break
 
@@ -790,261 +859,6 @@ class DataIngester:
             raise
 
         return localized.tz_convert("UTC").floor("s")
-
-    # ------------------------------------------------------------------
-    # OHLCV validation (Layer 2)
-    # ------------------------------------------------------------------
-
-    _OHLCV_COLS: tuple[str, ...] = ("open", "high", "low", "close", "volume")
-    """The five OHLCV columns subject to validation."""
-
-    _OHLC_COLS: tuple[str, ...] = ("open", "high", "low", "close")
-    """The four price columns requiring strictly positive values."""
-
-    _MAX_VALIDATION_WARNINGS: int = 10
-    """Maximum sample violation descriptions in the warnings list."""
-
-    def _validate_ohlcv(
-        self,
-        df: pd.DataFrame,
-    ) -> tuple[pd.DataFrame, list[str]]:
-        """Row-level OHLCV validation with canonical ordering.
-
-        Applies validation in strict order per Req 4 AC9:
-
-        1. Column-level coercion to ``float64`` via ``pd.to_numeric(errors="coerce")``.
-        2. Duplicate timestamp deduplication keeping last occurrence.
-        3. Row-level validation on deduplicated rows only.
-        4. Ascending timestamp sort.
-
-        Args:
-            df: DataFrame with canonical OHLCV columns and a UTC
-                ``DatetimeIndex``.
-
-        Returns:
-            Tuple of ``(valid_df, warnings_list)``.  If all rows are
-            rejected, ``valid_df`` is an empty DataFrame with the
-            correct columns and dtypes.
-
-        Raises:
-            ValueError: If any OHLCV column is 100% NaN after
-                coercion (column name and first 3 raw samples
-                reported in the error).
-        """
-        warnings: list[str] = []
-
-        # ----------------------------------------------------------
-        # Phase 1: Column-level coercion to float64
-        # ----------------------------------------------------------
-        df = self._coerce_ohlcv_columns(df)
-
-        # ----------------------------------------------------------
-        # Phase 2: Duplicate timestamp deduplication (keep last)
-        # ----------------------------------------------------------
-        df = self._dedup_timestamps(df)
-
-        # ----------------------------------------------------------
-        # Phase 3: Row-level validation on deduplicated rows
-        # ----------------------------------------------------------
-        valid_mask, warnings = self._validate_rows(df, warnings)
-        valid_df = df.loc[valid_mask].copy()
-
-        rejected_count = int((~valid_mask).sum())
-        valid_count = int(valid_mask.sum())
-
-        if rejected_count > 0:
-            warnings.append(f"Rejected {rejected_count} rows, {valid_count} valid rows remaining")
-
-        # ----------------------------------------------------------
-        # Phase 4: Ascending timestamp sort
-        # ----------------------------------------------------------
-        if len(valid_df) > 0:
-            valid_df = valid_df.sort_index()
-
-        return valid_df, warnings
-
-    def _coerce_ohlcv_columns(
-        self,
-        df: pd.DataFrame,
-    ) -> pd.DataFrame:
-        """Coerce all OHLCV columns to ``float64`` via ``pd.to_numeric``.
-
-        Raises :class:`ValueError` if any column becomes 100% NaN after
-        coercion, reporting the column name and first 3 raw sample values
-        from the pre-coercion data.
-        """
-        df = df.copy()
-        for col in self._OHLCV_COLS:
-            raw_values = df[col].copy()
-            df[col] = pd.to_numeric(df[col], errors="coerce").astype("float64")
-            if df[col].isna().all():
-                samples = raw_values.head(3).tolist()
-                raise ValueError(f"Column '{col}' is 100% non-numeric after coercion. First 3 raw values: {samples}")
-        return df
-
-    def _dedup_timestamps(
-        self,
-        df: pd.DataFrame,
-    ) -> pd.DataFrame:
-        """Deduplicate rows with identical timestamps, keeping last occurrence.
-
-        Matches ``ParquetStore._merge()`` semantics where newer data wins.
-        Logs at WARNING with ``[SYSTEM.DATA]`` domain if duplicates found.
-        """
-        dup_mask = df.index.duplicated(keep="last")
-        dup_count = int(dup_mask.sum())
-        if dup_count > 0:
-            logger.warning(
-                "Deduplicating %d duplicate timestamps (keeping last occurrence)",
-                dup_count,
-                extra=_DOMAIN,
-            )
-            df = df[~dup_mask]
-        return df
-
-    def _validate_rows(
-        self,
-        df: pd.DataFrame,
-        warnings: list[str],
-    ) -> tuple[pd.Series, list[str]]:
-        """Apply row-level validation rules to each row.
-
-        Validation checks (vectorized across all rows):
-
-        1. OHLC: reject if NaN, Inf, -Inf, or non-positive (≤ 0).
-        2. Volume: reject if NaN, Inf, -Inf, or strictly negative (< 0).
-           Zero volume is permitted.
-        3. OHLC relationship: reject if ``high < max(open, close)``
-           or ``low > min(open, close)``.
-
-        Returns:
-            Tuple of ``(valid_mask, updated_warnings)``.
-        """
-        valid_mask = pd.Series(True, index=df.index)
-        violation_samples: list[str] = []
-
-        # --- Vectorized OHLC validation (NaN, Inf, non-positive) ---
-        for col in self._OHLC_COLS:
-            vals = df[col].to_numpy()
-            bad = np.isnan(vals) | np.isinf(vals) | (vals <= 0.0)
-            if bad.any():
-                self._collect_price_violations(vals, bad, valid_mask, col, violation_samples)
-                valid_mask &= ~bad
-
-        # --- Vectorized volume validation (NaN, Inf, negative) ---
-        vol_vals = df["volume"].to_numpy()
-        bad_vol = np.isnan(vol_vals) | np.isinf(vol_vals) | (vol_vals < 0.0)
-        if bad_vol.any():
-            self._collect_volume_violations(vol_vals, bad_vol, valid_mask, violation_samples)
-            valid_mask &= ~bad_vol
-
-        # --- Vectorized OHLC relationship checks ---
-        o = df["open"].to_numpy()
-        h = df["high"].to_numpy()
-        lo = df["low"].to_numpy()
-        c = df["close"].to_numpy()
-
-        max_oc = np.maximum(o, c)
-        min_oc = np.minimum(o, c)
-
-        bad_high = h < max_oc
-        if bad_high.any():
-            failing_indices = np.flatnonzero(bad_high & valid_mask.to_numpy())
-            for row_idx in failing_indices:
-                reason = f"high ({h[row_idx]}) < max(open, close) ({max_oc[row_idx]})"
-                self._log_row_rejection(row_idx, "high", h[row_idx], reason)
-                if len(violation_samples) < self._MAX_VALIDATION_WARNINGS:
-                    violation_samples.append(f"Row {row_idx}: {reason}")
-            valid_mask &= ~bad_high
-
-        bad_low = lo > min_oc
-        if bad_low.any():
-            failing_indices = np.flatnonzero(bad_low & valid_mask.to_numpy())
-            for row_idx in failing_indices:
-                reason = f"low ({lo[row_idx]}) > min(open, close) ({min_oc[row_idx]})"
-                self._log_row_rejection(row_idx, "low", lo[row_idx], reason)
-                if len(violation_samples) < self._MAX_VALIDATION_WARNINGS:
-                    violation_samples.append(f"Row {row_idx}: {reason}")
-            valid_mask &= ~bad_low
-
-        warnings.extend(violation_samples)
-        return valid_mask, warnings
-
-    def _collect_price_violations(
-        self,
-        vals: np.ndarray,
-        bad_mask: np.ndarray,
-        valid_mask: pd.Series,
-        col: str,
-        violation_samples: list[str],
-    ) -> None:
-        """Log and collect warning samples for invalid price values."""
-        failing_indices = np.flatnonzero(bad_mask & valid_mask.to_numpy())
-        for row_idx in failing_indices:
-            val = vals[row_idx]
-            reason = self._classify_price_violation(val)
-            self._log_row_rejection(row_idx, col, val, reason)
-            if len(violation_samples) < self._MAX_VALIDATION_WARNINGS:
-                violation_samples.append(f"Row {row_idx}: {col}={val!r} ({reason})")
-
-    def _collect_volume_violations(
-        self,
-        vol_vals: np.ndarray,
-        bad_mask: np.ndarray,
-        valid_mask: pd.Series,
-        violation_samples: list[str],
-    ) -> None:
-        """Log and collect warning samples for invalid volume values."""
-        failing_indices = np.flatnonzero(bad_mask & valid_mask.to_numpy())
-        for row_idx in failing_indices:
-            val = vol_vals[row_idx]
-            reason = self._classify_volume_violation(val)
-            self._log_row_rejection(row_idx, "volume", val, reason)
-            if len(violation_samples) < self._MAX_VALIDATION_WARNINGS:
-                violation_samples.append(f"Row {row_idx}: volume={val!r} ({reason})")
-
-    @staticmethod
-    def _classify_price_violation(val: float) -> str:
-        """Return a human-readable reason for a price violation."""
-        if np.isnan(val):
-            return "NaN"
-        if np.isinf(val) and val > 0:
-            return "Inf"
-        if np.isinf(val) and val < 0:
-            return "-Inf"
-        if val <= 0.0:
-            return f"non-positive ({val})"
-        return "unknown"  # pragma: no cover
-
-    @staticmethod
-    def _classify_volume_violation(val: float) -> str:
-        """Return a human-readable reason for a volume violation."""
-        if np.isnan(val):
-            return "NaN"
-        if np.isinf(val) and val > 0:
-            return "Inf"
-        if np.isinf(val) and val < 0:
-            return "-Inf"
-        if val < 0.0:
-            return f"negative ({val})"
-        return "unknown"  # pragma: no cover
-
-    @staticmethod
-    def _log_row_rejection(
-        row_idx: int,
-        col: str,
-        val: object,
-        reason: str,
-    ) -> None:
-        """Log a single row rejection at WARNING with ``[SYSTEM.DATA]``."""
-        logger.warning(
-            "Row %d rejected: %s=%r (%s)",
-            row_idx,
-            col,
-            val,
-            reason,
-            extra=_DOMAIN,
-        )
 
     # ------------------------------------------------------------------
     # Overlap policy (Layer 2)
@@ -1192,12 +1006,35 @@ class DataIngester:
     # Orchestration (Layer 3)
     # ------------------------------------------------------------------
 
-    def ingest(self, config: IngestConfig) -> IngestResult:
-        """Full 10-step data import pipeline.
+    def inspect(self, config: IngestConfig) -> ImportPreview:
+        """What an import would do. Nothing is written.
 
-        Orchestrates file parsing, column resolution, timestamp parsing,
-        OHLCV validation, overlap policy enforcement, Parquet storage,
-        metadata tracking, and optional post-import normalization.
+        Raises:
+            OSError: If the file cannot be read.
+        """
+        preview, bars = self._analyse(config)
+        if bars is None or not self._store.exists(config.symbol, config.sec_type, config.bar_size):
+            return preview
+        stored = self._store.read(config.symbol, config.sec_type, config.bar_size)
+        if stored is None:
+            return preview
+        daily = config.bar_size in checks.DAILY_BAR_SIZES
+        overlap = {
+            "stored_bars": len(stored),
+            "stored_first": bar_time(stored.index.min(), daily),
+            "stored_last": bar_time(stored.index.max(), daily),
+            "shared_bars": len(stored.index.intersection(bars.index)),
+        }
+        error = None
+        if config.overlap_policy == "reject":
+            error = self._reject_overlap(config, bars)[1]
+        elif config.overlap_policy == "merge":
+            error = self._merge_overlap(config, bars)[1]
+        problems = [*preview.problems, error] if error else preview.problems
+        return replace(preview, overlap=overlap, problems=problems)
+
+    def ingest(self, config: IngestConfig) -> IngestResult:
+        """Check the file, and store its bars only if nothing stops the import.
 
         All :class:`ValueError` exceptions are caught internally and
         returned via ``IngestResult(success=False, error_message=...)``.
@@ -1212,59 +1049,25 @@ class DataIngester:
             :class:`IngestResult` with import outcome, row counts,
             Parquet path, and any normalization results.
         """
-        warnings: list[str] = []
+        preview, bars = self._analyse(config)
+        warnings = list(preview.warnings)
+        if preview.problems or bars is None:
+            return IngestResult(
+                success=False,
+                rows_rejected=preview.rows_rejected,
+                warnings=warnings,
+                error_message=" ".join(preview.problems),
+                preview=preview,
+            )
+        config = config.model_copy(update={"currency": preview.currency})
 
         try:
-            # Step 1: File existence check
-            resolved_path = Path(config.file_path).resolve()
-            if not resolved_path.is_file():
-                raise OSError(f"File not found or not a regular file: {resolved_path}")
-
-            # Step 2: Parse file → raw DataFrame
-            df = self._parse_file(config)
-            original_count = len(df)
-
-            # Step 3: Resolve columns → canonical names
-            df = self._resolve_columns(df, config)
-
-            # Step 4: Parse timestamps → UTC DatetimeIndex
-            ts_index = self._parse_timestamps(df, config)
-            df = df.drop(columns=["timestamp"])
-            df.index = ts_index
-            df.index.name = "timestamp"
-
-            # Step 5: Validate OHLCV (coerce → dedup → validate → sort)
-            valid_df, validation_warnings = self._validate_ohlcv(df)
-            warnings.extend(validation_warnings)
-
-            # Step 6: Zero-valid check
-            if len(valid_df) == 0:
-                return IngestResult(
-                    success=False,
-                    rows_imported=0,
-                    rows_rejected=original_count,
-                    parquet_path=None,
-                    normalization_result=None,
-                    warnings=warnings,
-                    error_message=f"All {original_count} rows rejected during validation at {resolved_path}",
-                )
-
             # One lock from reading the stored bars to the last write, so no download slips in between.
             with self._store.locked(config.symbol, config.sec_type, config.bar_size):
-                # Step 7: Overlap policy
-                df_to_write, overlap_error = self._apply_overlap_policy(config, valid_df)
+                df_to_write, overlap_error = self._apply_overlap_policy(config, bars)
                 if overlap_error is not None:
-                    return IngestResult(
-                        success=False,
-                        rows_imported=0,
-                        rows_rejected=0,
-                        parquet_path=None,
-                        normalization_result=None,
-                        warnings=warnings,
-                        error_message=overlap_error,
-                    )
+                    return IngestResult(success=False, warnings=warnings, error_message=overlap_error, preview=preview)
 
-                # Step 8: Write to Parquet
                 bak = getattr(self, "_overwrite_backup_path", None)
                 try:
                     parquet_path = self._store.write(df_to_write, config.symbol, config.sec_type, config.bar_size)
@@ -1278,32 +1081,235 @@ class DataIngester:
                     bak.unlink()
                 self._overwrite_backup_path = None
 
-                # Step 9: Metadata + normalization
-                normalization_result, extra_warnings = self._update_metadata(config, valid_df, parquet_path)
+                normalization_result, extra_warnings = self._update_metadata(config, bars, parquet_path)
                 warnings.extend(extra_warnings)
-
-            # Step 10: Return success
-            rows_rejected = original_count - len(valid_df)
-            return IngestResult(
-                success=True,
-                rows_imported=len(valid_df),
-                rows_rejected=rows_rejected,
-                parquet_path=parquet_path,
-                normalization_result=normalization_result,
-                warnings=warnings,
-            )
-
         except ValueError as exc:
-            return IngestResult(
-                success=False,
-                rows_imported=0,
-                rows_rejected=0,
-                parquet_path=None,
-                normalization_result=None,
-                warnings=warnings,
-                error_message=str(exc),
+            return IngestResult(success=False, warnings=warnings, error_message=str(exc), preview=preview)
+
+        return IngestResult(
+            success=True,
+            rows_imported=len(bars),
+            parquet_path=parquet_path,
+            normalization_result=normalization_result,
+            warnings=warnings,
+            preview=preview,
+        )
+
+    # ------------------------------------------------------------------
+    # Analysis: everything that is known before anything is written
+    # ------------------------------------------------------------------
+
+    def _analyse(self, config: IngestConfig) -> tuple[ImportPreview, pd.DataFrame | None]:
+        """The preview, and the bars to store if the file could be read that far."""
+        path = Path(config.file_path).resolve()
+        if not path.is_file():
+            raise OSError(f"File not found or not a regular file: {path}")
+        info: dict[str, Any] = {
+            "provider": config.provider,
+            "symbol": config.symbol,
+            "bar_size": config.bar_size,
+            "sec_type": config.sec_type,
+            "currency": config.currency,
+            "adjustments": [],
+            "warnings": [],
+            "problems": [],
+        }
+        bars: pd.DataFrame | None = None
+        try:
+            bars = self._check_bars(config, self._read_bars(config, info), info)
+        except ValueError as exc:
+            info["problems"].append(str(exc))
+        return ImportPreview(**info), bars
+
+    def _read_bars(self, config: IngestConfig, info: dict[str, Any]) -> pd.DataFrame:
+        """The file's bars: chosen symbol, numbers in the right unit, and dated. Fills *info*."""
+        daily = config.bar_size in checks.DAILY_BAR_SIZES
+        df = self._parse_file(config)
+        df = df.rename(columns=lambda c: c.strip().strip("<>") if isinstance(c, str) else c)
+        df, warnings = checks.select_symbol(df, config.file_symbol, config.symbol)
+        info["warnings"] += warnings
+        if df.empty:
+            raise ValueError("Input file contains no data rows")
+        info["currency"] = checks.read_currency(df, config.currency)
+
+        if config.preset == "databento":
+            config = config.model_copy(
+                update={name: column for name, column in _DATABENTO_COLUMNS.items() if getattr(config, name) is None}
             )
-        # OSError and sqlite3.DatabaseError propagate uncaught.
+        df, joined = self._join_date_and_time(df, config, daily)
+        mapping = self._map_columns(df, config)
+        columns = {field_name: str(column) for column, field_name in mapping.items()}
+        info["columns"] = {**columns, "timestamp": "date and time"} if joined else columns
+
+        raw_close = None
+        if columns["close"].lower() in _ADJUSTED_ALIASES:
+            raw = [name for name in df.columns if ALIAS_TABLE.get(str(name).lower()) == "close"]
+            if len(raw) > 1:
+                raise ValueError(f"Multiple columns map to 'close': {raw}")
+            raw_close = raw[0] if raw else None
+        out = df[list(mapping)].rename(columns=mapping)
+        numbers = list(self._OHLCV_COLS)
+        if raw_close is not None:
+            out["raw_close"] = df[raw_close]
+            numbers.append("raw_close")
+
+        delimiter = self._delimiter(config, config.file_path.suffix.lower())
+        if delimiter not in ("", ","):
+            source = {name: column for column, name in mapping.items()}
+            if raw_close is not None:
+                source["raw_close"] = raw_close
+            self._take_text(config, out, {name: source[name] for name in numbers})
+        out, commas = checks.read_numbers(out, numbers, delimiter)
+        if commas:
+            info["adjustments"].append("decimal commas read as decimal points")
+        out = self._coerce_ohlcv_columns(out)
+        out, scaled = checks.scale_billionths(out, config.preset)
+        if scaled:
+            info["adjustments"].append("prices divided by 1,000,000,000 (Databento's raw unit)")
+        if raw_close is not None:
+            out = self._adjust_prices(out, scaled)
+            info["adjustments"].append(_FILE_ADJUSTED)
+
+        self._require_dates(out["timestamp"])
+        index, info["time_zone"] = self._date_bars(config, out)
+        out["line"] = out.index + 2
+        out = out.drop(columns=["timestamp"])
+        out.index = index
+        return out
+
+    def _take_text(self, config: IngestConfig, out: pd.DataFrame, columns: dict[str, str]) -> None:
+        """Put the columns of *out* as they are written in the file, keyed by field and file column.
+
+        "1.000" read as a number would already be one instead of a thousand.
+        """
+        written = self._parse_file(config, as_text=True)
+        headers = {str(name).strip().strip("<>"): name for name in written.columns}
+        for name, column in columns.items():
+            out[name] = written.loc[out.index, headers[column]]
+
+    def _date_bars(self, config: IngestConfig, df: pd.DataFrame) -> tuple[pd.DatetimeIndex, str]:
+        """The times to store the bars under, and how the file's times were read."""
+        if config.bar_size in checks.DAILY_BAR_SIZES:
+            stamps = checks.apply_date_order(df["timestamp"], config.date_order)
+            return checks.daily_index(stamps, config.preset, config.timezone, config.official_daily)
+        index = self._parse_timestamps(df, config).rename("timestamp")
+        return index, f"UTC, from the file's offsets or from {config.timezone or 'its timestamps'}"
+
+    @staticmethod
+    def _require_dates(column: pd.Series) -> None:
+        missing = column.isna() | (column.astype("string").str.strip() == "").fillna(False)
+        if missing.any():
+            lines = [f"line {index + 2}" for index in column.index[missing]]
+            raise ValueError(f"{len(lines)} bars have no date: {checks.listed(lines)}")
+
+    @staticmethod
+    def _join_date_and_time(df: pd.DataFrame, config: IngestConfig, daily: bool) -> tuple[pd.DataFrame, bool]:
+        """One time column from the separate date and time columns of files such as Stooq's."""
+        by_name = {str(column).lower(): column for column in df.columns}
+        if config.timestamp_col is not None or not {"date", "time"} <= by_name.keys():
+            return df, False
+        times = df[by_name["time"]].astype("string").str.strip()
+        df = df.drop(columns=[by_name["time"]])
+        if daily and bool(times.str.fullmatch(r"[0:]+").fillna(False).all()):
+            return df, False
+        days = df[by_name["date"]].astype("string").str.strip()
+        days = days.str.replace(r"^(\d{4})(\d{2})(\d{2})$", r"\1-\2-\3", regex=True)
+        digits = times.str.fullmatch(r"\d{1,6}").fillna(False)
+        clock = times.str.zfill(6).str.replace(r"^(\d{2})(\d{2})(\d{2})$", r"\1:\2:\3", regex=True)
+        times = times.where(~digits, clock)
+        df[by_name["date"]] = (days + " " + times).astype(object)
+        return df, True
+
+    @staticmethod
+    def _adjust_prices(df: pd.DataFrame, scaled: bool) -> pd.DataFrame:
+        """Scale open, high and low as the adjusted close scales the close of the same bar."""
+        raw = df["raw_close"].astype("float64") / (1e9 if scaled else 1.0)
+        raw = raw.where(raw > 0)
+        for name in ("open", "high", "low"):
+            # A price equal to the close stays equal to it, so rounding cannot put the high below it.
+            df[name] = (df[name] * df["close"] / raw).where(df[name] != raw, df["close"])
+        return df.drop(columns=["raw_close"])
+
+    def _check_bars(self, config: IngestConfig, df: pd.DataFrame, info: dict[str, Any]) -> pd.DataFrame:
+        """The bars to store. Adds to *info* every reason to stop that the bars themselves show."""
+        daily = config.bar_size in checks.DAILY_BAR_SIZES
+        df = self._check_rows(df, daily, info)
+        if df.empty:
+            return df
+        if config.bar_size == "1 day" and config.sec_type == "STK":
+            weekend = [bar_time(stamp, daily) for stamp in df.index[df.index.dayofweek >= 5]]  # noqa: PLR2004
+            if weekend:
+                info["problems"].append(f"{len(weekend)} daily bars are on a weekend: {checks.listed(weekend)}.")
+        if daily:
+            days = [stamp.date() for stamp in df.index]
+        else:
+            exchange = checks.zone_of(config.timezone or _EXCHANGE_TIMEZONE)
+            days = [stamp.date() for stamp in df.index.tz_convert(exchange)]
+        if config.splits:
+            if _FILE_ADJUSTED in info["adjustments"]:
+                raise ValueError("the file's adjusted close already adjusts for splits. Do not give splits for it")
+            df = checks.apply_splits(df, config.splits, days)
+            info["adjustments"] += [f"split of {day}: {ratio:g} new shares for one old" for day, ratio in config.splits]
+        info.update(bar_rows(df, daily))
+        self._check_against_stored(config, df, days, info)
+        return df
+
+    def _check_rows(self, df: pd.DataFrame, daily: bool, info: dict[str, Any]) -> pd.DataFrame:
+        """The bars without repeats. A bar that would be dropped is a problem, not a loss."""
+        problems: list[str] = info["problems"]
+        columns = list(self._OHLCV_COLS)
+        repeated = df.loc[df.index.duplicated(keep=False), columns]
+        differs = repeated.groupby(level=0).nunique(dropna=False).max(axis=1) > 1
+        if differs.any():
+            times = [bar_time(stamp, daily) for stamp in differs.index[differs]]
+            problems.append(f"{len(times)} times have two different bars: {checks.listed(times)}.")
+
+        deduplicated = df[~df.index.duplicated(keep="last")]
+        valid, warnings = self._validate_ohlcv(df)
+        info["warnings"] += warnings
+        if not differs.any() and len(deduplicated) < len(df):
+            info["duplicates_merged"] = len(df) - len(deduplicated)
+            info["warnings"].append(f"{info['duplicates_merged']} repeated identical bars merged")
+        bad = deduplicated[~deduplicated.index.isin(valid.index)]
+        info["rows_rejected"] = len(bad)
+        if len(bad):
+            reasons = [self._reason(row) for _, row in bad.iterrows()]
+            head = f"All {len(bad)} rows rejected" if valid.empty else f"{len(bad)} bars cannot be imported"
+            problems.append(f"{head}: {checks.listed(reasons)}. Correct the file.")
+
+        return valid[columns]
+
+    def _check_against_stored(
+        self, config: IngestConfig, df: pd.DataFrame, days: list[date], info: dict[str, Any]
+    ) -> None:
+        """Compare with IBKR's prices, look for jumps, and check the currency of the stored bars."""
+        daily = config.bar_size in checks.DAILY_BAR_SIZES
+        if self._reference is not None and self._reference.exists(config.symbol, config.sec_type, config.bar_size):
+            reference = self._reference.read(config.symbol, config.sec_type, config.bar_size)
+            if reference is not None:
+                checks.check_unit(df, reference, daily)
+        if config.bar_size == "1 day":
+            checker = BarChecker(self._data, frozenset)
+            found = checker.findings(config.symbol, df, days)
+            info["findings"] = [finding.text for finding in found if finding.kind == "jump"]
+        if self._metadata is not None:
+            records = self._metadata.get_provenance(config.symbol, config.sec_type, config.bar_size)
+            others = sorted({currency for currency, _, _ in records} - {info["currency"]})
+            if others:
+                info["problems"].append(
+                    f"{config.symbol} is already stored with prices in {', '.join(others)}, not {info['currency']}."
+                )
+
+    def _reason(self, row: pd.Series) -> str:
+        """The line of a rejected bar and what is wrong with it."""
+        wrong = [
+            f"{name} {self._classify_price_violation(row[name])}"
+            for name in self._OHLC_COLS
+            if not (np.isfinite(row[name]) and row[name] > 0)
+        ]
+        if not (np.isfinite(row["volume"]) and row["volume"] >= 0):
+            wrong.append(f"volume {self._classify_volume_violation(row['volume'])}")
+        return f"line {int(row['line'])}: {', '.join(wrong) or 'high or low inconsistent with open and close'}"
 
     # ------------------------------------------------------------------
     # Metadata and normalization (Layer 3)
@@ -1339,6 +1345,8 @@ class DataIngester:
             Tuple of ``(normalization_result, extra_warnings)``.
         """
         warnings: list[str] = []
+        if self._metadata is None or config.currency is None:
+            raise RuntimeError("an import needs the metadata of its store and a currency")
 
         # --- Compute timestamp range for metadata ---
         imported_first = df.index.min().to_pydatetime().replace(tzinfo=UTC)
@@ -1370,7 +1378,7 @@ class DataIngester:
                 first_timestamp=first_ts,
                 last_timestamp=last_ts,
                 source="user_import",
-                import_source_label=config.source_label,
+                import_source_label=config.provider,
                 import_filename=Path(config.file_path).name,
             )
         except Exception:

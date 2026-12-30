@@ -6,7 +6,8 @@ from research.py during Feature 4.1 (Layer 0) per spec_phase_issues #28.
 Shared utilities are imported from src.cli.shared (not duplicated).
 
 Domain modules (C-24 decomposition):
-  - data_commands       — download, update, normalize, ingest, reconcile
+  - data_commands       — download, update, normalize, reconcile
+  - import_commands     — ingest, compare-providers
   - sweep_commands      — sweep, pipeline, backtest (ad-hoc)
   - analysis_commands   — evaluate, report, sensitivity, stress-test, correlation
   - registry_commands   — set-timing, execution-report

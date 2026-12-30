@@ -98,9 +98,15 @@ def merge_import(tmp_path: Path) -> tuple[DataIngester, IngestConfig, ParquetSto
     store = ParquetStore(tmp_path / "bars")
     store.write(_bars("2024-01-01", 5), *_KEY)
     file = tmp_path / "import.csv"
-    file.write_text("date,open,high,low,close,volume\n2024-01-06,1,1,1,1,1\n2024-01-07,1,1,1,1,1\n", encoding="utf-8")
+    file.write_text("date,open,high,low,close,volume\n2024-01-08,1,1,1,1,1\n2024-01-09,1,1,1,1,1\n", encoding="utf-8")
     config = IngestConfig(
-        file_path=file, symbol="AAPL", bar_size="1 day", timezone="UTC", overlap_policy="merge", skip_normalize=True
+        file_path=file,
+        symbol="AAPL",
+        bar_size="1 day",
+        currency="USD",
+        timezone="UTC",
+        overlap_policy="merge",
+        skip_normalize=True,
     )
     return DataIngester(store, MetadataIndex(tmp_path / "metadata.sqlite")), config, store
 
@@ -110,7 +116,7 @@ def test_a_download_during_an_import_waits_for_it(
 ) -> None:
     ingester, config, store = merge_import
     decide = ingester._merge_overlap
-    download = threading.Thread(target=lambda: store.write(_bars("2024-01-08", 1), *_KEY))
+    download = threading.Thread(target=lambda: store.write(_bars("2024-01-10", 1), *_KEY))
 
     def _with_download_in_between(*args: object) -> object:
         decision = decide(*args)  # type: ignore[arg-type]

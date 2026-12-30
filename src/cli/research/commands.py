@@ -56,7 +56,6 @@ from src.cli.research.data_commands import (
     _auto_repair_stale_cycles,
     _cmd_accept_jump,
     _cmd_download,
-    _cmd_ingest,
     _cmd_normalize,
     _cmd_rates,
     _cmd_reconcile_metadata,
@@ -65,6 +64,12 @@ from src.cli.research.data_commands import (
     _resolve_universe_symbols,
     _update_contract_group,
     _warn_metadata_orphans,
+)
+from src.cli.research.import_commands import (
+    _cmd_compare_providers,
+    _cmd_ingest,
+    add_compare_arguments,
+    add_ingest_arguments,
 )
 from src.cli.research.registry_commands import (
     _cmd_execution_report,
@@ -106,6 +111,7 @@ __all__: list[str] = [
     "_build_correlation_equity_curve",
     "_cmd_accept_jump",
     "_cmd_backtest",
+    "_cmd_compare_providers",
     "_cmd_correlation",
     "_cmd_download",
     "_cmd_evaluate",
@@ -573,26 +579,9 @@ def _build_parser() -> argparse.ArgumentParser:
     sim.add_argument("--max-positions-per-strategy", default=None, type=int, help="Max positions per strategy")
     sim.add_argument("--max-position-pct", default=100.0, type=float, help="Max position size as %% of equity")
 
-    # --- ingest subcommand (user-sourced data import — Feature 9.8) ---
-    ing = subparsers.add_parser("ingest", help="Import user-sourced OHLCV data from CSV/TSV/Excel")
-    ing.add_argument("--file", required=True, type=str, help="Path to the input CSV/TSV/Excel file")
-    ing.add_argument("--symbol", required=True, type=str, help="Target symbol name")
-    ing.add_argument("--bar-size", required=True, type=str, help="Bar size string (e.g. '1 day', '5 mins')")
-    ing.add_argument("--sec-type", default="STK", type=str, help="Security type (default: STK)")
-    ing.add_argument("--exchange", default="SMART", type=str, help="Exchange (default: SMART)")
-    ing.add_argument("--currency", default="USD", type=str, help="Currency (default: USD)")
-    ing.add_argument("--timezone", default=None, type=str, help="IANA timezone for naive timestamps")
-    ing.add_argument("--delimiter", default=None, type=str, help="Single character or 'auto'")
-    ing.add_argument("--source-label", default=None, type=str, help="Optional provenance label (max 128 chars)")
-    ing.add_argument("--timestamp-col", default=None, type=str, help="Column name override for timestamp")
-    ing.add_argument("--open-col", default=None, type=str, help="Column name override for open")
-    ing.add_argument("--high-col", default=None, type=str, help="Column name override for high")
-    ing.add_argument("--low-col", default=None, type=str, help="Column name override for low")
-    ing.add_argument("--close-col", default=None, type=str, help="Column name override for close")
-    ing.add_argument("--volume-col", default=None, type=str, help="Column name override for volume")
-    ing.add_argument("--merge", action="store_true", help="Merge with existing data")
-    ing.add_argument("--overwrite", action="store_true", help="Overwrite existing data")
-    ing.add_argument("--skip-normalize", action="store_true", help="Skip post-import normalization")
+    # --- ingest and compare-providers (imported price files) ---
+    add_ingest_arguments(subparsers.add_parser("ingest", help="Import prices from CSV, TSV, Excel or Parquet"))
+    add_compare_arguments(subparsers.add_parser("compare-providers", help="Compare two providers' stored prices"))
 
     # --- set-timing subcommand (Feature 9.9) ---
     st_sub = subparsers.add_parser("set-timing", help="Set execution timing for a strategy in the registry")
@@ -694,6 +683,8 @@ def main() -> None:
         sys.exit(_cmd_simulate(args, config))
     elif args.command == "ingest":
         sys.exit(_cmd_ingest(args, config))
+    elif args.command == "compare-providers":
+        sys.exit(_cmd_compare_providers(args, config))
     elif args.command == "set-timing":
         sys.exit(_cmd_set_timing(args, config))
     else:

@@ -11,8 +11,6 @@ Check this file before changing a module.
 
 - [ ] **Daily bars of options cannot be downloaded**, because IBKR has none (error 162). If options are to be researched on daily bars, download hourly ones and combine them.
 - [ ] `parse_trading_hours()` only reads the old TWS hours format (`20261229:0930-1600`). TWS now sends `20261229:0930-20261229:1600`, so gap detection after downloads is always skipped with a warning, and the feed manager's hours check always fails. Fixing it will start inserting placeholder bars into stored history, so check the result on a copy first.
-- [ ] `research.py ingest`: with an `Adj Close` column only the close is adjusted, so bars before a split fail the high/low check and are dropped. A file with several symbols is mixed into one series. Planned in `docs/specs/dashboard/spec.md`, R88 to R90.
-- [ ] `research.py ingest` reads dates such as `01/02/2024` as month first (`ingest.py:702`, `dayfirst=False`) without a word. Dashboard plan R89.
 
 ## Old research commands (found 29 December 2026)
 

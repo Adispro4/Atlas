@@ -336,12 +336,12 @@ class TestIngestConfigValidation:
         cfg = IngestConfig(**_minimal_config())
         assert cfg.sec_type == "STK"
         assert cfg.exchange == "SMART"
-        assert cfg.currency == "USD"
+        assert cfg.currency is None
         assert cfg.overlap_policy == "reject"
         assert cfg.skip_normalize is False
         assert cfg.timezone is None
         assert cfg.delimiter is None
-        assert cfg.source_label is None
+        assert cfg.provider is None
         assert cfg.timestamp_col is None
         assert cfg.open_col is None
         assert cfg.high_col is None
@@ -1812,6 +1812,7 @@ def _ingest_config(csv_path: Path, **overrides: object) -> IngestConfig:
         "symbol": "AAPL",
         "bar_size": "1 day",
         "timezone": "UTC",
+        "currency": "USD",
     }
     base.update(overrides)
     return IngestConfig(**base)
@@ -1848,7 +1849,7 @@ class TestIngestEndToEnd:
         assert stored["close"].iloc[2] == 107.0
 
     def test_partial_rejection(self, tmp_path: Path) -> None:
-        """Some rows have NaN → rows_rejected > 0, warnings populated."""
+        """One bad bar -> nothing is imported, and the message names its line (R89)."""
         ingester, store, _metadata = _make_e2e_ingester(tmp_path)
         csv_path = tmp_path / "partial.csv"
         csv_path.write_text(
@@ -1861,11 +1862,13 @@ class TestIngestEndToEnd:
 
         result = ingester.ingest(config)
 
-        assert result.success is True
-        assert result.rows_imported == 2
+        assert result.success is False
+        assert result.rows_imported == 0
         assert result.rows_rejected == 1
+        assert "line 3: open NaN" in result.error_message
         assert len(result.warnings) > 0
-        assert result.parquet_path is not None
+        assert result.parquet_path is None
+        assert not store.exists("AAPL", "STK", "1 day")
 
     def test_all_rows_rejected(self, tmp_path: Path) -> None:
         """All rows invalid → success=False, no Parquet written."""
@@ -2026,13 +2029,13 @@ class TestIngestEndToEnd:
         """Merge policy: metadata uses min/max of combined existing + imported ranges."""
         ingester, store, metadata = _make_e2e_ingester(tmp_path)
 
-        # First import: Jan 5-7
+        # First import: Jan 8-10
         csv1 = tmp_path / "first.csv"
         csv1.write_text(
             "date,open,high,low,close,volume\n"
-            "2024-01-05,100.0,110.0,90.0,105.0,1000\n"
-            "2024-01-06,101.0,111.0,91.0,106.0,1100\n"
-            "2024-01-07,102.0,112.0,92.0,107.0,1200\n"
+            "2024-01-08,100.0,110.0,90.0,105.0,1000\n"
+            "2024-01-09,101.0,111.0,91.0,106.0,1100\n"
+            "2024-01-10,102.0,112.0,92.0,107.0,1200\n"
         )
         config1 = _ingest_config(csv1)
         result1 = ingester.ingest(config1)
@@ -2050,12 +2053,12 @@ class TestIngestEndToEnd:
         result2 = ingester.ingest(config2)
         assert result2.success is True
 
-        # Metadata should span combined range: Jan 1 to Jan 7
+        # Metadata should span combined range: Jan 1 to Jan 10
         first_ts, last_ts = metadata.get_download_range("AAPL", "STK", "SMART", "USD", "1 day")
         assert first_ts is not None
         assert last_ts is not None
         assert first_ts.day == 1
-        assert last_ts.day == 7
+        assert last_ts.day == 10
 
     def test_overwrite_policy_updates_source_to_user_import(self, tmp_path: Path) -> None:
         """Overwrite: metadata source updated to 'user_import'."""
@@ -2119,7 +2122,15 @@ def _make_ingest_args(**overrides: object) -> argparse.Namespace:
         "currency": "USD",
         "timezone": "UTC",
         "delimiter": None,
-        "source_label": None,
+        "provider": "yahoo",
+        "preset": "auto",
+        "file_symbol": None,
+        "date_order": None,
+        "split": None,
+        "splits": None,
+        "official_daily": False,
+        "preview": False,
+        "json": False,
         "timestamp_col": None,
         "open_col": None,
         "high_col": None,
@@ -2281,25 +2292,20 @@ class TestCmdIngest:
 
 
 class TestAmbiguousDateFormat:
-    """Test behavior with dates ambiguous between DD/MM/YYYY and MM/DD/YYYY.
+    """Dates that can be day/month or month/day, such as ``"03/04/2024"``, are not guessed (R89)."""
 
-    The ingester uses ``dayfirst=False`` (US month-first) as the default
-    interpretation.  Dates like ``"03/04/2024"`` are parsed as March 4th
-    (not April 3rd).
-    """
-
-    def test_ambiguous_dates_parsed_as_month_first(self) -> None:
-        """'03/04/2024' → March 4, consistent with dayfirst=False (US convention)."""
+    def test_ambiguous_dates_are_refused(self) -> None:
         df = _ts_df(["03/04/2024", "06/07/2024"])
         config = IngestConfig(**_minimal_config(timezone="UTC"))
-        ingester = _make_ingester()
-        result = ingester._parse_timestamps(df, config)
+        with pytest.raises(ValueError, match="--date-order"):
+            _make_ingester()._parse_timestamps(df, config)
 
-        # MM/DD format: month=3 day=4, month=6 day=7
-        assert result[0].month == 3
-        assert result[0].day == 4
-        assert result[1].month == 6
-        assert result[1].day == 7
+    @pytest.mark.parametrize(("order", "month", "day"), [("mdy", 3, 4), ("dmy", 4, 3)])
+    def test_date_order_decides(self, order: str, month: int, day: int) -> None:
+        df = _ts_df(["03/04/2024", "06/07/2024"])
+        config = IngestConfig(**_minimal_config(timezone="UTC", date_order=order))
+        result = _make_ingester()._parse_timestamps(df, config)
+        assert (result[0].month, result[0].day) == (month, day)
 
     def test_unambiguous_dates_with_day_greater_than_12(self) -> None:
         """'15/01/2024' is unambiguous (day=15 > 12) — still parsed via mixed fallback."""
