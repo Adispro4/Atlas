@@ -98,7 +98,7 @@ A feature is specified only after its dependencies are built, unless Adam decide
 
 | Order | Feature Spec | Key Deliverables | Depends On |
 |-------|-------------|------------------|------------|
-| 7.1 | **AI Strategy Generation & Refinement** | LLM client, prompt builder, iterative refinement loop | 1.2, 3.4 |
+| 7.1 | **AI Strategy Generation & Refinement** | Agents that write strategies from components, test them through `research.py`, and hand the promising ones to Adam for review (`docs/design-notes.md`, section 25) | 6.2 (builder, full cycle) |
 
 ### Phase 8 — Universe/Factor Strategy Support (Requires backtest + live execution)
 

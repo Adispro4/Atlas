@@ -42,6 +42,12 @@ from src.core.errors import SweepConfigurationError
 # ── Test Fixtures ─────────────────────────────────────────────────────────────
 
 
+@pytest.fixture
+def _in_tmp_path(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """Results go to the relative folder research/optimized_params."""
+    monkeypatch.chdir(tmp_path)
+
+
 def _make_ohlcv_df(n_bars: int = 100, start: str = "2023-01-02 09:30:00") -> pd.DataFrame:
     """Generate a synthetic OHLCV DataFrame with UTC DatetimeIndex."""
     rng = np.random.default_rng(42)
@@ -153,6 +159,7 @@ class TestTemporalSplit:
 # ── Property 21: Per-Symbol Error Resilience ──────────────────────────────────
 
 
+@pytest.mark.usefixtures("_in_tmp_path")
 class TestPerSymbolResilience:
     def test_exception_on_one_symbol_doesnt_abort_others(self) -> None:
         """Exception processing one symbol does not prevent other symbols from completing."""
@@ -236,6 +243,7 @@ class TestOutputPathConstruction:
 # ── Property 20: Output JSON Schema Conformance ───────────────────────────────
 
 
+@pytest.mark.usefixtures("_in_tmp_path")
 class TestOutputSchemaConformance:
     def test_write_results_produces_valid_json(self) -> None:
         engine = SweepEngine(_make_mock_config(), SweepConfig(), _make_mock_parquet_store({}))

@@ -64,6 +64,12 @@ strategy_names = st.from_regex(r"[a-z][a-z0-9_]{0,15}", fullmatch=True)
 # ── Property 1: Log-return computation preserves array length invariant ──────
 
 
+@pytest.fixture
+def _in_tmp_path(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """Charts go to the relative folder research/correlation."""
+    monkeypatch.chdir(tmp_path)
+
+
 class TestProperty1LogReturnLength:
     """Property 1: Log-return computation preserves array length invariant.
 
@@ -1567,6 +1573,7 @@ class TestRunStrategyCorrelation:
 # ── Unit tests for run_full() ───────────────────────────────────────────────
 
 
+@pytest.mark.usefixtures("_in_tmp_path")
 class TestRunFull:
     """Unit tests for run_full(), dual-mode computation, and edge cases."""
 
@@ -1736,6 +1743,7 @@ class TestRunFull:
 class TestGenerateCharts:
     """Unit tests for generate_charts() and visualization."""
 
+    @pytest.mark.usefixtures("_in_tmp_path")
     def test_unit_chart_plotly_import_failure_returns_empty(self) -> None:
         """Mock plotly import failure → WARNING, empty path list (Req 11.6, EC-8)."""
         db_path = _make_temp_registry()
@@ -1764,6 +1772,7 @@ class TestGenerateCharts:
         finally:
             os.unlink(db_path)
 
+    @pytest.mark.usefixtures("_in_tmp_path")
     def test_unit_chart_heatmap_skipped_when_less_than_2(self) -> None:
         """Heatmap skipped when <2 valid correlations + INFO log (Req 11.3)."""
         db_path = _make_temp_registry()

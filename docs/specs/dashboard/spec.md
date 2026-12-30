@@ -197,7 +197,7 @@ flowchart TD
 
 | State here | Kiro's name | Who moves it on | Where it is kept |
 |---|---|---|---|
-| Draft | discovered, validated | Saving, when the form has no errors | `dashboard.sqlite` |
+| Draft | discovered, validated | Saving, when the form has no errors | `strategy_registry.sqlite`, written by `research.py define` |
 | Tested | backtested, screened | `research.py`, when the run is finished | `strategy_registry.sqlite` |
 | Ready | evaluated | `src/backtest/promotion.py`, when steps 2 to 4 have passed | same |
 | On paper, live | promoted | Adam, by the Promote button. `research.py promote` checks everything again | `strategy_releases` |
@@ -281,7 +281,7 @@ Only four things can stop a strategy before paper: no finished backtest, the ove
 
 - R1. `dashboard.py` SHALL start the dashboard on `127.0.0.1` without a connection to IBKR, and work when no trading process runs.
 - R2. Closing or crashing the dashboard SHALL NOT affect a trading process or stop a running backtest. After its restart it SHALL find both again.
-- R3. The dashboard SHALL open the trading and research databases read-only. All it writes itself is its own `data/dashboard.sqlite`, the portfolio files (R30) and the kill switch file. Releases are written by `research.py promote`.
+- R3. The dashboard SHALL open the trading and research databases read-only. All it writes itself is its own `data/dashboard.sqlite`, the portfolio files (R30) and the kill switch file. Releases are written by `research.py promote`, built strategies by `research.py define`.
 - R4. IF a trading process does not answer, THEN its pages SHALL show the last stored state, its age, and "not responding". They SHALL never show old figures as current.
 - R5. Pages SHALL show times in Adam's time zone, with the exchange's time on hover, and amounts with their currency.
 - R6. The number of strategies, symbols and accounts SHALL NOT be limited by the layout. Tables page and filter on the server.
@@ -392,6 +392,15 @@ IBKR allows both logins at the same time. Live quotes reach the paper login only
 - R50. After each close, the dashboard SHALL run the backtest of every trading release from its promotion date to that day, and compare it with what happened: signals, orders, fills and P&L. A different signal for the same day is an incident, because both ran the same code on what should be the same data. This finds faults. Whether a strategy still works is a question for the drift check (R73) and for Adam. Half size (R103), the smaller size at the start (R81) and changes of weight are taken into account and are not a difference. The paper step (R72) and the start of live trading (R81) use the same comparison. Differences in the fill price within the slippage setting count as matching.
 - R51. The expected range (section 5) SHALL come from resampled daily returns of the backtest behind the release, with a fixed random seed, the same ones as the drift check uses.
 
+### Open for AI agents
+
+Adam wants AI agents to research strategies on Atlas later, and to review their promising runs (30 December). The agents are not part of this plan. Two things are, because they would be costly to add afterwards:
+
+- R104. **Everything in research works by command.** Listing the components with their fields and limits, checking and saving a strategy, describing it in plain English, every single step, the full cycle, and reading a result SHALL each be a `research.py` command that takes JSON and answers with JSON. The pages use the same commands or functions and add no rule of their own.
+- R105. **Who made it:** every version of a strategy and every run SHALL store who created it, and an optional name for the batch of ideas it belongs to. Without an entry it is Adam's. A copy keeps the origin in its history. Lists can be filtered by it.
+
+What agents need beyond that is in `docs/design-notes.md`, section 25.
+
 ## 9. Incident reports
 
 After each run, after each close, and on request, the dashboard compares what should have happened with what did. A report is a list of findings. Each says **what was expected, what happened, why, the evidence, and what to do**.
@@ -476,7 +485,6 @@ src/dashboard/
   jobs.py                         queue and processes
   portfolio_file.py               read, check, write, undo
   actions.py                      one function for every action (R43)
-  definitions.py                  versions of built strategies, plain-English text
   measures.py                     Sharpe, drawdown, expected range, correlation
   incidents.py                    the checks of section 9
   research_routes.py  trading_routes.py  system_routes.py
@@ -484,6 +492,7 @@ src/dashboard/
 src/strategy/components.py        every component: its fields, its limits, its calculation
 src/strategy/definition.py        the format of a built strategy
 src/strategy/rule_strategy.py     the two classes that trade a definition
+src/core/definitions.py           stored versions of built strategies, used by the commands, the pages and live.py
 src/notifications/telegram.py     sending, cooldown, choice of events
 ```
 
@@ -518,7 +527,7 @@ risk: {daily_loss_limit: 2000}             # in GBP. Today daily_loss_limit_usd,
 
 It is merged into `SystemConfig` at load, so the code behind it keeps reading `execution.*`, `capital.*` and `risk.*`.
 
-**`dashboard.sqlite`:** `definitions`, `wishes` (R61), `jobs`, `promotions`, `config_changes`, `actions`, `incidents`, `drift_answers`, `reference_runs`. Nothing that trades reads it.
+**`strategy_registry.sqlite`:** built strategies with all their versions (`strategy_definitions`), next to the runs and releases made from them. **`dashboard.sqlite`:** `wishes` (R61), `jobs`, `promotions`, `config_changes`, `actions`, `incidents`, `drift_answers`, `reference_runs`. Nothing that trades reads it.
 
 **Clean-up (6.2e):** orders, fills, signals, equity, risk events, promotions and incidents are kept for good. Old logs, stopped jobs and database backups follow a set age. Runs behind a promotion or a reference are never removed.
 
@@ -555,12 +564,12 @@ It is merged into `SystemConfig` at load, so the code behind it keeps reading `e
 **Stage 0: ground work**
 
 - [x] 1. `[opus]` Own files per account, own logs, locked price files, unused tables removed, the test that every table is filled, downloads with their own client ID that leave the trading databases alone. R14, R34, R36, R37, R92. *Built. `rebalance_cycles` with its monitor and `signal_audit` go with schema version 3 of the London work, because both plans would else need a version of their own*
-- [ ] 2. `[sonnet]` Tests stop writing into the real `research/` and `logs/` folders (backlog), so that pages show no invented results
+- [x] 2. `[sonnet]` Tests stop writing into the real `research/` and `logs/` folders (backlog), so that pages show no invented results
 
 **Stage 1: build and research** (after the strategy backtest, stages 1 and 2)
 
 - [ ] 3. `[sonnet]` `dashboard.py`, application, layout, own database, security of the pages. R1 to R6, R39, R40, R42, R43, R82
-- [ ] 4. `[opus]` Components, definition, and the two classes that trade it. Critical, because they decide what is traded. With another symbol in conditions, in the backtest and in `live.py`. R60, R62, R63, R83
+- [ ] 4. `[opus]` Components, definition, and the two classes that trade it. Critical, because they decide what is traded. With another symbol in conditions, in the backtest and in `live.py`. Commands to list, check, save and describe. R60, R62, R63, R83, R104, R105
 - [ ] 5. `[opus]` Same trades in the backtest and through `live.py`; time of one run measured. R60
 - [ ] 6. `[sonnet]` Jobs: queue, progress, stop, recovery. R7, R8
 - [ ] 7. `[sonnet]` Builder: form, checks, text, versions, templates, wishes. R56, R57, R59, R61

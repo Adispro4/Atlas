@@ -17,11 +17,14 @@ Requirement Trace: Req 14.3, 14.4, 14.5
 
 import os
 import threading
+from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
 import yaml
 from hypothesis import HealthCheck, settings
+
+from tests import write_guard
 
 
 # ---------------------------------------------------------------------------
@@ -168,6 +171,22 @@ def pytest_collection_modifyitems(config: "pytest.Config", items: list["pytest.I
             item.add_marker(skip_live, append=False)
         if not (run_tws or env_tws) and item.get_closest_marker(_TWS_MARKER) is not None:
             item.add_marker(skip_tws, append=False)
+
+
+@pytest.fixture(autouse=True)
+def _no_writes_into_project_folders(request: pytest.FixtureRequest) -> Iterator[None]:
+    """Fail a test that writes into the real research/, logs/ or data/ folder.
+
+    Notes are emptied after each test, not before it, so that writes made while
+    module fixtures were set up count against the first test that uses them.
+    """
+    yield
+    paths = write_guard.take_notes()
+    if request.node.get_closest_marker(_LIVE_MARKER) or request.node.get_closest_marker(_TWS_MARKER):
+        return
+    if paths:
+        listed = "\n".join(f"  {path}" for path in paths)
+        pytest.fail(f"Test wrote into the real project folders, use tmp_path instead:\n{listed}", pytrace=False)
 
 
 @pytest.fixture
@@ -371,7 +390,7 @@ def tmp_log_dir(tmp_path: Path) -> Path:
 
 
 def pytest_configure(config):
-    """Enable live tests by default and patch Zipline's cleanup on Windows.
+    """Enable live tests by default, watch for writes and patch Zipline's cleanup on Windows.
 
     Zipline sets ``tempfile.tempdir`` to a custom tmpdir and registers an
     ``atexit`` handler that ``shutil.rmtree``'s it.  On Windows, SQLite files
@@ -384,6 +403,7 @@ def pytest_configure(config):
     """
     import sys
 
+    write_guard.install()
     os.environ.setdefault(_ENV_VAR, "1")
     os.environ.setdefault(_TWS_ENV_VAR, "127.0.0.1")
 

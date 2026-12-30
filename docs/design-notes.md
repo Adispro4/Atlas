@@ -126,6 +126,16 @@ elapsed_ns = time.perf_counter_ns() - start
 
 ## 25. Agent Review Queue — Separation of Agent-Generated vs Operator-Authored Strategies
 
+**Update of 30 December 2026.** Adam confirmed the goal: AI agents put ideas into the research pipeline (search over ranges, walk-forward, stress periods), and Adam reviews the promising runs. It comes after the dashboard, with feature 7.1. The older text below was written for the old pipeline. Where it differs, this holds:
+
+- An agent writes a definition made of components, never Python code, and works through `research.py` commands (dashboard plan, R104). `research.py cycle` (R86) is the path from an idea to a tested candidate.
+- Every version and run stores who created it and the batch of ideas (R105). The review list is the list of candidates of agents that passed every step, with the idea in one sentence, the score, and the number of ideas tried in the batch.
+- **Luck over many ideas.** R77 raises the mark with the number of versions of one strategy. An agent that tries 300 different ideas gets about 15 worthless ones past a 95% mark. For agents the count must be all ideas of the batch on the same period, including the discarded ones. Atlas has to count them itself, not take the agent's word. With 300 ideas the mark is 99.98%, so only long histories with many trades can pass. That is right, but few ideas with a reason behind them are worth more than many.
+- **Agents see the hidden part only once.** Result commands for an agent leave out the last 30% until the check of step 4, and each idea gets one such check.
+- **A language model already knows the past.** It has read what worked up to its training date, so even the unseen 30% is not really unseen for its ideas. Only the days after that date prove anything, which makes the paper step more important for them, and it should be longer.
+- **No promotion by an agent.** `promote` refuses a candidate of an agent without Adam's approval, which is given on the review page. That alone does not stop a program that can run any command or write to the database on the same PC, so agents get a fixed list of research commands (for example as an MCP server), not a shell, and run under an account that cannot write the releases.
+- Limits per batch for the number of runs and the processor time, below Adam's own work in the queue.
+
 **Context**: Feature 7.1 (AI Strategy Generation) will produce strategies autonomously via the `ResearchPipeline` (Feature 3.8). When an agent-generated strategy passes all quality gates (sweep → zipline → evaluation), it should NOT automatically be treated the same as an operator-approved strategy. The operator must explicitly review and approve agent-generated strategies before they can be promoted to live execution.
 
 **The problem**: The current `strategies.status` lifecycle is: `screened → evaluated → discarded`. There is no distinction between a strategy that an operator screened manually and one that an AI agent produced. Without separation, agent-generated strategies that pass evaluation could theoretically be promoted to live without human review — violating the safety principle that no strategy runs live without operator sign-off.

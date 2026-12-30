@@ -40,6 +40,12 @@ from src.execution.state.state import StatePersistence
 # ── Shared helpers ────────────────────────────────────────────────────────────
 
 
+@pytest.fixture(autouse=True)
+def _in_tmp_path(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """The config's ./logs folder, where incident files go, is relative."""
+    monkeypatch.chdir(tmp_path)
+
+
 def _make_context(
     tmp_path: Path,
     *,

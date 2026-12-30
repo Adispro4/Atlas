@@ -32,13 +32,11 @@ _trading_modes = st.sampled_from(["live", "paper"])
 
 @st.composite
 def _draw_ibkr_config(draw: st.DrawFn) -> IBKRConfig:
-    """Generate valid IBKRConfig with pairwise-distinct client IDs (tri-process validator)."""
+    """Generate valid IBKRConfig with four different client IDs."""
     host = "127.0.0.1"
     port = draw(st.integers(min_value=1, max_value=65535))
-    client_id_live = draw(st.integers(min_value=0, max_value=999))
-    client_id_paper = draw(st.integers(min_value=0, max_value=999).filter(lambda x: x != client_id_live))
-    client_id_dry_run = draw(
-        st.integers(min_value=0, max_value=999).filter(lambda x: x not in (client_id_live, client_id_paper))
+    client_id_live, client_id_paper, client_id_dry_run, client_id_research = draw(
+        st.lists(st.integers(min_value=0, max_value=999), min_size=4, max_size=4, unique=True)
     )
     trading_mode = draw(_trading_modes)
     return IBKRConfig(
@@ -47,6 +45,7 @@ def _draw_ibkr_config(draw: st.DrawFn) -> IBKRConfig:
         client_id_live=client_id_live,
         client_id_paper=client_id_paper,
         client_id_dry_run=client_id_dry_run,
+        client_id_research=client_id_research,
         trading_mode=trading_mode,
     )
 

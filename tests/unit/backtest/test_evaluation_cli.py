@@ -22,6 +22,12 @@ from src.cli.shared import _STRATEGY_NAME_PATTERN, _auto_evaluate_after_sweep
 # ── Helpers ───────────────────────────────────────────────────────────────────
 
 
+@pytest.fixture
+def _in_tmp_path(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """The mock config's registry path is relative."""
+    monkeypatch.chdir(tmp_path)
+
+
 def _make_mock_config() -> MagicMock:
     """Create a mock SystemConfig for evaluate tests."""
     config = MagicMock()
@@ -120,6 +126,7 @@ class TestEvaluateArgumentParsing:
 # ── Tests: Strategy Name Validation ──────────────────────────────────────────
 
 
+@pytest.mark.usefixtures("_in_tmp_path")
 class TestEvaluateStrategyNameValidation:
     """Tests for strategy name regex validation in _cmd_evaluate."""
 

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import uuid
+from typing import TYPE_CHECKING
 
 import numpy as np
 import pytest
@@ -18,6 +19,16 @@ from src.backtest.monte_carlo import (
     RuinProbability,
     _nan_to_none,
 )
+
+
+if TYPE_CHECKING:
+    from pathlib import Path
+
+
+@pytest.fixture
+def _in_tmp_path(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """Reports go to the relative folder research/reports."""
+    monkeypatch.chdir(tmp_path)
 
 
 # ═══════════════════════════════════════════════════════════════════════════════
@@ -2066,6 +2077,7 @@ class TestChunkedMode:
         assert result_normal.summary_stats == result_chunked.summary_stats
 
 
+@pytest.mark.usefixtures("_in_tmp_path")
 class TestDailyEquityFileSizeCap:
     """AC-22: Verify the 100 MB daily-equity-file size cap logic exists."""
 

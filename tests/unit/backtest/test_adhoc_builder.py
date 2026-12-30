@@ -23,6 +23,12 @@ from src.core.const import VALID_BAR_SIZES
 from src.core.errors import AdhocBacktestError
 
 
+@pytest.fixture
+def _in_tmp_path(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """Charts go to the relative folder research/adhoc."""
+    monkeypatch.chdir(tmp_path)
+
+
 # ═══════════════════════════════════════════════════════════════════════════════
 # TEST FIXTURES & HELPERS
 # ═══════════════════════════════════════════════════════════════════════════════
@@ -1614,6 +1620,7 @@ class TestPersistResult:
         assert "sqlite" in caplog.text.lower() or "persist" in caplog.text.lower()
 
 
+@pytest.mark.usefixtures("_in_tmp_path")
 class TestRunOrchestrator:
     """Unit tests for AdhocBacktestRunner.run()."""
 
@@ -1877,6 +1884,7 @@ class TestRunOrchestrator:
         assert results[0].oos_metrics is not None
 
 
+@pytest.mark.usefixtures("_in_tmp_path")
 class TestShortRuleExecution:
     """Integration test: short_entry_rule / short_exit_rule through the full execution path."""
 

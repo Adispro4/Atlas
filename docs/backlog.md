@@ -7,11 +7,6 @@ Check this file before changing a module.
 - Resolved items up to December 2026 are in git history: `git show 4352f44:.kiro/docs/review_backlog.md`.
 - File paths in older entries predate the `src/execution/` split into subpackages.
 
-## Tests that write into the real project folders (found 29 December 2026)
-
-- [ ] `tests/integration/backtest_pipeline/test_pipeline_real_data.py` overwrites `research/optimized_params/EMAMomentum_STK/5 mins/AAPL.json` and `AAPL_full_grid.csv`. Point its output at `tmp_path`.
-- [ ] Some tests write fake incident files to `logs/incidents/`, and test charts and reports to `research/adhoc`, `research/reports/test` and the `mock_strategy` results. The dashboard would show these as real. Point them at `tmp_path`.
-
 ## Data
 
 - [ ] **Daily bars of options cannot be downloaded**, because IBKR has none (error 162). If options are to be researched on daily bars, download hourly ones and combine them.
@@ -78,12 +73,14 @@ Agreed in principle, to be looked at again before live trading or the move to a 
 - [ ] **Direct price feed of another provider for live trading** (30 December 2026). Imported data is for research only for now, and trading uses IBKR's prices. Dashboard plan R90.
 - [ ] **Dividends and delisted shares** in backtests, once there are better data feeds.
 - [ ] **Move to a server (VPS)** for live trading. Needs a command that carries a release from one machine to the other, and an encrypted tunnel to the dashboard.
+- [ ] **AI agents that research strategies** (Adam, 30 December 2026), reviewed by Adam before promotion. Feature 7.1. What it needs is in `docs/design-notes.md`, section 25. The dashboard plan prepares it with R104 and R105.
 
 ## Live test faults (29 December 2026)
 
 From running the live tests that place no orders on paper TWS: 47 of 65 passed.
 
 - [ ] `test_position_monitor_live.py` holds four placeholders that only skip. `tests/e2e/test_paper_tws.py` now covers them. Delete the file?
+- [ ] Tests write `fake_output/` (`tests/unit/backtest/test_monte_carlo.py`) and `MagicMock/` into the project folder. Both are ignored by git. T2.
 - [ ] Plain `pytest` runs live tests by default (`pytest_configure` in `tests/conftest.py`). Consider making them opt-in again.
 
 ## Rule questions for Adam

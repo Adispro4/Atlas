@@ -49,6 +49,12 @@ from src.execution.orchestration.dispatcher import (
 # ── Helpers ───────────────────────────────────────────────────────────────────
 
 
+@pytest.fixture(autouse=True)
+def _in_tmp_path(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """The config's strategy registry path is relative."""
+    monkeypatch.chdir(tmp_path)
+
+
 def _mock_task_group() -> MagicMock:
     """Create a mock TaskGroup whose create_task properly closes the coroutine.
 

@@ -39,9 +39,10 @@ from src.data.historical.parquet_store import ParquetStore
 # Constants
 # ---------------------------------------------------------------------------
 
-_DATA_ROOT = Path("data/historical").resolve()
-_SWEEP_CONFIG_PATH = Path("research/sweep_config.yaml")
-_RELAXED_SWEEP_CONFIG_PATH = Path("tests/strategies/sweep_config_relaxed.yaml")
+_REPO_ROOT = Path(__file__).resolve().parents[3]
+_DATA_ROOT = _REPO_ROOT / "data" / "historical"
+_SWEEP_CONFIG_PATH = _REPO_ROOT / "research" / "sweep_config.yaml"
+_RELAXED_SWEEP_CONFIG_PATH = _REPO_ROOT / "tests" / "strategies" / "sweep_config_relaxed.yaml"
 _STRATEGY_NAME = "ema_momentum"
 _STRATEGY_CLASS_NAME = "EMAMomentum"  # What the sweep engine uses (class __name__)
 _SYMBOL = "AAPL"
@@ -65,6 +66,12 @@ pytestmark = [
 # ---------------------------------------------------------------------------
 # Fixtures
 # ---------------------------------------------------------------------------
+
+
+@pytest.fixture(autouse=True)
+def _in_tmp_path(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """The sweep writes to the relative folder research/optimized_params."""
+    monkeypatch.chdir(tmp_path)
 
 
 @pytest.fixture
