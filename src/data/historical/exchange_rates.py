@@ -72,7 +72,7 @@ def download_rates(client: HistoryClient, store: ParquetStore, pair: tuple[str, 
     while end > start:
         days = min(_REQUEST, end - start)
         received = client.fetch_historical_data(
-            contract=contract,  # type: ignore[arg-type]
+            contract=contract,
             end_datetime=f"{end:%Y%m%d} 00:00:00 UTC",
             duration_str="1 Y" if days == _REQUEST else f"{days.days + 1} D",
             bar_size=_BAR_SIZE,
