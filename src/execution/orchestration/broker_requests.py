@@ -13,11 +13,12 @@ from typing import TYPE_CHECKING, Any
 
 from src.core.currency import NewestRate
 from src.core.errors import IBKRError
+from src.core.order_rules import PriceSteps
 from src.core.precision import to_execution_decimal
 
 
 if TYPE_CHECKING:
-    from collections.abc import Awaitable, Callable
+    from collections.abc import Awaitable, Callable, Mapping
     from decimal import Decimal
 
     from src.core.request_ids import RequestIdDispenser
@@ -32,6 +33,9 @@ HISTORY_PACING_SECONDS: float = 11.0
 _CONTRACT_TIMEOUT_SECONDS: float = 15.0
 _HISTORY_TIMEOUT_SECONDS: float = 30.0
 _DAYS_PER_YEAR = 365
+
+ROUTE = "SMART"
+"""Where Atlas sends its orders. IBKR has a price step for each exchange."""
 
 
 class BrokerRequests:
@@ -56,6 +60,27 @@ class BrokerRequests:
             timeout=_CONTRACT_TIMEOUT_SECONDS,
         )
         return [answer["contract_details"] for answer in answers]
+
+    async def price_steps(self, details: Mapping[str, Any]) -> PriceSteps:
+        """The steps in which the contract of these *details* is priced where Atlas sends its orders.
+
+        Raises ``ValueError`` if IBKR names no usable rule.
+        """
+        rules = dict(zip(details["validExchanges"].split(","), details["marketRuleIds"].split(","), strict=True))
+        if ROUTE not in rules:
+            msg = f"IBKR has no price steps of {details['symbol']} for {ROUTE}"
+            raise ValueError(msg)
+        rule_id = int(rules[ROUTE])
+        (answer,) = await self._ask(
+            lambda _req_id: self._gateway.request_market_rule(rule_id),
+            answer="market_rule",
+            end=None,
+            timeout=_CONTRACT_TIMEOUT_SECONDS,
+            about=("market_rule_id", rule_id),
+        )
+        return PriceSteps(
+            tuple(sorted((to_execution_decimal(low), to_execution_decimal(step)) for low, step in answer["steps"]))
+        )
 
     async def daily_bars(self, contract: Any, sessions: int) -> list[dict[str, Any]]:
         """At least the last *sessions* daily bars, oldest first, stamped with midnight UTC of their day.
@@ -144,10 +169,20 @@ class BrokerRequests:
                 self._next_history_at = loop.time() + HISTORY_PACING_SECONDS
 
     async def _ask(
-        self, send: Callable[[int], Awaitable[None]], *, answer: str, end: str | None, timeout: float
+        self,
+        send: Callable[[int], Awaitable[None]],
+        *,
+        answer: str,
+        end: str | None,
+        timeout: float,
+        about: tuple[str, int] | None = None,
     ) -> list[dict[str, Any]]:
-        """Send one request and collect its answers until *end*, or until the first one if there is no end event."""
+        """Send one request and collect its answers until *end*, or until the first one if there is no end event.
+
+        *about* is the field and value that mark the answer if IBKR does not repeat the number of the request.
+        """
         req_id = self._request_ids.next()
+        field, value = about or ("req_id", req_id)
         name = f"request_{req_id}"
         events: asyncio.Queue[dict[str, Any]] = asyncio.Queue()
         self._gateway.register_consumer(name, events, frozenset({answer, "error"} | ({end} if end else set())))
@@ -157,7 +192,7 @@ class BrokerRequests:
                 await send(req_id)
                 while True:
                     event = await events.get()
-                    if event.get("req_id") != req_id:
+                    if event.get(field) != value:
                         continue
                     if event["type"] == end:
                         return answers

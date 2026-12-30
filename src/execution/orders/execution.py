@@ -35,7 +35,7 @@ from src.core.const import ORPHAN_STRATEGY_NAME, WORKING_ORDER_STATUSES
 from src.core.currency import NO_PROFIT, VIEW_CURRENCIES, FillInViews, MissingRateError, Profit, Valuation, split_profit
 from src.core.errors import PrecisionError, StateTransitionError
 from src.core.events import ErrorEvent, ExecDetailsEvent, OrderStatusEvent
-from src.core.order_rules import brackets_fit, derived_entry_price, to_tick, whole_shares
+from src.core.order_rules import US_STEPS, brackets_fit, derived_entry_price, to_tick, whole_shares
 from src.core.precision import to_execution_decimal
 
 
@@ -45,8 +45,10 @@ if TYPE_CHECKING:
 
     from src.core.context import LiveContext
     from src.core.contracts import EquityContract
+    from src.core.order_rules import PriceSteps
     from src.core.types import SymbolPriceProvider
     from src.execution.orders.position_changes import PositionChange, Protection
+    from src.execution.orders.price_steps import PriceRules
     from src.execution.orders.risk import GateResult, RiskGate
     from src.execution.orders.trading_hours import TradingHours
 
@@ -842,6 +844,7 @@ class ExecutionManager:
         price_provider: SymbolPriceProvider | None = None,
         trading_hours: TradingHours | None = None,
         release_ids: Mapping[str, str] | None = None,
+        price_rules: PriceRules | None = None,
     ) -> None:
         from src.execution.orders.position_changes import PositionChanger
 
@@ -907,6 +910,7 @@ class ExecutionManager:
         self._price_provider = price_provider
         self._release_ids = release_ids or {}
         self._trading_hours = trading_hours
+        self._price_rules = price_rules
         self._order_waiters: set[asyncio.Event] = set()
 
         # Strategy registry for on_fill callbacks (populated externally)
@@ -1467,6 +1471,13 @@ class ExecutionManager:
             return None
         return OrderResult(status="rejected", rejection_reason=gate_result.rejection_reason, gate_result=gate_result)
 
+    def round_price(self, symbol: str, price: Decimal) -> Decimal:
+        """The nearest price that IBKR accepts for *symbol*."""
+        return to_tick(price, steps=self._steps(symbol, price))
+
+    def _steps(self, symbol: str, price: Decimal) -> PriceSteps:
+        return self._price_rules.steps(symbol, price) if self._price_rules is not None else US_STEPS
+
     def entry_price(self, change: PositionChange, action: str) -> Decimal:
         """Limit of an entry: the strategy's own price, else one derived from the latest price.
 
@@ -1474,11 +1485,11 @@ class ExecutionManager:
         more than the last close (docs/design-notes.md #30).
         """
         if change.limit_price is not None:
-            return to_tick(change.limit_price)
+            return self.round_price(change.symbol, change.limit_price)
         if not change.before_open:
-            return to_tick(change.last_price)
+            return self.round_price(change.symbol, change.last_price)
         collar_pct = to_execution_decimal(self._config.risk.entry_collar_pct)
-        return derived_entry_price(action, change.last_price, collar_pct)
+        return derived_entry_price(action, change.last_price, collar_pct, self._steps(change.symbol, change.last_price))
 
     def _entry_tif(self, change: PositionChange) -> str:
         """How long an entry stays good. Without a strategy price it is only for the opening auction."""
@@ -1494,6 +1505,7 @@ class ExecutionManager:
             return self._aborted_by_kill_switch(change, gate_result)
         if change.needs_protection:
             orders, construction_error = self._construct_bracket_order(
+                symbol=change.symbol,
                 action=action,
                 quantity=quantity,
                 limit_price=limit_price,
@@ -1568,9 +1580,9 @@ class ExecutionManager:
             order.totalQuantity = float(quantity)
             order.orderType = order_type
             if order_type == "LMT":
-                order.lmtPrice = float(to_tick(protection.target))
+                order.lmtPrice = float(self.round_price(change.symbol, protection.target))
             else:
-                order.auxPrice = float(to_tick(protection.stop))
+                order.auxPrice = float(self.round_price(change.symbol, protection.stop))
             order.tif = "GTC"
             order.ocaGroup = f"atlas-{self._config.ibkr.trading_mode}-{ids[0]}"
             order.ocaType = _OCA_REDUCE_WITH_BLOCK
@@ -1943,6 +1955,7 @@ class ExecutionManager:
     def _construct_bracket_order(
         self,
         *,
+        symbol: str,
         action: str,
         quantity: Decimal,
         limit_price: Decimal,
@@ -1965,8 +1978,8 @@ class ExecutionManager:
 
         # Convert bracket prices from float to Decimal
         try:
-            sl_decimal = to_tick(to_execution_decimal(stop_loss_price))
-            tp_decimal = to_tick(to_execution_decimal(take_profit_price))
+            sl_decimal = self.round_price(symbol, to_execution_decimal(stop_loss_price))
+            tp_decimal = self.round_price(symbol, to_execution_decimal(take_profit_price))
         except PrecisionError as exc:
             reason = f"Invalid bracket prices: {exc}"
             logger.error("Bracket construction failed: %s", reason, extra=_DOMAIN)
@@ -3064,7 +3077,7 @@ class ExecutionManager:
                 through = max(through, Decimal("0.02"))
             latest = self._price_provider.get_last_price(pos.symbol) if self._price_provider is not None else None
             reference = latest or pos.avg_entry_price
-            limit_price = to_tick(reference * (1 - through if action == "SELL" else 1 + through))
+            limit_price = self.round_price(pos.symbol, reference * (1 - through if action == "SELL" else 1 + through))
             order.orderType = "LMT"
             order.lmtPrice = float(limit_price)
 

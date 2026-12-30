@@ -8,6 +8,7 @@ logging. Money is ``Decimal``.
 from __future__ import annotations
 
 import math
+from dataclasses import dataclass
 from datetime import timedelta
 from decimal import ROUND_DOWN, ROUND_HALF_UP, ROUND_UP, Decimal
 from typing import TYPE_CHECKING
@@ -19,6 +20,8 @@ if TYPE_CHECKING:
 
 
 __all__: list[str] = [
+    "US_STEPS",
+    "PriceSteps",
     "affordable_shares",
     "brackets_fit",
     "concentration_problem",
@@ -43,20 +46,43 @@ _HUNDRED = Decimal(100)
 # ── Prices ───────────────────────────────────────────────────────────────────
 
 
-def to_tick(price: Decimal, rounding: str = ROUND_HALF_UP) -> Decimal:
-    """Round a US stock price to what IBKR accepts: cents, or hundredths of a cent below $1."""
-    return price.quantize(Decimal("0.01") if price >= 1 else Decimal("0.0001"), rounding=rounding)
+@dataclass(frozen=True)
+class PriceSteps:
+    """The step between two valid prices, which depends on the price."""
+
+    ladder: tuple[tuple[Decimal, Decimal], ...]
+    """The lowest price of each range and its step, in rising order."""
+
+    def __post_init__(self) -> None:
+        lowest = [price for price, _ in self.ladder]
+        if not lowest or lowest != sorted(set(lowest)) or any(step <= _ZERO for _, step in self.ladder):
+            msg = f"not a ladder of price steps: {self.ladder}"
+            raise ValueError(msg)
+
+    def at(self, price: Decimal) -> Decimal:
+        """The step at *price*."""
+        return next((step for lowest, step in reversed(self.ladder) if price >= lowest), self.ladder[0][1])
 
 
-def derived_entry_price(action: str, last_close: Decimal, collar_pct: Decimal) -> Decimal:
+US_STEPS = PriceSteps(((_ZERO, Decimal("0.0001")), (Decimal(1), Decimal("0.01"))))
+"""US stocks: cents, or hundredths of a cent below $1."""
+
+
+def to_tick(price: Decimal, rounding: str = ROUND_HALF_UP, steps: PriceSteps = US_STEPS) -> Decimal:
+    """Round a price to one that IBKR accepts."""
+    step = steps.at(price)
+    return (price / step).to_integral_value(rounding) * step
+
+
+def derived_entry_price(action: str, last_close: Decimal, collar_pct: Decimal, steps: PriceSteps = US_STEPS) -> Decimal:
     """Limit of an entry at the open without a price of its own: at most *collar_pct* worse than the last close.
 
     See ``docs/design-notes.md`` #30.
     """
     collar = last_close * collar_pct / 100
     if action == "BUY":
-        return to_tick(last_close + collar, ROUND_DOWN)
-    return to_tick(last_close - collar, ROUND_UP)
+        return to_tick(last_close + collar, ROUND_DOWN, steps)
+    return to_tick(last_close - collar, ROUND_UP, steps)
 
 
 def price_is_acceptable(

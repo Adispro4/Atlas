@@ -1540,6 +1540,7 @@ class RiskGate:
         halt_checker: Callable[[], bool] | None = None,
         entry_block: Callable[[str], str | None] | None = None,
         rates: BaseRates | None = None,
+        knows_price_steps: Callable[[str], bool] | None = None,
     ) -> None:
         from src.core.config import SystemConfig
 
@@ -1558,6 +1559,7 @@ class RiskGate:
         self._halt_checker = halt_checker
         self._rates = rates
         """Without rates, every price counts as an amount in the base currency."""
+        self._knows_price_steps = knows_price_steps
         self._entry_block = entry_block
         """Why a strategy may not open positions now, by its name. ``None`` if it may."""
 
@@ -1703,6 +1705,16 @@ class RiskGate:
                 extra=_DOMAIN,
             )
             return GateResult(outcome="rejected", gate_number=1, rejection_reason="exchange_rate_too_old")
+
+        # Beside Gate 1: IBKR refuses a price between two steps
+        if not is_exit_order and self._knows_price_steps is not None and not self._knows_price_steps(symbol):
+            logger.critical(
+                "Gate 1 REJECT: IBKR did not say in which steps %s is priced — strategy=%s",
+                symbol,
+                strategy_name,
+                extra=_DOMAIN,
+            )
+            return GateResult(outcome="rejected", gate_number=1, rejection_reason="price_steps_unknown")
 
         # ── Gate 2: RTH check ───────────────────────────────────────
         if (

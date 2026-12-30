@@ -214,6 +214,7 @@ async def _run_gateway(config: SystemConfig, config_path: Path) -> None:  # noqa
     from src.execution.orchestration.schedule import MorningSchedule
     from src.execution.orders.broker_events import BrokerEventProcessor
     from src.execution.orders.execution import ExecutionManager, VirtualLedger
+    from src.execution.orders.price_steps import PriceRules
     from src.execution.orders.prices import PriceBook
     from src.execution.orders.rates import LiveRates
     from src.execution.orders.risk import (
@@ -350,6 +351,7 @@ async def _run_gateway(config: SystemConfig, config_path: Path) -> None:  # noqa
 
             # ── Feature 4.4: Risk Gate (wired into ExecutionManager) ─
             trading_hours = TradingHours()
+            price_rules = PriceRules(config.execution.listing)
             schedule = MorningSchedule(requests, trading_hours, config.execution, rates)
             registry = Path(config.storage.strategy_registry_db)
             bar_checker = BarChecker(config.data, lambda: read_accepted_jumps(registry))
@@ -364,6 +366,7 @@ async def _run_gateway(config: SystemConfig, config_path: Path) -> None:  # noqa
                 halt_checker=lambda: daily_breaker.is_halted,
                 entry_block=lambda name: releases.why_no_entry(name, state_persistence),
                 rates=rates,
+                knows_price_steps=price_rules.knows,
             )
 
             # ── Feature 9.2: Shared symbol adjustment locks ────────────
@@ -382,6 +385,7 @@ async def _run_gateway(config: SystemConfig, config_path: Path) -> None:  # noqa
                 symbol_adjustment_locks=symbol_adjustment_locks,
                 price_provider=prices,
                 trading_hours=trading_hours,
+                price_rules=price_rules,
                 release_ids=releases.ids,
             )
             execution_manager.initialize_audit_db()
