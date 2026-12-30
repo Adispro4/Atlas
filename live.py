@@ -330,7 +330,7 @@ async def _run_gateway(config: SystemConfig, config_path: Path) -> None:  # noqa
                 notifier=context.notifier,
             )
             daily_breaker.restore()
-            prices = PriceBook(gateway=gateway)
+            prices = PriceBook(gateway=gateway, currency_of=ledger.currency_of)
             prices_task = asyncio.create_task(prices.run(), name="prices")
             account_currency = await prices.wait_for_account_currency(_ACCOUNT_CURRENCY_TIMEOUT_SECONDS)
             if account_currency != base_currency:

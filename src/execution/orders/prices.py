@@ -33,8 +33,9 @@ _EVENT_TYPES: frozenset[str] = frozenset({"portfolio_update", "account_value", "
 class PriceBook:
     """Holds the newest price of each symbol. Implements ``SymbolPriceProvider``."""
 
-    def __init__(self, *, gateway: Any) -> None:
+    def __init__(self, *, gateway: Any, currency_of: Callable[[str], str] = lambda _symbol: "USD") -> None:
         self._gateway = gateway
+        self._currency_of = currency_of
         self._queue: asyncio.Queue[dict[str, Any]] = asyncio.Queue()
         self._prices: dict[str, tuple[Decimal, datetime]] = {}
         self._changed = asyncio.Event()
@@ -55,8 +56,12 @@ class PriceBook:
                 await self._subscribe()
             elif event["type"] == "account_value":
                 self._take_account_value(event["key"], event["currency"], to_execution_decimal(event["value"]))
-            elif event["position"] != 0:
+            elif event["position"] != 0 and self._is_ours(event["contract"]):
                 self.update(event["contract"]["symbol"], event["market_price"], event["timestamp"])
+
+    def _is_ours(self, contract: dict[str, Any]) -> bool:
+        """Whether this is the listing that Atlas trades. VUSA, for one, also has prices in euros, in Amsterdam."""
+        return bool(contract["currency"] == self._currency_of(contract["symbol"]))
 
     def _take_account_value(self, key: str, currency: str, value: Decimal) -> None:
         if key == "NetLiquidation":

@@ -726,7 +726,12 @@ class IBKRGateway(EWrapper, EClient):  # type: ignore[misc]
                 {
                     "type": "portfolio_update",
                     "timestamp": self._now_utc(),
-                    "contract": {"conId": contract.conId, "symbol": contract.symbol, "secType": contract.secType},
+                    "contract": {
+                        "conId": contract.conId,
+                        "symbol": contract.symbol,
+                        "secType": contract.secType,
+                        "currency": contract.currency,
+                    },
                     "position": float(position),
                     "market_price": float(marketPrice),
                 }
