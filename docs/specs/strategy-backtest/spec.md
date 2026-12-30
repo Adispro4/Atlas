@@ -178,6 +178,63 @@ class StrategyBacktester:
 
 Results are written in one transaction at the end. `metrics` come from the existing `MetricsCalculator`. The word used for each outcome is the one live writes to `strategy_signals` in `audit.sqlite` (branch `claude/record-history`), so one page can show both.
 
+### 5b. Running and saving (task 5)
+
+**`src/backtest/sessions.py`**: `us_sessions(start: date, end: date) -> list[date]`, from the `XNYS` calendar of `exchange_calendars` (extra `research`). Without the package it raises `StrategyBacktestError` that names the command to install it.
+
+**`src/backtest/strategy_runs.py`**
+
+```python
+class StrategyRun(BaseModel):          # frozen, extra fields forbidden, as is the request
+    name: str                          # file in src/strategy/implementations, without .py
+    symbol: str = ""                   # empty for a universe strategy, which names its own symbols
+    schedule: Literal["daily", "weekly"] = "daily"   # single-symbol strategies only
+    weight: float = Field(default=1.0, gt=0, le=1)
+
+class StrategyBacktestRequest(BaseModel):
+    strategies: list[StrategyRun]      # at least one
+    start: date
+    end: date | None = None            # None: up to the newest stored bar
+    initial_equity: float | None = None   # in GBP. None: risk.initial_equity_usd at the rate of the first day
+    label: str | None = None
+
+class RunStore:                        # the tables below
+    def __init__(self, database: Path) -> None
+    def begin(self, request, settings) -> str         # run ID, status "running"
+    def progress(self, run_id: str, day: date) -> None
+    def finish(self, run_id: str, plan: RunPlan, result: StrategyBacktestResult) -> None  # one transaction
+    def close(self, run_id: str, status: Literal["failed", "stopped"], error: str | None = None) -> None
+
+def run_backtest(request, config, *, implementations: Path, on_event: Callable[[RunEvent], None],
+                 stop_requested: Callable[[], bool]) -> str
+```
+
+`run_backtest` begins the run first, so that every failure after that is saved with it. Then it loads the strategies with `load_strategy_class()`, the bars, rates and accepted jumps, works out the plan, runs `StrategyBacktester`, and saves. `StrategyBacktestError`, `MissingRateError` and any other `Exception` end the run as `failed` with the text. The last kind is logged with its traceback.
+
+**Which days.** Sessions come from the calendar. The run ends at the earlier of `end` and the last session before today for which any symbol has a bar. It starts at the first session from `start` on that has enough bars before it: `min_warmup_bars` usable bars for each single-symbol strategy, and for a universe strategy the same for `execution.min_fresh_data_pct` of its symbols. A later start or an earlier end than asked for is a notice, shown and saved with the run. Bars handed to the engine begin `warm-up + EXTRA_BARS` sessions before the first day, so findings are about bars that matter. A symbol without any stored bars is an error that names the download command.
+
+**Views.** GBP first, then USD, as the engine does. Without stored rates the run fails and names `research.py rates`.
+
+**Progress.** `RunEvent` has `kind` (`started`, `notice`, `progress`, `finished`, `failed`, `stopped`), `run_id`, `text`, and for progress `day` and `share` (0 to 1). Progress goes to the callback and to the row at most once a second.
+
+**Command.** `research.py strategy-backtest --strategy NAME [--symbol KO] [--schedule daily|weekly] --start YYYYMMDD [--end YYYYMMDD] [--initial-equity N] [--label TEXT]`, or `--request FILE` with the request as JSON for several strategies. With `--json` each event is one JSON object per line on stdout, else plain text. Ctrl+C, and on Windows Ctrl+Break, stop the run after the current day. Exit codes: 0 finished, 1 failed, 3 stopped. It lives in `src/cli/research/strategy_backtest_commands.py`. `--params` follows with task 6.
+
+**Tables**, in `strategy_registry.sqlite`. Amounts are `REAL`, days `YYYY-MM-DD`, times UTC with offset. Rows other than `backtest_runs` exist only for finished runs.
+
+| Table | Columns |
+|---|---|
+| `backtest_runs` | `run_id` TEXT key (12 hex digits), `label`, `status`, `error`, `notices` (JSON list), `created_at`, `finished_at`, `progress_day`, `first_day`, `last_day`, `code_version` (git commit, with `+changes` if files differ, or null), `request` (JSON), `settings` (JSON: `risk`, `execution`, `backtest`, `data`), `initial_equity` (GBP), `metrics` (JSON by view currency), `loss_limit_day`, `kill_switch_day` |
+| `backtest_strategies` | `run_id`, `position` (order in the request), `strategy`, `kind` (`single`, `universe`), `source_hash` (SHA-256 of the text with `\n` line ends), `symbols` (JSON), `schedule`, `weight`, `metrics` (JSON by view currency) |
+| `backtest_symbols` | `run_id`, `symbol`, `provider` (from the download metadata: `ibkr`, or the import label, or `unknown`), `first_bar`, `last_bar`, `data_hash` (SHA-256 of the bars used) |
+| `backtest_equity` | `run_id`, `day`, `strategy` (empty for the portfolio), `currency`, `equity`, `cost`, `exposure`, `price_pnl`, `currency_pnl`, `commission` |
+| `backtest_trades` | `run_id`, `number`, `strategy`, `symbol`, `side`, `quantity`, `price_currency`, `entry_day`, `entry_price`, `exit_day`, `exit_price`, `exit_reason`, `commission` (price currency), then for each view `price_pnl_gbp`, `currency_pnl_gbp`, `commission_gbp`, and the same with `_usd` |
+| `backtest_signals` | `run_id`, `number`, `day`, `strategy`, `symbol`, `signal`, `wanted`, `last_close`, `outcome`, `reason` |
+| `backtest_orders` | `run_id`, `signal_number`, `number`, `action`, `order_type`, `good_for`, `quantity`, `limit_price`, `stop_price`, `target_price`, `refused`, `filled_quantity`, `fill_price` |
+| `backtest_positions` | open positions at the end: `run_id`, `strategy`, `symbol`, `quantity`, `entry_price` |
+| `backtest_findings` | `run_id`, `symbol`, `day`, `kind`, `text` |
+
+Equity of a strategy is its weight of the initial equity plus its profit. Metrics come from `MetricsCalculator.compute_all()`, with the initial equity in front of the daily values, trade results after commission in the view currency, and one bar per day (390 minutes). Values that are not finite are stored as null.
+
 **Releases.** Two designs were compared: comparing the hash of the strategy file at each start, or keeping a copy. With a hash alone, editing a file for the next experiment would stop the version that is trading. With a copy, Adam can work on version 2 while version 1 trades, and the exact code of each past trade can always be read. The class is built from the text in the release, after the same validation as today and after its fingerprint is recomputed. `ReleaseStore` lives in `src/core/releases.py`, because research writes it and live reads it.
 
 Capital weights are not part of a release. They change how large the trades are, and adding one strategy changes the weights of all others. The weight in use is logged beside the weight that was tested. The same holds for `drift_action`, which says whether Atlas only alerts or acts by itself after a large fall.
@@ -227,7 +284,7 @@ Capital weights are not part of a release. They change how large the trades are,
   - `research.py accept-jump SYMBOL DAY` marks a jump as real, `--withdraw` takes it back.
   - A finding in one symbol stops the whole universe strategy for the day. Symbols without the last close still count under `execution.min_fresh_data_pct`.
   - After a split the live scheduler downloads the whole history again by itself, and still skips that day.
-- [ ] 5. `[sonnet]` Tables, saving, progress, command. R12 to R14, R44 to R46
+- [ ] 5. `[sonnet]` Tables, saving, progress, command. R12 to R14, R44, R45. Design: section 5b. The full fingerprint of R46 comes with task 8
 
 **Stage 2: strategies that can be promoted**
 
