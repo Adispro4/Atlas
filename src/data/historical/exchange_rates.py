@@ -36,6 +36,9 @@ _DOMAIN: dict[str, str] = {"domain": "[SYSTEM.DATA]"}
 _SEC_TYPE = "CASH"
 _BAR_SIZE = "1 day"
 _REQUEST = timedelta(days=365)
+_OVERLAP = timedelta(days=7)
+"""IBKR leaves out the end day of a request and may start it a day late, so requests must overlap."""
+
 _COLUMNS = ["open", "high", "low", "close", "volume"]
 
 
@@ -70,11 +73,11 @@ def download_rates(client: HistoryClient, store: ParquetStore, pair: tuple[str, 
     bars: list[dict[str, object]] = []
     end = today
     while end > start:
-        days = min(_REQUEST, end - start)
+        days = min(_REQUEST, end - start + _OVERLAP)
         received = client.fetch_historical_data(
             contract=contract,
             end_datetime=f"{end:%Y%m%d} 00:00:00 UTC",
-            duration_str="1 Y" if days == _REQUEST else f"{days.days + 1} D",
+            duration_str="1 Y" if days == _REQUEST else f"{days.days} D",
             bar_size=_BAR_SIZE,
             what_to_show="MIDPOINT",
             use_rth=0,
@@ -82,7 +85,7 @@ def download_rates(client: HistoryClient, store: ParquetStore, pair: tuple[str, 
         if not received:
             break  # IBKR's history starts later than asked for
         bars += received
-        end -= days
+        end -= days - _OVERLAP
 
     new = {
         bar["timestamp"]: bar
