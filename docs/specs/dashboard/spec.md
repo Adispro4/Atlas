@@ -554,7 +554,7 @@ It is merged into `SystemConfig` at load, so the code behind it keeps reading `e
 
 **Stage 0: ground work**
 
-- [ ] 1. `[opus]` Own files per account, own logs, locked price files, unused tables removed, the test that every table is filled, downloads with their own client ID that leave the trading databases alone. R14, R34, R36, R37, R92
+- [x] 1. `[opus]` Own files per account, own logs, locked price files, unused tables removed, the test that every table is filled, downloads with their own client ID that leave the trading databases alone. R14, R34, R36, R37, R92. *Built. `rebalance_cycles` with its monitor and `signal_audit` go with schema version 3 of the London work, because both plans would else need a version of their own*
 - [ ] 2. `[sonnet]` Tests stop writing into the real `research/` and `logs/` folders (backlog), so that pages show no invented results
 
 **Stage 1: build and research** (after the strategy backtest, stages 1 and 2)

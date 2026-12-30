@@ -18,7 +18,6 @@ Check this file before changing a module.
 - [ ] `parse_trading_hours()` only reads the old TWS hours format (`20261229:0930-1600`). TWS now sends `20261229:0930-20261229:1600`, so gap detection after downloads is always skipped with a warning, and the feed manager's hours check always fails. Fixing it will start inserting placeholder bars into stored history, so check the result on a copy first.
 - [ ] `research.py ingest`: with an `Adj Close` column only the close is adjusted, so bars before a split fail the high/low check and are dropped. A file with several symbols is mixed into one series. Planned in `docs/specs/dashboard/spec.md`, R88 to R90.
 - [ ] `research.py ingest` reads dates such as `01/02/2024` as month first (`ingest.py:702`, `dayfirst=False`) without a word. Dashboard plan R89.
-- [ ] **Downloads and trading get in each other's way.** `ResearchClient.connect()` uses the client ID of `live.py`, so IBKR refuses one of the two. After a crash, `auto_reconcile_positions()` in `src/data/historical/market_hours.py` sets `session_dirty = 0` after a mere connection, without comparing positions, so the next start does not report the crash. Give research its own client ID only together with removing that write, else a download would clear the mark of a running `live.py`. Dashboard plan R14.
 
 ## Old research commands (found 29 December 2026)
 
@@ -48,10 +47,8 @@ Left out of that work:
 - [ ] **Isolations of universe strategies** are counted in memory only, so a restart sets the count to zero.
 - [ ] **Margin** (IBKR `ExcessLiquidity`, requirement RM-05) was never built. Dashboard plan task 23 shows it. A limit on it is needed before futures and short positions.
 
-- [ ] **`live.py` and `research.py` share `logs/system.jsonl`.** On Windows the rename at midnight fails while the other has it open. Planned: same, R36.
-- [ ] **Two processes that update one price file can lose bars**, because `ParquetStore` reads, merges and replaces without a lock between processes. Planned: same, R37.
 - [ ] **The API of `live.py` accepts requests from any website open in the browser**, because it checks neither origin nor a token. Planned: same, R41.
-- [ ] **`signal_audit` is never written.** `configure_logging()` can create it, but `live.py` does not ask for it. Signals are in `strategy_signals` (`src/execution/state/history.py`). Remove the old table and its code.
+- [ ] **`signal_audit` is never written.** Signals are in `strategy_signals` (`src/execution/state/history.py`). The London work drops the table with schema version 3.
 - [ ] **Missed mornings leave no signal row** if Atlas was not running or had no trading calendar. Rows exist only for runs that began. A page must report a trading day without rows as missed.
 - [ ] **Intraday strategies, deferred by Adam (29 December 2026).** They need a paid IBKR API data subscription, which Adam will arrange. Then: call `reqMarketDataType` in `live.py`, read delayed tick types on paper, route historical-wake replies per request, prefill warm-up bars in tick mode, and run the end-to-end tests for both dispatch modes. Until then they are refused at activation.
 - [ ] **A split before the open is not noticed until the bars of that day are there.** Orders on the morning of a split still use the old price and quantity, and the ledger, stop-loss and target of a held position stay on the old scale. Boot reconciliation finds the wrong quantity at the next start only. IBKR sends no notice of coming splits through the API that Atlas uses. T2.

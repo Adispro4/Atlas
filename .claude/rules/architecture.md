@@ -20,14 +20,15 @@ Single codebase, two independent entry points, unified strategy directory. No mi
 
 ### Per-Mode Process Isolation (live, paper, dry_run)
 
-| Process | Config File | Port | Mode | State DB | Kill Switch Lockfile |
-|---------|-------------|------|------|----------|---------------------|
-| Live | `config/config_live.yaml` | 7496 (or configured) | `trading_mode: "live"` | `data/live_state.sqlite` | `data/KILLSWITCH_LIVE` |
-| Paper | `config/config_paper.yaml` | 7497 (or configured) | `trading_mode: "paper"` | `data/paper_state.sqlite` | `data/KILLSWITCH_PAPER` |
-| Dry run | `config/config_dry_run.yaml` (template: `config_dry_run.yaml.example`) | as paper or live | `trading_mode: "dry_run"` | `data/dry_run_state.sqlite` | `data/KILLSWITCH_DRY_RUN` |
+| Process | Config File | TWS Port | Client ID | State and audit DB | Kill Switch Lockfile | Log | API Port |
+|---------|-------------|----------|-----------|--------------------|----------------------|-----|----------|
+| Paper | `config/config.yaml` | 7497 | 2 | `data/live_state.sqlite`, `data/audit.sqlite` | `data/KILLSWITCH_PAPER` | `logs/live_paper.jsonl` | 8421 |
+| Live | `config/config_live.yaml` (template: `config_live.yaml.example`) | 7496 | 1 | `data/live/live_state.sqlite`, `data/live/audit.sqlite` | `data/KILLSWITCH_LIVE` | `logs/live_live.jsonl` | 8422 |
+| Dry run | `config/config_dry_run.yaml` (template: `config_dry_run.yaml.example`) | as paper or live | 3 | `data/dry_run_state.sqlite`, `data/dry_run_audit.sqlite` | `data/KILLSWITCH_DRY_RUN` | `logs/dry_run/live_dry_run.jsonl` | 8423 |
+| `research.py` | any | as configured | 4 | none | none | `logs/research.jsonl`, a second process `research-2.jsonl` | none |
 
-The repository currently ships `config/config.yaml` (paper) and the dry-run template; `config_live.yaml` and `config_paper.yaml` are the target layout and do not exist yet.
-
+- `src/execution/account_files.py` locks these files at the start of `live.py`. It refuses to start a second process of one mode, a database that another process uses or that belongs to another mode, and a port in use.
+- Around each morning run, a trading process holds `data/.run_window_{mode}.lock` (`src/core/run_window.py`). Downloads wait meanwhile, because IBKR's request limit counts for the whole TWS.
 - Processes MUST be fully isolated from each other: separate state databases, separate audit logs, separate kill switch lockfiles.
 - Kill switch activation on one process MUST NOT affect the other.
 - All file paths (state DB, audit DB, lockfile) parameterized via config.
@@ -284,12 +285,11 @@ Decomposed into 5 cohesive subpackages plus 2 cross-cutting root modules. The ro
 |------|---------------|
 | `historical/downloader.py` | IBKR historical data fetcher with pacing (DI-01–DI-08) |
 | `historical/normalizer.py` | Trading hours parsing, gap detection, placeholder insertion |
-| `historical/parquet_store.py` | Parquet read/write, append-and-rename |
+| `historical/parquet_store.py` | Parquet read/write, append-and-rename, one lock for each contract between processes |
 | `historical/accepted_jumps.py` | Price jumps marked as real (`research.py accept-jump`), read by live trading and the backtest |
 | `historical/exchange_rates.py` | Daily exchange rates from IBKR (`research.py rates`), stored under `CASH/GBP.USD` |
 | `historical/metadata.py` | SQLite metadata index for download state |
 | `historical/download_service.py` | Batch download orchestration |
-| `historical/market_hours.py` | Market hours utilities |
 | `historical/resolver.py` | Contract resolution |
 | `historical/progress.py` | Progress tracking |
 | `historical/models.py` | Pydantic contract specification models for download requests |

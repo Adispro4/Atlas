@@ -99,9 +99,13 @@ class TestConstructorValidation:
 
 
 class TestClientIdSelection:
-    def test_paper_mode_uses_client_id_paper(self, paper_config: IBKRConfig, dispenser: RequestIdDispenser) -> None:
-        """trading_mode='paper' must pass client_id_paper to EClient.connect."""
-        client = _make_client(paper_config, dispenser)
+    @pytest.mark.parametrize("config_name", ["paper_config", "live_config"])
+    def test_uses_the_research_client_id_in_every_mode(
+        self, config_name: str, request: pytest.FixtureRequest, dispenser: RequestIdDispenser
+    ) -> None:
+        """A download must not take the client ID of a trading process, or TWS refuses one of them."""
+        config: IBKRConfig = request.getfixturevalue(config_name)
+        client = _make_client(config, dispenser)
 
         with (
             patch.object(type(client), "isConnected", return_value=True),
@@ -109,37 +113,13 @@ class TestClientIdSelection:
             patch.object(client._handshake_event, "wait", return_value=True),
             patch.object(threading, "Thread") as mock_thread_cls,
         ):
-            mock_thread = MagicMock()
-            mock_thread.is_alive.return_value = False
-            mock_thread_cls.return_value = mock_thread
+            mock_thread_cls.return_value.is_alive.return_value = False
             client.connect()
 
-        # The EClient.connect call uses client_id_paper=2
         mock_connect.assert_called_once()
-        args = mock_connect.call_args[0]
-        # args[0] = self (the ResearchClient instance), args[1] = host, args[2] = port, args[3] = clientId
-        assert args[1] == paper_config.host
-        assert args[2] == paper_config.port
-        assert args[3] == paper_config.client_id_paper  # 2
-
-    def test_live_mode_uses_client_id_live(self, live_config: IBKRConfig, dispenser: RequestIdDispenser) -> None:
-        """trading_mode='live' must pass client_id_live to EClient.connect."""
-        client = _make_client(live_config, dispenser)
-
-        with (
-            patch.object(type(client), "isConnected", return_value=True),
-            patch.object(type(client).__mro__[2], "connect") as mock_connect,
-            patch.object(client._handshake_event, "wait", return_value=True),
-            patch.object(threading, "Thread") as mock_thread_cls,
-        ):
-            mock_thread = MagicMock()
-            mock_thread.is_alive.return_value = False
-            mock_thread_cls.return_value = mock_thread
-            client.connect()
-
-        args = mock_connect.call_args[0]
-        # args[0] = self (the ResearchClient instance), args[1] = host, args[2] = port, args[3] = clientId
-        assert args[3] == live_config.client_id_live  # 10
+        _, host, port, client_id = mock_connect.call_args[0]
+        assert (host, port, client_id) == (config.host, config.port, config.client_id_research)
+        assert client_id not in (config.client_id_live, config.client_id_paper, config.client_id_dry_run)
 
 
 # -- connect() failure paths --------------------------------------------------

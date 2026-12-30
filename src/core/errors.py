@@ -1,8 +1,8 @@
 """Custom exception hierarchy for the core module.
 
 Provides structured error types for configuration failures,
-IBKR API errors (with severity classification), precision
-boundary violations, and market hours safety gate rejections.
+IBKR API errors (with severity classification) and precision
+boundary violations.
 """
 
 from dataclasses import dataclass
@@ -23,7 +23,6 @@ __all__: list[str] = [
     "EvaluationError",
     "IBKRConnectionError",
     "IBKRError",
-    "MarketHoursError",
     "MonteCarloError",
     "PipelineError",
     "PipelineExecutionError",
@@ -92,25 +91,6 @@ class IBKRConnectionError(IBKRError):
 
 class WrongAccountError(IBKRConnectionError):
     """TWS is logged in to an account that does not fit the trading mode."""
-
-
-class MarketHoursError(Exception):
-    """Raised when a historical download is blocked by the market hours safety gate.
-
-    The gate rejects downloads when BOTH conditions are true simultaneously:
-
-    - The market is currently open (09:30-16:00 US/Eastern, Monday-Friday)
-    - Live positions exist in ``live_state.sqlite``
-
-    A download is permitted when EITHER condition is false:
-
-    - The market is closed (any time outside 09:30-16:00 ET, or weekend), OR
-    - The market is open but no live positions are held
-    """
-
-    def __init__(self, message: str) -> None:
-        self.message: str = message
-        super().__init__(message)
 
 
 class PrecisionError(ValueError):

@@ -11,7 +11,6 @@ Requirement Trace: Req 13.1, 13.2, 13.3, 9.4, 9.5
 """
 
 from src.data.historical.ingest import DataIngester, IngestConfig, IngestResult
-from src.data.historical.market_hours import check_download_safety
 from src.data.historical.metadata import MetadataIndex
 from src.data.historical.models import (
     BatchResult,
@@ -45,7 +44,6 @@ __all__: list[str] = [
     "ProgressEvent",
     "ResolverResult",
     "StandaloneDownloadService",
-    "check_download_safety",
     "parse_trading_hours",
 ]
 

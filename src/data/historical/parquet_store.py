@@ -11,6 +11,10 @@ coverage without opening the file:
 Writes use an atomic temp-file → ``os.replace()`` pattern so no partial
 file is ever visible to a concurrent reader, even on a crash.
 
+Every read and every read-merge-replace holds a lock on the contract's folder,
+so a download, an import and a trading run cannot lose each other's bars, and a
+reader never blocks the replacement on Windows. ``locked()`` holds it for longer.
+
 No imports from src/live/, src/backtest/, or src/dashboard/.
 """
 
@@ -18,10 +22,19 @@ from __future__ import annotations
 
 import logging
 import os
+import threading
+from contextlib import contextmanager
 from datetime import UTC, datetime
-from pathlib import Path  # noqa: TC003 — used at runtime
+from typing import TYPE_CHECKING
 
 import pandas as pd
+
+from src.core.file_lock import FileLock, LockTimeoutError
+
+
+if TYPE_CHECKING:
+    from collections.abc import Iterator
+    from pathlib import Path
 
 
 __all__: list[str] = ["ParquetStore"]
@@ -47,6 +60,50 @@ _OHLCV_DTYPE: str = "float64"
 
 _FILENAME_TS_FORMAT: str = "%Y%m%d_%H%M%S"
 """Timestamp format used inside Parquet filenames."""
+
+_LOCK_NAME: str = ".lock"
+_LOCK_TIMEOUT_SECONDS: float = 10.0
+"""How long to wait for another process that uses the same contract's file. It needs it for a second at most."""
+
+
+class _FolderLock:
+    """The lock of one folder: between threads, and between processes. The same thread may take it again."""
+
+    def __init__(self, folder: Path) -> None:
+        self._threads = threading.RLock()
+        self._processes = FileLock(folder / _LOCK_NAME)
+        self._depth = 0
+
+    @contextmanager
+    def hold(self) -> Iterator[None]:
+        if not self._threads.acquire(timeout=_LOCK_TIMEOUT_SECONDS):
+            raise self._timed_out()
+        try:
+            if self._depth == 0 and not self._processes.acquire(_LOCK_TIMEOUT_SECONDS):
+                raise self._timed_out()
+            self._depth += 1
+            try:
+                yield
+            finally:
+                self._depth -= 1
+                if self._depth == 0:
+                    self._processes.release()
+        finally:
+            self._threads.release()
+
+    def _timed_out(self) -> LockTimeoutError:
+        return LockTimeoutError(
+            f"{self._processes.path.parent} is still in use by another Atlas process after {_LOCK_TIMEOUT_SECONDS:g} s"
+        )
+
+
+_folder_locks: dict[Path, _FolderLock] = {}
+_folder_locks_guard = threading.Lock()
+
+
+def _folder_lock(folder: Path) -> _FolderLock:
+    with _folder_locks_guard:
+        return _folder_locks.setdefault(folder, _FolderLock(folder))
 
 
 # ---------------------------------------------------------------------------
@@ -90,6 +147,19 @@ class ParquetStore:
     # Public API
     # ------------------------------------------------------------------
 
+    @contextmanager
+    def locked(self, symbol: str, sec_type: str, bar_size: str) -> Iterator[None]:
+        """Keep other processes and threads away from this contract's file during the block.
+
+        For work that reads the bars, decides, and writes. ``read()`` and
+        ``write()`` may be called inside it.
+
+        Raises:
+            LockTimeoutError: If another process keeps the file for 10 seconds.
+        """
+        with _folder_lock(self._resolve_dir(sec_type, symbol, bar_size)).hold():
+            yield
+
     def write(
         self,
         df: pd.DataFrame,
@@ -119,30 +189,32 @@ class ParquetStore:
             ValueError: If *df* does not conform to the canonical schema.
             OSError:    If the directory cannot be created or the file cannot
                         be written (propagated immediately — no silent swallow).
+            LockTimeoutError: If another process keeps the file for 10 seconds.
         """
         self._validate_schema(df)
 
         target_dir = self._resolve_dir(sec_type, symbol, bar_size)
         target_dir.mkdir(parents=True, exist_ok=True)
 
-        existing_path = self._find_existing_file(target_dir, symbol, bar_size)
+        with self.locked(symbol, sec_type, bar_size):
+            existing_path = self._find_existing_file(target_dir, symbol, bar_size)
 
-        if existing_path is not None:
-            existing_df = pd.read_parquet(existing_path)
-            merged_df = self._merge(existing_df, df)
-        else:
-            merged_df = df.sort_index()
+            if existing_path is not None:
+                existing_df = pd.read_parquet(existing_path)
+                merged_df = self._merge(existing_df, df)
+            else:
+                merged_df = df.sort_index()
 
-        filename = self._build_filename(symbol, bar_size, merged_df)
-        final_path = target_dir / filename
-        tmp_path = self._temp_path(final_path)
+            filename = self._build_filename(symbol, bar_size, merged_df)
+            final_path = target_dir / filename
+            tmp_path = self._temp_path(final_path)
 
-        merged_df.to_parquet(tmp_path, compression="snappy", index=True)
-        os.replace(tmp_path, final_path)
+            merged_df.to_parquet(tmp_path, compression="snappy", index=True)
+            os.replace(tmp_path, final_path)
 
-        # Remove the old file only after the new one is fully in place.
-        if existing_path is not None and existing_path != final_path:
-            existing_path.unlink(missing_ok=True)
+            # Remove the old file only after the new one is fully in place.
+            if existing_path is not None and existing_path != final_path:
+                existing_path.unlink(missing_ok=True)
 
         logger.info(
             "ParquetStore.write: %s/%s/%s → %s (%d rows)",
@@ -173,9 +245,14 @@ class ParquetStore:
             file has been written yet for this contract.
         """
         target_dir = self._resolve_dir(sec_type, symbol, bar_size)
-        existing_path = self._find_existing_file(target_dir, symbol, bar_size)
+        df: pd.DataFrame | None = None
+        if target_dir.is_dir():
+            with self.locked(symbol, sec_type, bar_size):
+                existing_path = self._find_existing_file(target_dir, symbol, bar_size)
+                if existing_path is not None:
+                    df = pd.read_parquet(existing_path)
 
-        if existing_path is None:
+        if df is None:
             logger.debug(
                 "ParquetStore.read: no file found for %s/%s/%s",
                 sec_type,
@@ -185,10 +262,11 @@ class ParquetStore:
             )
             return None
 
-        df: pd.DataFrame = pd.read_parquet(existing_path)
         logger.debug(
-            "ParquetStore.read: loaded %s (%d rows)",
-            existing_path.name,
+            "ParquetStore.read: loaded %s/%s/%s (%d rows)",
+            sec_type,
+            symbol,
+            bar_size,
             len(df),
             extra={"domain": "[SYSTEM.DATA]"},
         )

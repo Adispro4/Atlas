@@ -1,4 +1,4 @@
-"""Structured JSON logging with dual-storage routing.
+"""Structured JSON logging, with one file for each process.
 
 Provides the sole setup path for the logging network. No
 logging.basicConfig() or print() permitted anywhere in the codebase.
@@ -8,12 +8,12 @@ import json
 import logging
 import logging.handlers
 import os
-import sqlite3
 import sys
 from datetime import UTC, datetime
 from pathlib import Path
 
 from src.core.errors import ConfigurationError
+from src.core.file_lock import FileLock
 
 
 __all__: list[str] = ["configure_logging"]
@@ -24,6 +24,7 @@ _MAX_MB_LOWER: int = 1
 _MAX_MB_UPPER: int = 1000
 _RETENTION_DAYS_LOWER: int = 1
 _RETENTION_DAYS_UPPER: int = 365
+_MAX_LOG_NAMES: int = 50
 
 
 class StructuredJSONFormatter(logging.Formatter):
@@ -48,51 +49,27 @@ class StructuredJSONFormatter(logging.Formatter):
         return json.dumps(log_entry, default=str)
 
 
-def _init_audit_db(audit_db_path: Path) -> sqlite3.Connection:
-    """Create audit database with signal_audit table and indexes.
+_name_lock: FileLock | None = None
+"""Keeps the log file of this process to itself."""
 
-    Uses WAL journal mode and PRAGMA synchronous = NORMAL (SR-06).
 
-    Parameters
-    ----------
-    audit_db_path : Path
-        Path to the audit SQLite database file.
+def _claim_log_name(log_dir: Path, name: str, *, shared_name: bool) -> str:
+    """Reserve ``{name}.jsonl`` for this process and return the name it got.
 
-    Returns
-    -------
-    sqlite3.Connection
-        Open connection with WAL mode enabled.
-
-    Raises
-    ------
-    ConfigurationError
-        If the database cannot be created or initialized.
+    With *shared_name*, a process that finds the name taken uses ``{name}-2``,
+    ``{name}-3`` and so on.
     """
-    try:
-        audit_db_path.parent.mkdir(parents=True, exist_ok=True)
-        conn = sqlite3.connect(str(audit_db_path))
-        conn.execute("PRAGMA journal_mode = WAL")
-        conn.execute("PRAGMA synchronous = NORMAL")
-        conn.executescript("""
-            CREATE TABLE IF NOT EXISTS signal_audit (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                timestamp TEXT NOT NULL,
-                strategy_name TEXT NOT NULL,
-                domain_tag TEXT NOT NULL,
-                event_type TEXT NOT NULL,
-                payload TEXT NOT NULL
-            );
-
-            CREATE INDEX IF NOT EXISTS idx_signal_audit_strategy
-                ON signal_audit(strategy_name, timestamp);
-
-            CREATE INDEX IF NOT EXISTS idx_signal_audit_event_type
-                ON signal_audit(event_type, timestamp);
-        """)
-        conn.commit()
-        return conn
-    except (sqlite3.Error, OSError) as exc:
-        raise ConfigurationError(f"Failed to initialize audit database at '{audit_db_path}': {exc}") from exc
+    global _name_lock  # noqa: PLW0603 — logging is one per process
+    if _name_lock is not None:
+        _name_lock.release()
+        _name_lock = None
+    for number in range(1, _MAX_LOG_NAMES + 1 if shared_name else 2):
+        candidate = name if number == 1 else f"{name}-{number}"
+        lock = FileLock(log_dir / f".{candidate}.lock")
+        if lock.acquire():
+            _name_lock = lock
+            return candidate
+    raise ConfigurationError(f"Another process writes to '{log_dir / name}.jsonl'. Is Atlas already running?")
 
 
 def configure_logging(
@@ -101,8 +78,9 @@ def configure_logging(
     max_mb: int,
     retention_days: int,
     *,
-    audit_db_path: Path | None = None,
-) -> sqlite3.Connection | None:
+    name: str,
+    shared_name: bool = False,
+) -> None:
     """Configure the centralized logging network. Called once at startup.
 
     This is the SOLE setup path for logging. No logging.basicConfig()
@@ -122,20 +100,19 @@ def configure_logging(
         size-based rotation is added without requiring a schema migration.
     retention_days : int
         Number of days to retain rotated log files. Range: 1-365.
-    audit_db_path : Path | None
-        Optional path to the audit SQLite database. When provided,
-        the signal_audit table is created and the open connection returned.
-
-    Returns
-    -------
-    sqlite3.Connection | None
-        Open audit DB connection if audit_db_path was provided, else None.
+    name : str
+        Name of the log file without its ending, such as ``live_paper``. Each
+        process has a file of its own: Windows cannot rename a file at
+        midnight that another process has open.
+    shared_name : bool
+        Whether several processes may run under this name. The second one then
+        writes to ``{name}-2.jsonl``. Otherwise it is refused.
 
     Raises
     ------
     ConfigurationError
         If parameters are out of range, log_dir cannot be created or
-        is not writable, or if audit DB initialization fails.
+        is not writable, or if another process uses the log file.
     """
     # ─── Input validation (fail-fast) ────────────────────────────────────
     _valid_levels = ("DEBUG", "INFO", "WARNING", "ERROR")
@@ -169,13 +146,15 @@ def configure_logging(
         root_logger.removeHandler(handler)
         handler.close()
 
+    file_name = _claim_log_name(log_dir, name, shared_name=shared_name)
+
     # ─── Set root level ──────────────────────────────────────────────────
     root_logger.setLevel(getattr(logging, level.upper()))
 
     # ─── File handler: TimedRotatingFileHandler (midnight rotation) ──────
     formatter = StructuredJSONFormatter()
     file_handler = logging.handlers.TimedRotatingFileHandler(
-        filename=log_dir / "system.jsonl",
+        filename=log_dir / f"{file_name}.jsonl",
         when="midnight",
         interval=1,
         backupCount=retention_days,
@@ -189,10 +168,3 @@ def configure_logging(
         stderr_handler = logging.StreamHandler(sys.stderr)
         stderr_handler.setFormatter(formatter)
         root_logger.addHandler(stderr_handler)
-
-    # ─── Audit DB initialization ─────────────────────────────────────────
-    audit_conn: sqlite3.Connection | None = None
-    if audit_db_path is not None:
-        audit_conn = _init_audit_db(audit_db_path)
-
-    return audit_conn

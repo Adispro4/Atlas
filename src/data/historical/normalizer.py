@@ -409,6 +409,21 @@ class DataNormalizer:
         NormalizationResult
             Frozen dataclass with gap detection outcome.
         """
+        # Locked from the read to the write, so bars stored meanwhile are not overwritten with older ones.
+        with self._store.locked(symbol, sec_type, bar_size):
+            return self._normalize_locked(symbol, sec_type, exchange, currency, bar_size, start=start, end=end)
+
+    def _normalize_locked(
+        self,
+        symbol: str,
+        sec_type: str,
+        exchange: str,
+        currency: str,
+        bar_size: str,
+        *,
+        start: datetime | None,
+        end: datetime | None,
+    ) -> NormalizationResult:
         # -- Step 1: Read stored data ----------------------------------------
         df = self._store.read(symbol, sec_type, bar_size)
         if df is None or df.empty:

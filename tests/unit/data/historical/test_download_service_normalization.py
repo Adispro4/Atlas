@@ -55,16 +55,12 @@ def _make_service(tmp_path: Path) -> StandaloneDownloadService:
     storage_root = tmp_path / "historical"
     storage_root.mkdir()
     metadata_path = tmp_path / "metadata.sqlite"
-    live_state_path = tmp_path / "live_state.sqlite"
-    # Create the live_state.sqlite so the safety gate can check it
-    live_state_path.touch()
 
     dispenser = RequestIdDispenser()
     return StandaloneDownloadService(
         ibkr_config=_make_ibkr_config(),
         storage_root=storage_root,
         metadata_db_path=metadata_path,
-        live_state_db_path=live_state_path,
         request_id_dispenser=dispenser,
     )
 

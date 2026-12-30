@@ -15,7 +15,8 @@ import pytest
 from hypothesis import HealthCheck, given, settings
 from hypothesis import strategies as st
 
-from src.core.errors import IBKRConnectionError, MarketHoursError
+from src.core.errors import IBKRConnectionError
+from src.core.file_lock import LockTimeoutError
 from src.data.historical.download_service import StandaloneDownloadService
 from src.data.historical.models import BatchResult, ContractResult, EquitySpec
 from src.data.historical.parquet_store import ParquetStore
@@ -373,14 +374,14 @@ class TestDownloadIfMissingMode:
         assert result.data is not None
         assert len(result.data) > 0
 
-    def test_market_hours_error_propagates(self, resolver, mock_store):
-        """MarketHoursError should propagate (not caught)."""
+    def test_other_errors_propagate(self, resolver, mock_store):
+        """Only a missing connection falls back to stored bars; any other error reaches the caller."""
         mock_store.get_existing_range = MagicMock(return_value=None)
         mock_store.read = MagicMock(return_value=None)
-        resolver._service.run_batch = MagicMock(side_effect=MarketHoursError("Market is open"))
+        resolver._service.run_batch = MagicMock(side_effect=LockTimeoutError("file in use"))
         spec = _make_equity_spec()
 
-        with pytest.raises(MarketHoursError):
+        with pytest.raises(LockTimeoutError):
             resolver.resolve(
                 contract_spec=spec,
                 bar_size="1 day",

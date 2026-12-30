@@ -1259,6 +1259,12 @@ class TestClientIdPairwiseDistinct:
         with pytest.raises(ValidationError, match="client_id_live.*client_id_dry_run"):
             IBKRConfig(client_id_live=7, client_id_paper=2, client_id_dry_run=7)
 
+    @pytest.mark.parametrize("field", ["client_id_live", "client_id_paper", "client_id_dry_run"])
+    def test_research_shares_no_id_with_a_trading_process(self, field: str) -> None:
+        """TWS refuses a second connection with an ID in use, so a download could lock trading out."""
+        with pytest.raises(ValidationError, match="must differ"):
+            IBKRConfig(client_id_research=20, **{field: 20})
+
 
 class TestActiveClientId:
     """active_client_id computed property routes by trading_mode."""

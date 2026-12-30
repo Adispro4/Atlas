@@ -8,7 +8,6 @@ Covers:
 - Invalid date format rejection
 - --sec-type OPT/FUT "Not yet implemented" exit code 1
 - _cmd_download calls service with correct parameters (mock service)
-- MarketHoursError handled gracefully (exit code 1)
 - IBKRConnectionError handled gracefully (exit code 1)
 """
 
@@ -30,7 +29,7 @@ from hypothesis import strategies as st
 from src.cli.research.commands import _build_parser, _cmd_download
 from src.cli.shared import _parse_date, _progress_callback, _validate_bar_size, _validate_sec_type
 from src.core.const import VALID_BAR_SIZES
-from src.core.errors import IBKRConnectionError, MarketHoursError
+from src.core.errors import IBKRConnectionError
 from src.data.historical.models import BatchResult, ContractResult
 from src.data.historical.progress import ProgressEvent
 
@@ -354,19 +353,6 @@ class TestCmdDownload:
         assert end_date_used.hour == 0
         assert end_date_used.minute == 0
         assert end_date_used.second == 0
-
-    @patch(_DOWNLOAD_SERVICE_TARGET)
-    def test_market_hours_error_returns_1(self, mock_service_cls: MagicMock) -> None:
-        """MarketHoursError during run_batch returns exit code 1."""
-        mock_instance = MagicMock()
-        mock_service_cls.return_value = mock_instance
-        mock_service_cls.validate_symbols.return_value = ["AAPL"]
-        mock_instance.run_batch.side_effect = MarketHoursError("Market is open and live positions exist")
-
-        args = _make_args()
-        config = _make_config()
-        result = _cmd_download(args, config)
-        assert result == 1
 
     @patch(_DOWNLOAD_SERVICE_TARGET)
     def test_connection_error_returns_1(self, mock_service_cls: MagicMock) -> None:

@@ -1,7 +1,7 @@
 """Integration tests for the complete startup sequence.
 
 Tests the full flow: .env -> config.yaml -> load_and_validate_config()
--> configure_logging() -> verify logging -> verify audit DB.
+-> configure_logging() -> verify logging.
 
 Requirement Trace: Req 1.1-1.12, 2.1-2.9, 3.1-3.6, NFR-5, NFR-6
 """
@@ -11,7 +11,6 @@ from __future__ import annotations
 import json
 import logging
 import os
-import sqlite3
 import sys
 from typing import TYPE_CHECKING
 
@@ -172,7 +171,7 @@ def test_full_startup_sequence_happy_path(
     monkeypatch: pytest.MonkeyPatch,
     reset_root_logger,
 ):
-    """Full startup: .env → config → logging → audit DB → log output."""
+    """Full startup: .env → config → logging → log output."""
     # Write a .env file and change CWD so dotenv picks it up
     env_file = tmp_path / ".env"
     env_file.write_text("TEST_VAR=hello\n", encoding="utf-8")
@@ -187,31 +186,21 @@ def test_full_startup_sequence_happy_path(
     assert config.ibkr.port == 7497
     assert config.ibkr.trading_mode == "paper"
 
-    # 3. Configure logging with audit DB
-    audit_path = tmp_path / "audit.sqlite"
-    conn = configure_logging(log_dir, "INFO", 50, 90, audit_db_path=audit_path)
+    # 3. Configure logging
+    configure_logging(log_dir, "INFO", 50, 90, name="live_paper")
 
-    # 4. Assert audit connection returned
-    assert isinstance(conn, sqlite3.Connection)
+    # 4. Assert log file created
+    assert (log_dir / "live_paper.jsonl").exists()
 
-    # 5. Assert log file created
-    assert (log_dir / "system.jsonl").exists()
-
-    # 6. Emit a test log message
+    # 5. Emit a test log message
     logging.getLogger("integration.test").info("startup ok", extra={"domain": "[SYSTEM.CORE]"})
 
-    # 7. Flush handlers so the message is written to disk
+    # 6. Flush handlers so the message is written to disk
     for handler in logging.getLogger().handlers:
         handler.flush()
 
-    # 8. Assert log file is non-empty
-    assert (log_dir / "system.jsonl").stat().st_size > 0
-
-    # 9. Verify signal_audit table exists in audit DB
-    cursor = conn.execute("SELECT name FROM sqlite_master WHERE type='table' AND name='signal_audit'")
-    assert cursor.fetchone() is not None
-
-    conn.close()
+    # 7. Assert log file is non-empty
+    assert (log_dir / "live_paper.jsonl").stat().st_size > 0
 
 
 # ─── Idempotency ──────────────────────────────────────────────────────────────
@@ -222,13 +211,13 @@ def test_configure_logging_is_idempotent(
     reset_root_logger,
 ):
     """Calling configure_logging() twice must not duplicate handlers."""
-    configure_logging(log_dir, "INFO", 50, 90)
-    configure_logging(log_dir, "INFO", 50, 90)
+    configure_logging(log_dir, "INFO", 50, 90, name="live_paper")
+    configure_logging(log_dir, "INFO", 50, 90, name="live_paper")
 
     root = logging.getLogger()
     # After second call, root logger should have exactly 1 handler (the file handler)
     assert len(root.handlers) == 1
-    assert (log_dir / "system.jsonl").exists()
+    assert (log_dir / "live_paper.jsonl").exists()
 
 
 # ─── Failure: Missing Config ──────────────────────────────────────────────────
@@ -347,36 +336,9 @@ def test_unwritable_log_dir_raises_configuration_error(
 
     try:
         with pytest.raises(ConfigurationError):
-            configure_logging(unwritable_dir, "INFO", 50, 90)
+            configure_logging(unwritable_dir, "INFO", 50, 90, name="live_paper")
     finally:
         _restore_dir_writable(unwritable_dir)
-
-
-# ─── Audit DB Schema ──────────────────────────────────────────────────────────
-
-
-def test_audit_db_schema_is_correct(
-    log_dir: Path,
-    tmp_path: Path,
-    reset_root_logger,
-):
-    """signal_audit table must have the correct columns and WAL journal mode."""
-    audit_path = tmp_path / "audit.sqlite"
-    conn = configure_logging(log_dir, "INFO", 50, 90, audit_db_path=audit_path)
-    assert conn is not None
-
-    # Check columns via PRAGMA table_info
-    cursor = conn.execute("PRAGMA table_info(signal_audit)")
-    columns = {row[1] for row in cursor.fetchall()}
-    expected_columns = {"id", "timestamp", "strategy_name", "domain_tag", "event_type", "payload"}
-    assert expected_columns.issubset(columns)
-
-    # Check WAL journal mode
-    cursor = conn.execute("PRAGMA journal_mode")
-    journal_mode = cursor.fetchone()[0]
-    assert journal_mode == "wal"
-
-    conn.close()
 
 
 # ─── Log Output: JSON Structure ───────────────────────────────────────────────
@@ -387,7 +349,7 @@ def test_log_output_is_valid_json_with_required_fields(
     reset_root_logger,
 ):
     """Log output must be valid JSON with all required fields and correct values."""
-    configure_logging(log_dir, "DEBUG", 50, 90)
+    configure_logging(log_dir, "DEBUG", 50, 90, name="live_paper")
 
     logging.getLogger("test.json").warning("test message", extra={"domain": "[SYSTEM.CORE]"})
 
@@ -395,7 +357,7 @@ def test_log_output_is_valid_json_with_required_fields(
     for handler in logging.getLogger().handlers:
         handler.flush()
 
-    log_file = log_dir / "system.jsonl"
+    log_file = log_dir / "live_paper.jsonl"
     assert log_file.exists()
 
     # Read last non-empty line
@@ -431,13 +393,12 @@ def test_startup_uses_system_config_fields(
     config = load_and_validate_config(valid_config_file)
 
     # Extract logging params from config
-    conn = configure_logging(
+    configure_logging(
         log_dir,
         config.logging.level,
         config.logging.rotate_max_mb,
         config.logging.retention_days,
+        name="live_paper",
     )
 
-    # No exception raised, no audit DB requested → returns None
-    assert conn is None
-    assert (log_dir / "system.jsonl").exists()
+    assert (log_dir / "live_paper.jsonl").exists()

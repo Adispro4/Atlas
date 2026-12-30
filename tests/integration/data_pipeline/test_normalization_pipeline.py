@@ -622,8 +622,6 @@ class TestPostDownloadNormalizationFlow:
         storage_root = tmp_path / "data"
         storage_root.mkdir()
         metadata_path = tmp_path / "metadata.sqlite"
-        live_state_path = tmp_path / "live_state.sqlite"
-        live_state_path.touch()
 
         ibkr_config = IBKRConfig(
             host="127.0.0.1",
@@ -639,7 +637,6 @@ class TestPostDownloadNormalizationFlow:
             ibkr_config=ibkr_config,
             storage_root=storage_root,
             metadata_db_path=metadata_path,
-            live_state_db_path=live_state_path,
             request_id_dispenser=dispenser,
         )
 
@@ -719,8 +716,6 @@ class TestPostDownloadNormalizationFlow:
         storage_root = tmp_path / "data"
         storage_root.mkdir()
         metadata_path = tmp_path / "metadata.sqlite"
-        live_state_path = tmp_path / "live_state.sqlite"
-        live_state_path.touch()
 
         ibkr_config = IBKRConfig(
             host="127.0.0.1",
@@ -736,7 +731,6 @@ class TestPostDownloadNormalizationFlow:
             ibkr_config=ibkr_config,
             storage_root=storage_root,
             metadata_db_path=metadata_path,
-            live_state_db_path=live_state_path,
             request_id_dispenser=dispenser,
         )
 
@@ -801,8 +795,6 @@ class TestPostDownloadNormalizationFlow:
         storage_root = tmp_path / "data"
         storage_root.mkdir()
         metadata_path = tmp_path / "metadata.sqlite"
-        live_state_path = tmp_path / "live_state.sqlite"
-        live_state_path.touch()
 
         ibkr_config = IBKRConfig(
             host="127.0.0.1",
@@ -818,7 +810,6 @@ class TestPostDownloadNormalizationFlow:
             ibkr_config=ibkr_config,
             storage_root=storage_root,
             metadata_db_path=metadata_path,
-            live_state_db_path=live_state_path,
             request_id_dispenser=dispenser,
         )
 
@@ -891,8 +882,6 @@ class TestPostDownloadNormalizationFlow:
         storage_root = tmp_path / "data"
         storage_root.mkdir()
         metadata_path = tmp_path / "metadata.sqlite"
-        live_state_path = tmp_path / "live_state.sqlite"
-        live_state_path.touch()
 
         ibkr_config = IBKRConfig(
             host="127.0.0.1",
@@ -908,7 +897,6 @@ class TestPostDownloadNormalizationFlow:
             ibkr_config=ibkr_config,
             storage_root=storage_root,
             metadata_db_path=metadata_path,
-            live_state_db_path=live_state_path,
             request_id_dispenser=dispenser,
         )
 
@@ -985,8 +973,6 @@ class TestPostDownloadNormalizationFlow:
         storage_root = tmp_path / "data"
         storage_root.mkdir()
         metadata_path = tmp_path / "metadata.sqlite"
-        live_state_path = tmp_path / "live_state.sqlite"
-        live_state_path.touch()
 
         ibkr_config = IBKRConfig(
             host="127.0.0.1",
@@ -1002,7 +988,6 @@ class TestPostDownloadNormalizationFlow:
             ibkr_config=ibkr_config,
             storage_root=storage_root,
             metadata_db_path=metadata_path,
-            live_state_db_path=live_state_path,
             request_id_dispenser=dispenser,
         )
 

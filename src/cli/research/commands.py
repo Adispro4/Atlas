@@ -584,6 +584,8 @@ def main() -> None:
         level=config.logging.level,
         max_mb=config.logging.rotate_max_mb,
         retention_days=config.logging.retention_days,
+        name="research",
+        shared_name=True,
     )
 
     if args.command == "download":

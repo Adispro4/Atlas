@@ -3,7 +3,7 @@
 ``StandaloneDownloadService`` manages the full TWS connect → download →
 disconnect lifecycle independently of any trading components.  It composes
 ``ResearchClient``, ``HistoricalDownloader``, ``ParquetStore``, and
-``MetadataIndex`` with lifecycle management, market-hours enforcement,
+``MetadataIndex`` with lifecycle management,
 progress reporting, and batch validation.
 
 Design decisions
@@ -12,9 +12,8 @@ Design decisions
   constructor parameters (DI pattern per system_standards.md §2).
 * **Guaranteed disconnect** — ``ResearchClient.disconnect()`` is called in
   a ``finally`` block regardless of download outcome.
-* **Market hours safety gate** — ``check_download_safety()`` is invoked
-  before any TWS connection attempt.  This permits downloads when EITHER
-  the market is closed OR no live positions exist.
+* **Beside trading** — downloads use a client ID of their own, never open the
+  trading databases, and wait while a trading run is near (``src/core/run_window.py``).
 * **Batch size ceiling** — maximum 500 symbols per invocation to prevent accidental runaway while remaining generous for any reasonable research universe.
 * **Symbol validation** — static utility reuses the same safety constraints
   (1-10 chars, no filesystem-unsafe characters) as the Pydantic models in
@@ -35,7 +34,6 @@ from typing import TYPE_CHECKING
 from src.core.config import IBKRConfig
 from src.core.request_ids import RequestIdDispenser
 from src.data.historical.downloader import HistoricalDownloader
-from src.data.historical.market_hours import check_download_safety
 from src.data.historical.metadata import MetadataIndex
 from src.data.historical.models import BatchResult
 from src.data.historical.models import validate_symbols as _validate_symbols_impl
@@ -78,8 +76,6 @@ class StandaloneDownloadService:
         Absolute path to the historical data root directory.
     metadata_db_path : Path
         Absolute path to the metadata SQLite database.
-    live_state_db_path : Path
-        Absolute path to live_state.sqlite for the market hours safety gate.
     request_id_dispenser : RequestIdDispenser
         Shared request ID allocator.
     progress_callback : Callable[[ProgressEvent], None] | None
@@ -100,7 +96,6 @@ class StandaloneDownloadService:
         ibkr_config: IBKRConfig,
         storage_root: Path,
         metadata_db_path: Path,
-        live_state_db_path: Path,
         request_id_dispenser: RequestIdDispenser,
         progress_callback: Callable[[ProgressEvent], None] | None = None,
     ) -> None:
@@ -115,8 +110,6 @@ class StandaloneDownloadService:
             raise TypeError(f"metadata_db_path must be a Path instance, got {type(metadata_db_path).__name__!r}")
         if not metadata_db_path.is_absolute():
             raise ValueError(f"metadata_db_path must be an absolute Path, got relative: {metadata_db_path!r}")
-        if not isinstance(live_state_db_path, Path):
-            raise TypeError(f"live_state_db_path must be a Path instance, got {type(live_state_db_path).__name__!r}")
         if not isinstance(request_id_dispenser, RequestIdDispenser):
             raise TypeError(
                 f"request_id_dispenser must be a RequestIdDispenser instance, "
@@ -128,7 +121,6 @@ class StandaloneDownloadService:
         self._ibkr_config: IBKRConfig = ibkr_config
         self._storage_root: Path = storage_root
         self._metadata_db_path: Path = metadata_db_path
-        self._live_state_db_path: Path = live_state_db_path
         self._request_id_dispenser: RequestIdDispenser = request_id_dispenser
         self._progress_callback: Callable[[ProgressEvent], None] | None = progress_callback
 
@@ -155,13 +147,11 @@ class StandaloneDownloadService:
         Steps:
         1. Validate batch size (≤ 500 symbols).
         2. Handle empty specs (return empty BatchResult with WARNING log).
-        3. Check download safety — raise MarketHoursError only if market
-           open AND positions active.
-        4. Instantiate ResearchClient and connect to TWS.
-        5. Construct HistoricalDownloader with injected dependencies.
-        6. Call download_batch() with progress_callback wired in.
-        7. Disconnect ResearchClient (guaranteed via try/finally).
-        8. Return BatchResult.
+        3. Instantiate ResearchClient and connect to TWS.
+        4. Construct HistoricalDownloader with injected dependencies.
+        5. Call download_batch() with progress_callback wired in.
+        6. Disconnect ResearchClient (guaranteed via try/finally).
+        7. Return BatchResult.
 
         Parameters
         ----------
@@ -184,8 +174,6 @@ class StandaloneDownloadService:
         ------
         ValueError
             If batch exceeds 500 symbols.
-        MarketHoursError
-            If within US RTH window AND live positions exist.
         IBKRConnectionError
             If TWS connection fails.
         """
@@ -204,15 +192,7 @@ class StandaloneDownloadService:
             )
             return BatchResult(total_contracts=0, results=[])
 
-        # Step 3: Market hours safety gate — permits if market closed OR
-        # no live positions.  Raises MarketHoursError only when unsafe.
-        check_download_safety(
-            self._live_state_db_path,
-            ibkr_config=self._ibkr_config,
-            request_id_dispenser=self._request_id_dispenser,
-        )
-
-        # Step 4: Instantiate ResearchClient and connect to TWS.
+        # Step 3: Instantiate ResearchClient and connect to TWS.
         # Import here to avoid circular dependency at module level and to
         # defer ibapi loading until actually needed.
         from src.data.research_client import ResearchClient
@@ -233,7 +213,7 @@ class StandaloneDownloadService:
         client.connect()
 
         try:
-            # Step 5: Construct collaborators with the live connection.
+            # Step 4: Construct collaborators with the live connection.
             store = ParquetStore(self._storage_root)
             metadata = MetadataIndex(self._metadata_db_path)
             downloader = HistoricalDownloader(
@@ -242,7 +222,7 @@ class StandaloneDownloadService:
                 metadata=metadata,
             )
 
-            # Step 6: Convert specs to the tuple format expected by
+            # Step 5: Convert specs to the tuple format expected by
             # HistoricalDownloader.download_batch().
             batch_tuples: list[tuple[ContractSpec, str, datetime, datetime]] = [
                 (spec, bar_size, start_date, end_date) for spec in specs
@@ -268,7 +248,7 @@ class StandaloneDownloadService:
                 extra=_DOMAIN,
             )
 
-            # Step 6b: Post-download normalization — persist trading schedule
+            # Step 5b: Post-download normalization — persist trading schedule
             # and run DataNormalizer for each successful/partial contract.
             self._post_download_normalize(
                 client=client,
@@ -282,7 +262,7 @@ class StandaloneDownloadService:
             return result
 
         finally:
-            # Step 7: Guaranteed disconnect regardless of outcome.
+            # Step 6: Guaranteed disconnect regardless of outcome.
             logger.debug(
                 "run_batch: disconnecting from TWS (finally block)",
                 extra=_DOMAIN,
@@ -314,8 +294,6 @@ class StandaloneDownloadService:
         ------
         ValueError
             If batch exceeds 500 symbols.
-        MarketHoursError
-            If within US RTH window AND live positions exist.
         IBKRConnectionError
             If TWS connection fails.
         """
@@ -340,12 +318,6 @@ class StandaloneDownloadService:
                 f"run_batch_tuples requires all tuples to share the same bar_size, "
                 f"got {sorted(bar_sizes)}. Group by bar_size before calling."
             )
-
-        check_download_safety(
-            self._live_state_db_path,
-            ibkr_config=self._ibkr_config,
-            request_id_dispenser=self._request_id_dispenser,
-        )
 
         from src.data.research_client import ResearchClient
 

@@ -12,7 +12,6 @@ from src.core.errors import (
     DriftError,
     IBKRConnectionError,
     IBKRError,
-    MarketHoursError,
     PipelineError,
     PipelineExecutionError,
     PipelineValidationError,
@@ -126,54 +125,6 @@ class TestIBKRError:
         assert issubclass(IBKRError, Exception)
 
 
-class TestMarketHoursError:
-    """Tests for MarketHoursError — Task 1.2 (data-download-standalone).
-
-    Req 11.1: MarketHoursError is raised when a download is blocked because
-    the market is open AND live positions exist.
-    """
-
-    def test_is_subclass_of_exception(self) -> None:
-        assert issubclass(MarketHoursError, Exception)
-
-    def test_instantiation_stores_message(self) -> None:
-        err = MarketHoursError("market is open with live positions")
-        assert err.message == "market is open with live positions"
-
-    def test_message_attribute_reflects_constructor_arg(self) -> None:
-        msg = "download blocked: AAPL position active during RTH"
-        err = MarketHoursError(msg)
-        assert err.message == msg
-
-    def test_str_representation_equals_message(self) -> None:
-        err = MarketHoursError("blocked during market hours")
-        assert str(err) == "blocked during market hours"
-
-    def test_can_be_raised_and_caught(self) -> None:
-        with pytest.raises(MarketHoursError, match="market open"):
-            raise MarketHoursError("market open with 3 live positions")
-
-    def test_can_be_caught_as_base_exception(self) -> None:
-        """MarketHoursError is catchable by a plain `except Exception` handler.
-
-        Asserted via isinstance rather than `pytest.raises(Exception)`, which
-        would match any error — including an unrelated one raised by mistake —
-        and so proves nothing about this class (ruff B017/PT011). This matches
-        the pattern used by the other exception suites in this module.
-        """
-        err = MarketHoursError("any message")
-        assert isinstance(err, Exception)
-
-    def test_empty_message_stored(self) -> None:
-        err = MarketHoursError("")
-        assert err.message == ""
-
-    def test_multiline_message_preserved(self) -> None:
-        msg = "market open\nlive positions: AAPL=100, MSFT=50"
-        err = MarketHoursError(msg)
-        assert err.message == msg
-
-
 class TestPrecisionError:
     """Tests for PrecisionError."""
 
@@ -284,7 +235,7 @@ class TestModuleAll:
     """Tests for __all__ exports."""
 
     def test_contains_expected_count(self) -> None:
-        assert len(__all__) == 32
+        assert len(__all__) == 31
 
     def test_contains_expected_names(self) -> None:
         expected = {
@@ -301,7 +252,6 @@ class TestModuleAll:
             "IBKR_ERROR_POLICIES",
             "IBKRConnectionError",
             "IBKRError",
-            "MarketHoursError",
             "MonteCarloError",
             "PipelineError",
             "PipelineExecutionError",
@@ -343,7 +293,6 @@ class TestModuleAll:
             "EvaluationError",
             "IBKRConnectionError",
             "IBKRError",
-            "MarketHoursError",
             "MonteCarloError",
             "PipelineError",
             "PipelineExecutionError",
@@ -861,7 +810,6 @@ class TestPipelineFamilyClosure:
             assert not isinstance(exc, ZiplineCompatibilityError)
             assert not isinstance(exc, CapitalAllocationError)
             assert not isinstance(exc, PrecisionError)
-            assert not isinstance(exc, MarketHoursError)
 
     def test_unrelated_exceptions_are_not_pipeline_errors(self) -> None:
         """Nothing pre-existing was accidentally reparented under the new root."""
@@ -871,7 +819,6 @@ class TestPipelineFamilyClosure:
             BundleIngestError("c"),
             ZiplineCompatibilityError("d"),
             CapitalAllocationError("e"),
-            MarketHoursError("f"),
             PrecisionError("g", 1.0),
         ):
             assert not isinstance(exc, PipelineError)
