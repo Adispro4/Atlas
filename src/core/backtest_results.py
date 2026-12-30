@@ -174,6 +174,22 @@ class BacktestStore:
             found.setdefault(str(row["strategy"]), []).append(row)
         return found
 
+    def holding(self, run_id: str, currency: str) -> dict[str, list[dict[str, Any]]]:
+        """The value of holding by day in *currency*, by strategy. The portfolio is ``""``.
+
+        Empty for a run that was saved without it.
+        """
+        rows = self._rows("backtest_holding", "WHERE run_id = ? AND currency = ? ORDER BY day", run_id, currency)
+        found: dict[str, list[dict[str, Any]]] = {}
+        for row in rows:
+            found.setdefault(str(row["strategy"]), []).append(row)
+        return found
+
+    def holding_figures(self, run_id: str, currency: str) -> dict[str, dict[str, dict[str, Any]]]:
+        """The stored figures of ``holding`` and ``cash`` of the whole run, by strategy as in ``holding()``."""
+        rows = self._rows("backtest_holding_figures", "WHERE run_id = ? AND currency = ?", run_id, currency)
+        return {str(row["strategy"]): {name: _object(row[name]) for name in ("holding", "cash")} for row in rows}
+
     def trades(self, run_id: str) -> list[dict[str, Any]]:
         return self._rows("backtest_trades", "WHERE run_id = ? ORDER BY number", run_id)
 

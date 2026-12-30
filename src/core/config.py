@@ -271,6 +271,10 @@ class BacktestConfig(BaseModel):
     least_unseen_trades: int = Field(default=30, ge=1)
     search_processes: int | None = Field(default=None, ge=1, le=256)
     """Processes of a search. ``None``: one less than the cores, which is also the most."""
+    most_yearly_turnover: float = Field(default=12.0, gt=0)
+    """How often a universe strategy may exchange its whole capital in a year. 12 is once a month."""
+    cash_rate_pct: float = Field(default=4.0, ge=0, allow_inf_nan=False)
+    """Interest a year that cash is compared with."""
 
     @field_validator("evaluation_metrics")
     @classmethod

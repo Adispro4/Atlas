@@ -13,6 +13,7 @@ from src.cli.research import strategy_backtest_commands
 from src.cli.research.commands import main
 from src.core.releases import ReleaseStore
 from tests.e2e.test_strategy_backtest_command import _isolated  # noqa: F401 — a fixture
+from tests.passed_steps import pass_steps
 from tests.unit.backtest.test_promotion import account, folder, settings  # noqa: F401 — a fixture
 
 
@@ -43,6 +44,10 @@ def test_from_a_backtest_to_a_release_and_back(atlas: Any, folder: Folder) -> No
     _, events = atlas("strategy-backtest", "--strategy", "buyer", "--symbol", "AAA", "--start", "20260202")
     run_id = events[0]["run_id"]
 
+    code, [answer] = atlas("promote", "--run", run_id, "--strategy", "buyer")
+    assert (code, answer["status"]) == (1, "failed")
+    assert "no finished check on unseen data" in answer["text"]
+    pass_steps(folder.database, run_id, "buyer")
     code, [answer] = atlas("promote", "--run", run_id, "--strategy", "buyer", "--as", "buyer_aaa", "--note", "first")
     assert (code, answer["status"], answer["name"]) == (0, "promoted", "buyer_aaa")
     assert "Add it to execution.strategies" in answer["text"]

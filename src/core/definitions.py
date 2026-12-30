@@ -22,7 +22,10 @@ if TYPE_CHECKING:
     from pathlib import Path
 
 
-__all__: list[str] = ["DefinitionStore", "StoredDefinition"]
+__all__: list[str] = ["BUILT_FILES", "DefinitionStore", "StoredDefinition"]
+
+BUILT_FILES = frozenset({"built_single", "built_ranked"})
+"""The files in ``src/strategy/implementations`` that trade every strategy built from components."""
 
 _TIMEOUT_SECONDS = 5.0
 _COLUMNS = (

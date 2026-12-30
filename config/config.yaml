@@ -68,7 +68,9 @@ backtest:
   walk_forward_fixed_start: false             # true: each tuning period begins at the first day and grows
   least_confidence: 0.95                      # score that the check on unseen data needs, for one version
   least_unseen_trades: 30                     # closed trades that the check on unseen data needs
+  most_yearly_turnover: 12                    # how often a ranked list may exchange its whole capital in a year
   search_processes: null                      # null: one less than the cores of the computer
+  cash_rate_pct: 4.0                          # interest a year that cash is compared with; set it to what your cash earns
   transaction_costs:
     equities:
       model: "per_share"

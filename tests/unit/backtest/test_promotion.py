@@ -17,6 +17,7 @@ from src.core.config import SystemConfig
 from src.core.errors import StrategyBacktestError
 from src.core.releases import ReleaseError, ReleaseStore, why_no_entries
 from src.data.historical.metadata import MetadataIndex
+from tests.passed_steps import pass_steps
 from tests.unit.backtest.test_strategy_runs import SINGLE, TODAY, UNIVERSE, Folder, buyer
 
 
@@ -90,11 +91,20 @@ def tuned(**values: Any) -> StrategyRun:
     return StrategyRun(**{"name": "tuned", "symbol": "AAA"} | values)
 
 
+def ready(folder: Folder, *strategies: StrategyRun, **request: Any) -> str:
+    """The ID of a finished run whose strategies have passed walk-forward and the check on unseen data."""
+    run_id, ended = folder.run(*strategies, **request)
+    assert ended == "finished"
+    for strategy in strategies or [buyer()]:
+        pass_steps(folder.database, run_id, strategy.name)
+    return run_id
+
+
 # ── Promotion ────────────────────────────────────────────────────────────────
 
 
 def test_a_release_holds_exactly_what_the_run_tested(folder: Folder) -> None:
-    run_id, _ = folder.run(tuned(parameters={"share": 0.05}, schedule="weekly"), unseen_from=date(2026, 3, 1))
+    run_id = ready(folder, tuned(parameters={"share": 0.05}, schedule="weekly"), unseen_from=date(2026, 3, 1))
     folder.write_strategy("tuned", "changed after the test")
 
     release = promote(settings(folder), run_id, "tuned", name="tuned_aaa", primary_exchange="NYSE", note="first")
@@ -111,7 +121,10 @@ def test_a_release_holds_exactly_what_the_run_tested(folder: Folder) -> None:
         "strategy",
         "trades",
         "prices",
+        "search",
         "walk-forward",
+        "unseen data",
+        "costs",
         "repeated",
     ]
     assert all(stage["passed"] for stage in release.stages)
@@ -121,7 +134,7 @@ def test_a_release_holds_exactly_what_the_run_tested(folder: Folder) -> None:
 
 def test_a_universe_strategy_keeps_its_brackets(folder: Folder) -> None:
     config = settings(folder)
-    run_id, _ = folder.run(StrategyRun(name="pair"))
+    run_id = ready(folder, StrategyRun(name="pair"))
     # It never sells, so it has no closed trade and cannot be promoted.
     with pytest.raises(ReleaseError, match="closed 0 trades and needs at least 1"):
         promote(config, run_id, "pair")
@@ -130,7 +143,7 @@ def test_a_universe_strategy_keeps_its_brackets(folder: Folder) -> None:
 
 def test_versions_that_were_tried_are_counted(folder: Folder) -> None:
     for share in (0.01, 0.02, 0.02, 0.03):
-        run_id, _ = folder.run(tuned(parameters={"share": share}))
+        run_id = ready(folder, tuned(parameters={"share": share}))
     assert promote(settings(folder), run_id, "tuned").combinations_tried == 3
 
 
@@ -143,20 +156,23 @@ def test_versions_that_were_tried_are_counted(folder: Folder) -> None:
         ("DELETE FROM backtest_trades", "needs at least 1"),
         ("UPDATE backtest_trades SET quantity = 11 WHERE number = 2", "repeated: trade of .* quantity was 11.0"),
         ("DELETE FROM backtest_trades WHERE number = 2", "repeated: "),
-        ("CREATE TABLE pipeline_runs AS SELECT 'buyer' AS strategy_name", "walk-forward test"),
+        (
+            "CREATE TABLE pipeline_runs AS SELECT 'buyer' AS strategy_name",
+            "an engine that does not follow the rules of live",
+        ),
     ],
 )
 def test_what_may_not_be_promoted(folder: Folder, sql: str, message: str) -> None:
-    run_id, _ = folder.run()
+    run_id = ready(folder)
     change(folder, sql)
     with pytest.raises(ReleaseError, match=message):
         promote(settings(folder), run_id, "buyer")
     assert ReleaseStore(folder.database).names() == []
 
 
-def test_a_search_that_names_its_combinations_needs_walk_forward(folder: Folder) -> None:
-    run_id, _ = folder.run(tuned(combinations_tried=40))
-    with pytest.raises(ReleaseError, match="walk-forward test"):
+def test_a_strategy_written_as_code_cannot_have_searched_parameters(folder: Folder) -> None:
+    run_id = ready(folder, tuned(combinations_tried=40))
+    with pytest.raises(ReleaseError, match="Build the strategy from components and search there"):
         promote(settings(folder), run_id, "tuned")
 
 
@@ -182,8 +198,7 @@ def test_a_strategy_that_answers_differently_is_refused(folder: Folder) -> None:
     folder.write_strategy(
         "buyer", "_calls = []\n" + source.replace("len(data) % 7", "(_calls.append(1) or id(data)) % 7")
     )
-    run_id, ended = folder.run()
-    assert ended == "finished"
+    run_id = ready(folder)
     with pytest.raises(ReleaseError, match="does not give the same result when it is repeated"):
         promote(settings(folder), run_id, "buyer")
 
@@ -191,17 +206,17 @@ def test_a_strategy_that_answers_differently_is_refused(folder: Folder) -> None:
 def test_a_file_of_the_adhoc_builder_and_forbidden_code_are_refused(folder: Folder) -> None:
     source = (folder.implementations / "buyer.py").read_text()
     folder.write_strategy("buyer", '"""Auto-generated strategy from ad-hoc backtest config.\n"""\n' + source)
-    run_id, _ = folder.run()
+    run_id = ready(folder)
     with pytest.raises(ReleaseError, match="ad-hoc builder"):
         promote(settings(folder), run_id, "buyer")
     folder.write_strategy("buyer", "import socket\n" + source)
-    run_id, _ = folder.run()
+    run_id = ready(folder)
     with pytest.raises(ReleaseError, match="breaks the rules for strategies"):
         promote(settings(folder), run_id, "buyer")
 
 
 def test_a_run_with_other_settings_or_code_must_be_done_again(folder: Folder, monkeypatch: pytest.MonkeyPatch) -> None:
-    run_id, _ = folder.run()
+    run_id = ready(folder)
     with pytest.raises(ReleaseError, match=r"entry_collar_pct is 3.0 and was 2.0. Test the strategy again"):
         promote(settings(folder, risk={"entry_collar_pct": 3}), run_id, "buyer")
     monkeypatch.setattr(releases, "version", lambda _name: "99.0")
@@ -222,18 +237,18 @@ def test_a_strategy_that_uses_another_file_cannot_even_be_tested(folder: Folder)
 
 def test_a_new_version_takes_over_the_position_in_the_same_symbol(folder: Folder) -> None:
     config = settings(folder)
-    first, _ = folder.run()
+    first = ready(folder)
     promote(config, first, "buyer")
     account(folder, AAA=10)
-    second, _ = folder.run(label="again")
+    second = ready(folder, label="again")
     assert promote(config, second, "buyer").run_id == second
 
 
 def test_a_new_version_for_another_symbol_waits_until_the_position_is_closed(folder: Folder) -> None:
     config = settings(folder)
-    first, _ = folder.run()
+    first = ready(folder)
     promote(config, first, "buyer")
-    other, _ = folder.run(buyer(symbol="BBB"))
+    other = ready(folder, buyer(symbol="BBB"))
     with pytest.raises(ReleaseError, match="cannot be read"):
         promote(config, other, "buyer")
     account(folder, AAA=10)
@@ -249,7 +264,7 @@ def test_a_new_version_for_another_symbol_waits_until_the_position_is_closed(fol
 
 def test_retiring_needs_an_empty_account(folder: Folder) -> None:
     config = settings(folder)
-    run_id, _ = folder.run()
+    run_id = ready(folder)
     promote(config, run_id, "buyer")
     with pytest.raises(ReleaseError, match="cannot be read"):
         retire(config, "buyer", "test")
@@ -269,7 +284,7 @@ def test_retiring_needs_an_empty_account(folder: Folder) -> None:
 
 def test_an_identical_repeat_frees_the_release(folder: Folder, monkeypatch: pytest.MonkeyPatch) -> None:
     config = settings(folder)
-    run_id, _ = folder.run(buyer(weight=0.5), StrategyRun(name="pair", weight=0.5), end=date(2026, 3, 6))
+    run_id = ready(folder, buyer(weight=0.5), StrategyRun(name="pair", weight=0.5), end=date(2026, 3, 6))
     promote(config, run_id, "buyer")
     folder.bars("BBB")
     folder.write_strategy("buyer", "changed")
@@ -284,7 +299,7 @@ def test_an_identical_repeat_frees_the_release(folder: Folder, monkeypatch: pyte
 
 
 def test_a_setting_that_changes_the_trades_is_found(folder: Folder) -> None:
-    run_id, _ = folder.run()
+    run_id = ready(folder)
     promote(settings(folder), run_id, "buyer")
     config = settings(folder, risk={"entry_collar_pct": 0.1})
     difference = recheck(config, "buyer")
@@ -294,20 +309,20 @@ def test_a_setting_that_changes_the_trades_is_found(folder: Folder) -> None:
 
 
 def test_changed_code_that_changes_the_result_is_found(folder: Folder, monkeypatch: pytest.MonkeyPatch) -> None:
-    run_id, _ = folder.run()
+    run_id = ready(folder)
     promote(settings(folder), run_id, "buyer")
     monkeypatch.setattr("src.backtest.strategy_backtest.whole_shares", lambda size: size.to_integral_value() - 1)
     assert "wanted was" in str(recheck(settings(folder), "buyer"))
 
 
 def test_changed_limits_and_costs_do_not_matter_to_the_repeat(folder: Folder) -> None:
-    run_id, _ = folder.run()
+    run_id = ready(folder)
     config = settings(folder, risk={"per_strategy_max_contracts": 1}, backtest={"default_slippage_bps": 50})
     assert repeat_run(run_id, "buyer", config) is None
 
 
 def test_changed_prices_cannot_be_compared(folder: Folder) -> None:
-    run_id, _ = folder.run()
+    run_id = ready(folder)
     promote(settings(folder), run_id, "buyer")
     folder.bars("AAA", first=date(2025, 11, 4))
     with pytest.raises(ReleaseError, match="stored prices of AAA have changed"):

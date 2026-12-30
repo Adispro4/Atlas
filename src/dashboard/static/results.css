@@ -55,6 +55,15 @@ summary { cursor: pointer; }
 .key-5 .key-line { background: var(--cat-6); }
 .key-6 .key-line { background: var(--cat-7); }
 .key-7 .key-line { background: var(--cat-8); }
+.legend { display: flex; flex-wrap: wrap; gap: var(--space) calc(var(--space) * 2); margin-bottom: var(--space); font-size: 12px; }
+.legend:empty { display: none; }
+.legend-portfolio .key-line { background: var(--text); }
+.legend-portfolio-holding .key-line { background: var(--muted); }
+/* Two strokes with a gap, as the dashed line of the chart. The colour stays that of the pair. */
+.key .key-line-dashed { width: 18px; -webkit-mask: linear-gradient(90deg, #000 7px, transparent 7px 11px, #000 11px); mask: linear-gradient(90deg, #000 7px, transparent 7px 11px, #000 11px); }
+.beside { min-width: 0; }
+.beside th { white-space: normal; }
+.beside thead th { text-align: right; vertical-align: bottom; }
 
 /* A plus or a minus stands in every cell, so the tint is not the only sign. */
 .months td, .months th { padding: 4px 6px; font-size: 12px; }

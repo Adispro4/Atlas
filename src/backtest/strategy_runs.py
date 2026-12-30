@@ -27,9 +27,11 @@ import numpy as np
 import pandas as pd
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
+from src.backtest.holding import cash_growth, holding_values, portfolio_values
 from src.backtest.metrics import MetricsCalculator
 from src.backtest.sessions import us_sessions
 from src.backtest.strategy_backtest import StrategyBacktester, TradedStrategy
+from src.core.backtest_results import BacktestStore
 from src.core.bar_checks import usable_bars
 from src.core.config import ExecutionConfig, SystemConfig
 from src.core.const import EXTRA_BARS, NAME_MAX_LENGTH, NAME_PATTERN, RTH_MINUTES_PER_DAY, SYMBOL_PATTERN
@@ -70,6 +72,7 @@ __all__: list[str] = [
     "code_version_of_atlas",
     "first_unseen_of",
     "load_symbols",
+    "period_figures",
     "plan_run",
     "repeat",
     "repeat_run",
@@ -91,6 +94,7 @@ _BAR_SIZE = "1 day"
 _TIMEOUT_SECONDS = 5.0
 _PROGRESS_SECONDS = 1.0
 _ZERO = Decimal(0)
+_COMPARISON_FIGURES = ("total_return", "cagr", "sharpe", "max_drawdown")
 
 _TABLES = """
 CREATE TABLE IF NOT EXISTS backtest_runs (
@@ -130,6 +134,13 @@ CREATE TABLE IF NOT EXISTS backtest_orders (
 CREATE TABLE IF NOT EXISTS backtest_positions (
     run_id TEXT, strategy TEXT, symbol TEXT, quantity REAL, entry_price REAL,
     PRIMARY KEY (run_id, strategy, symbol)
+);
+CREATE TABLE IF NOT EXISTS backtest_holding (
+    run_id TEXT, strategy TEXT, day TEXT, currency TEXT, value REAL, PRIMARY KEY (run_id, strategy, currency, day)
+);
+CREATE TABLE IF NOT EXISTS backtest_holding_figures (
+    run_id TEXT, strategy TEXT, currency TEXT, holding TEXT NOT NULL, cash TEXT NOT NULL,
+    PRIMARY KEY (run_id, strategy, currency)
 );
 CREATE TABLE IF NOT EXISTS backtest_findings (
     run_id TEXT, symbol TEXT, day TEXT, kind TEXT, text TEXT, PRIMARY KEY (run_id, symbol, day, kind)
@@ -281,9 +292,22 @@ class RunStore:
         with closing(self._connect()) as connection, connection:
             connection.execute("UPDATE backtest_runs SET progress_day = ? WHERE run_id = ?", (day.isoformat(), run_id))
 
-    def finish(self, run_id: str, plan: RunPlan, result: StrategyBacktestResult) -> None:
-        """Save the results and mark the run as finished, all or nothing."""
+    def finish(
+        self,
+        run_id: str,
+        plan: RunPlan,
+        result: StrategyBacktestResult,
+        *,
+        compare_with: tuple[ExchangeRates, float] | None = None,
+    ) -> None:
+        """Save the results and mark the run as finished, all or nothing.
+
+        *compare_with* holds the exchange rates and the interest on cash. With
+        it, the comparison with holding is saved too.
+        """
         tables, metrics = result_rows(plan, result)
+        if compare_with is not None:
+            tables |= _holding_rows(plan, tables, metrics, *compare_with)
         last_day = plan.sessions[-1].isoformat()
         with closing(self._connect()) as connection, connection:
             for table, rows in tables.items():
@@ -434,7 +458,7 @@ def _run_and_save(
     run_id = store.begin(request, run_settings(config), release_id)
     try:
         on_event(RunEvent("started", run_id, f"run {run_id} started"))
-        finished = _run(run_id, config, store, make_plan, on_event, stop_requested)
+        finished = _run(run_id, config, store, make_plan, on_event, stop_requested, compare=release_id is None)
     except (StrategyBacktestError, MissingRateError) as exc:
         text = str(exc)
         if isinstance(exc, MissingRateError):
@@ -465,6 +489,8 @@ def _run(
     make_plan: Callable[[ExchangeRates], RunPlan],
     on_event: Callable[[RunEvent], None],
     stop_requested: Callable[[], bool],
+    *,
+    compare: bool,
 ) -> bool:
     """Plan, trade and save. ``False`` if the run was stopped."""
     plan = make_plan(rates := stored_rates(config))
@@ -492,7 +518,7 @@ def _run(
     if result.stopped:
         store.close(run_id, "stopped")
         return False
-    store.finish(run_id, plan, result)
+    store.finish(run_id, plan, result, compare_with=(rates, config.backtest.cash_rate_pct) if compare else None)
     return True
 
 
@@ -889,6 +915,108 @@ def _warmed_up(
         if 100.0 * sum(ready) / len(ready) < needed_pct:
             return False
     return True
+
+
+# ── Holding and cash (R80) ───────────────────────────────────────────────
+
+
+def _holding_rows(
+    plan: RunPlan,
+    tables: dict[str, list[dict[str, Any]]],
+    metrics: str,
+    rates: ExchangeRates,
+    cash_rate_pct: float,
+) -> dict[str, list[dict[str, Any]]]:
+    """The value of holding by day, and the figures of holding and cash, for each strategy and the portfolio."""
+    days = sorted({date.fromisoformat(row["day"]) for row in tables["backtest_equity"]})
+    prices = {
+        symbol: {
+            stamp.date(): (float(opened), float(closed))
+            for stamp, opened, closed in usable_bars(data.bars)[["open", "close"]].itertuples(name=None)
+        }
+        for symbol, data in plan.symbols.items()
+    }
+    values: list[dict[str, Any]] = []
+    figures: list[dict[str, Any]] = []
+    for view, portfolio in json.loads(metrics).items():
+
+        def rate(symbol: str, day: date, view: str = view) -> float:
+            return float(rates.rate(plan.symbols[symbol].currency, view, day).value)
+
+        capital: dict[str, float] = {"": portfolio["start_equity"]}
+        found: dict[str, list[float]] = {}
+        parts = []
+        for item, row in zip(plan.strategies, tables["backtest_strategies"], strict=True):
+            capital[item.name] = json.loads(row["metrics"])[view]["start_equity"]
+            held = {symbol: prices[symbol] for symbol in item.symbols}
+            found[item.name] = holding_values(held, days, capital[item.name], rate)
+            parts.append((capital[item.name], found[item.name]))
+        found[""] = portfolio_values(capital[""], parts)
+        for name, held_values in found.items():
+            values += [
+                {"strategy": name, "day": day.isoformat(), "currency": view, "value": value}
+                for day, value in zip(days, held_values, strict=True)
+            ]
+            cash = cash_growth(days, cash_rate_pct, capital[name], days[0] - timedelta(days=1))
+            figures.append(
+                {
+                    "strategy": name,
+                    "currency": view,
+                    "holding": json.dumps(_figures([capital[name], *held_values], view), allow_nan=False),
+                    "cash": json.dumps(_cash_figures([capital[name], *cash], view), allow_nan=False),
+                }
+            )
+    return {"backtest_holding": values, "backtest_holding_figures": figures}
+
+
+def _figures(curve: Sequence[float], view: str) -> dict[str, float | None]:
+    """With the function of the strategy's own figures."""
+    found = _metrics(curve, [], view)
+    return {name: found[name] for name in _COMPARISON_FIGURES}
+
+
+def _cash_figures(curve: Sequence[float], view: str) -> dict[str, float | None]:
+    # Cash does not swing, so a Sharpe ratio of it would be a huge number that says nothing.
+    return _figures(curve, view) | {"sharpe": None}
+
+
+def period_figures(
+    database: Path, run_id: str, currency: str, first: date, last: date, strategy: str = ""
+) -> dict[str, dict[str, float | None]] | None:
+    """The figures of ``strategy``, ``holding`` and ``cash`` over the days of a run from *first* to *last*.
+
+    ``""`` is the portfolio. Each is measured from the value at the close before
+    the first of these days. ``None`` for a run without the comparison. Raises
+    ``ValueError`` if the run has none of these days.
+    """
+    store = BacktestStore(database)
+    run = store.run(run_id)
+    held = store.holding(run_id, currency).get(strategy)
+    if run is None or not held:
+        return None
+    own = store.equity(run_id, currency)[strategy]
+    days = [date.fromisoformat(row["day"]) for row in held]
+    inside = [index for index, day in enumerate(days) if first <= day <= last]
+    if not inside:
+        msg = f"run {run_id} has no day from {first} to {last}"
+        raise ValueError(msg)
+    begin, end = inside[0], inside[-1] + 1
+    if begin:
+        start_own, start_held, since = own[begin - 1]["equity"], held[begin - 1]["value"], days[begin - 1]
+    else:
+        metrics = run.metrics if not strategy else _strategy_metrics(store, run_id, strategy)
+        start_own = start_held = metrics[currency]["start_equity"]
+        since = days[0] - timedelta(days=1)
+    cash = cash_growth(days[begin:end], run.settings["backtest"]["cash_rate_pct"], start_own, since)
+    return {
+        "strategy": _figures([start_own, *(row["equity"] for row in own[begin:end])], currency),
+        "holding": _figures([start_held, *(row["value"] for row in held[begin:end])], currency),
+        "cash": _cash_figures([start_own, *cash], currency),
+    }
+
+
+def _strategy_metrics(store: BacktestStore, run_id: str, strategy: str) -> dict[str, Any]:
+    return next(item["metrics"] for item in store.strategies(run_id) if item["strategy"] == strategy)
 
 
 # ── Saving ───────────────────────────────────────────────────────────────

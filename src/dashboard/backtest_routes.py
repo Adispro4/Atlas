@@ -22,12 +22,13 @@ from starlette.exceptions import HTTPException
 from starlette.responses import JSONResponse, Response
 
 from src.core import backtest_results as data
+from src.core.backtest_compare import FIGURE_NAMES
 from src.core.backtest_references import MAX_NOTE, ReferenceStore
 from src.core.config import TransactionCostConfig
 from src.core.const import SYMBOL_PATTERN
+from src.core.definitions import BUILT_FILES
 from src.core.releases import open_read_only
 from src.dashboard.backtest_shared import (
-    BUILT_FILES,
     STATUS_WORDS,
     backtest_store,
     cost_lines,
@@ -293,6 +294,73 @@ def _months(view: Mapping[str, Any], equity: Sequence[Mapping[str, Any]]) -> lis
     ]
 
 
+def _holding_name(symbols: Sequence[str]) -> str:
+    return f"Holding {symbols[0]}" if len(symbols) == 1 else f"Holding all {len(symbols)} in equal parts"
+
+
+def _holding_names(strategies: Sequence[Mapping[str, Any]]) -> dict[str, str]:
+    """What the comparison of the portfolio (``""``) and of each strategy holds, in words."""
+    names = {str(item["strategy"]): _holding_name(item["symbols"]) for item in strategies}
+    first = list(strategies[0]["symbols"])
+    if any(list(item["symbols"]) != first for item in strategies):
+        portfolio = "Holding in the same weights"
+    else:
+        portfolio = _holding_name(first)
+        invested = sum(data.number(item["weight"]) or 0.0 for item in strategies)
+        if not math.isclose(invested, 1.0):
+            portfolio += f" with {invested * 100:g}%, the rest in money"
+    return {"": portfolio, **names}
+
+
+def _warning(own: Mapping[str, Any], holding: Mapping[str, Any], name: str) -> str | None:
+    made, held = data.number(own.get("total_return")), data.number(holding.get("total_return"))
+    if made is None or held is None or made >= held:
+        return None
+    text = f"It made less than {name[:1].lower()}{name[1:]}."
+    fall, other = data.number(own.get("max_drawdown")), data.number(holding.get("max_drawdown"))
+    if fall is None or other is None:
+        return text
+    # A drawdown is 0 or below, so the smaller one is the higher number.
+    return f"{text} Its largest drawdown was {'smaller' if fall > other else 'not smaller'}."
+
+
+def _beside_holding(
+    run: data.Run, strategies: Sequence[Mapping[str, Any]], store: data.BacktestStore, currency: str
+) -> list[dict[str, Any]]:
+    """For the portfolio, and for each strategy of several: its figures beside holding and cash."""
+    found = store.holding_figures(run.run_id, currency)
+    if "" not in found:
+        return []
+    names = _holding_names(strategies)
+    rate = data.number((run.settings.get("backtest") or {}).get("cash_rate_pct"))
+    scopes = [("", run.metrics.get(currency) or {})]
+    if len(strategies) > 1:
+        scopes += [(str(item["strategy"]), item["metrics"].get(currency) or {}) for item in strategies]
+    tables = []
+    for scope, own in scopes:
+        title = scope or "Portfolio"
+        if not scope and len(strategies) == 1 and math.isclose(data.number(strategies[0]["weight"]) or 0.0, 1.0):
+            title = str(strategies[0]["strategy"])
+        holding, cash = found[scope]["holding"], found[scope]["cash"]
+        tables.append(
+            {
+                "scope": scope,
+                "columns": [title, names[scope], f"Cash at {rate:g}%"],
+                "rows": [
+                    (FIGURE_NAMES[key], [words(figures.get(key)) for figures in (own, holding, cash)])
+                    for key, words in (
+                        ("total_return", share_words),
+                        ("cagr", share_words),
+                        ("sharpe", decimal_words),
+                        ("max_drawdown", share_words),
+                    )
+                ],
+                "warning": _warning(own, holding, names[scope]),
+            }
+        )
+    return tables
+
+
 def _strategy_line(entry: Mapping[str, Any]) -> str:
     version, file = entry.get("version"), entry.get("file")
     if version is not None:
@@ -414,6 +482,7 @@ def result(request: Request, run_id: str) -> HTMLResponse:
             figures=figure_lines(data.summary_figures(view, equity, trades, currency), currency),
             months=_months(view, equity),
             month_names=[*_MONTHS, "Year"],
+            beside=_beside_holding(run, strategies, store, currency),
             trades=_trades_context(dashboard, run_id, "", "", "", "1", trades),
             signals=_signals_context(dashboard, run_id, "", "1"),
             chart_symbols=chart_symbols,
@@ -623,19 +692,23 @@ def equity_part(request: Request, run_id: str, page: str = "1") -> HTMLResponse:
         falls = data.drawdowns(start or float(portfolio[0]["equity"]), [float(r["equity"]) for r in portfolio])
     names = list(equity) if len(equity) > 1 else []
     by_day = {name: {row["day"]: row["equity"] for row in equity[name]} for name in names}
+    store = backtest_store(dashboard)
+    holding = {row["day"]: row["value"] for row in store.holding(run_id, currency).get("", [])}
+    held = [_holding_names(store.strategies(run_id))[""]] if holding else []
     rows = [
         [
             day_words(row["day"]),
             money_words(row["equity"], currency),
             percent(fall),
             *(money_words(by_day[name].get(row["day"]), currency) for name in names),
+            *(money_words(holding.get(row["day"]), currency) for _ in held),
         ]
         for row, fall in zip(portfolio[part], falls[part], strict=True)
     ]
     address = f"/parts/backtests/{run_id}/equity?page="
     return dashboard.render(
         "parts/backtest_equity.html",
-        columns=["Day", "Portfolio", "Drawdown", *names],
+        columns=["Day", "Portfolio", "Drawdown", *names, *held],
         rows=rows,
         number=number,
         pages=pages,
@@ -663,12 +736,24 @@ def curves(request: Request, run_id: str) -> JSONResponse:
             if own:
                 name = str(item["strategy"])
                 lines.append(data.curve_series(name, days, equity.get(name, []), own))
+    # By strategy, and "" for the portfolio. Each begins with the same money as the line that it stands beside.
+    holding = {}
+    held = store.holding(run_id, currency)
+    if held:
+        names = _holding_names(strategies)
+        views = {"": run.metrics, **{str(item["strategy"]): item["metrics"] for item in strategies}}
+        for scope, rows in held.items():
+            own = data.number((views[scope].get(currency) or {}).get("start_equity"))
+            if own:
+                values = [{"day": row["day"], "equity": row["value"]} for row in rows]
+                holding[scope] = data.curve_series(names[scope], days, values, own)
     return JSONResponse(
         {
             "currency": currency,
             "days": days,
             "portfolio": data.curve_series("Portfolio", days, portfolio, start) if start else None,
             "strategies": lines,
+            "holding": holding,
         }
     )
 

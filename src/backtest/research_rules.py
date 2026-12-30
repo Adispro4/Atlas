@@ -31,6 +31,7 @@ __all__: list[str] = [
     "choose",
     "confidence",
     "judge",
+    "mark_of",
     "walk_forward_windows",
 ]
 
@@ -194,6 +195,11 @@ class Confidence:
         return self.score is not None and self.enough_trades and self.score >= self.mark
 
 
+def mark_of(versions: int, least_score: float) -> float:
+    """What the score must reach after so many tested *versions*, if one alone needs *least_score*."""
+    return 1 - (1 - least_score) / max(versions, 1)
+
+
 def confidence(
     returns: Sequence[float], trades: int, versions: int, *, least_score: float, least_trades: int
 ) -> Confidence:
@@ -203,7 +209,7 @@ def confidence(
     on the period, and each one raises the mark, because the best of many
     looks better than it is.
     """
-    mark = 1 - (1 - least_score) / max(versions, 1)
+    mark = mark_of(versions, least_score)
     return Confidence(_probability_above_zero(np.asarray(returns, dtype=np.float64)), mark, trades >= least_trades)
 
 

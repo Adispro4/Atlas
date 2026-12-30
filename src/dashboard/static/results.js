@@ -92,6 +92,10 @@
     const state = { show: "return", hover: null, pinned: new Set() };
     const lines = data.portfolio ? [...data.strategies, data.portfolio] : data.strategies;
     const portfolio = data.portfolio ? lines.length - 1 : -1;
+    const holding = data.holding || {};
+    const legend = document.getElementById("curve-legend");
+    // What is compared with holding: the only strategy that is pressed, or else the portfolio.
+    const chosen = () => (state.pinned.size === 1 ? [...state.pinned][0] : portfolio);
     // Plotly reads tags and %{...} in names, and a label of a run is free text.
     const plain = (text) => text.replace(/</g, "\u2039").replace(/>/g, "\u203a").replace(/[{}]/g, "|");
     const tone = (index) => {
@@ -128,6 +132,18 @@
           });
         }
       });
+      const index = chosen();
+      const scope = index === portfolio ? "" : data.strategies[index].name;
+      const held = holding[scope];
+      if (held) {
+        const common = {
+          x: data.days, name: plain(held.name), type: "scatter", mode: data.days.length > 1 ? "lines" : "markers",
+          line: { width: 2, color: index === portfolio ? colour("--muted") : tone(index), dash: "dash" }, meta: portfolio,
+        };
+        traces.push({ ...common, y: held[state.show], hovertemplate: `%{y:${format}}${unit}<extra>${plain(held.name)}</extra>` });
+        traces.push({ ...common, y: held.drawdown, yaxis: "y2", hovertemplate: `drawdown %{y:.2f}%<extra>${plain(held.name)}</extra>` });
+      }
+      showScope(scope, index, held);
       apart(labels, lines.flatMap((line) => line[state.show].filter((value) => value !== null)));
       const layout = Object.assign(baseLayout(), {
         margin: { l: 56, r: 12, t: 24, b: 32 },
@@ -144,6 +160,31 @@
       window.Plotly.react(element, traces, layout, options);
       for (const button of keys.children) {
         button.setAttribute("aria-pressed", String(state.pinned.has(Number(button.dataset.index))));
+      }
+    }
+
+    // The legend of the compared pair, and the table beside holding of the same choice.
+    function showScope(scope, index, held) {
+      for (const table of document.querySelectorAll("#beside-holding [data-scope]")) {
+        table.hidden = table.dataset.scope !== scope;
+      }
+      if (!legend) {
+        return;
+      }
+      legend.replaceChildren();
+      if (!held) {
+        return;
+      }
+      const solid = index === portfolio ? "legend-portfolio" : `key-${index}`;
+      const dashed = index === portfolio ? "legend-portfolio-holding" : `key-${index}`;
+      for (const [kind, name, style] of [[solid, lines[index].name, ""], [dashed, held.name, " key-line-dashed"]]) {
+        const entry = document.createElement("span");
+        entry.className = `key ${kind}`;
+        const mark = document.createElement("span");
+        mark.className = `key-line${style}`;
+        mark.setAttribute("aria-hidden", "true");
+        entry.append(mark, name);
+        legend.append(entry);
       }
     }
 

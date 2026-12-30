@@ -51,6 +51,8 @@ def add_step_arguments(parser: argparse.ArgumentParser) -> None:
         action = actions.add_parser(name, help=text)
         action.add_argument("name", metavar="NAME")
         action.add_argument("--version", type=int, help="Default: the newest")
+        if name != "search":
+            action.add_argument("--run", help="Backtest that tested the strategy, if it is written as code")
         if name != "check":
             action.add_argument("--start", required=name == "search", help="First day to develop (YYYYMMDD)")
             action.add_argument("--provider", default=IBKR, help="Whose prices to use (default: ibkr)")
@@ -123,6 +125,8 @@ def _request(args: argparse.Namespace) -> StepRequest:
         "created_by": args.created_by,
         "batch": args.batch,
     }
+    if args.action != "search":
+        values["run"] = args.run
     if args.action != "check":
         values["provider"] = args.provider
         values["start"] = None if args.start is None else _day(args.start)

@@ -92,6 +92,13 @@ def test_a_strategy_goes_from_definition_to_the_check(lab: Lab) -> None:
     assert answer["newest"]["unseen_from"] == answer["steps"][0]["result"]["unseen_from"]
     assert answer["steps"][0]["result"]["score"] is not None
 
+    # The marks are for years of real prices, so these few made-up months are refused, and with a reason.
+    run_id = answer["steps"][0]["run_id"]
+    code, [refused] = research(lab, "promote", "--run", run_id, "--strategy", "e2e_dip", "--json")
+    assert (code, refused["status"]) == (1, "failed")
+    assert "the check on unseen data did not pass: There is not enough evidence" in refused["text"]
+    assert "no finished walk-forward" not in refused["text"]
+
     code, [refused] = research(lab, "period", "e2e_dip", "--unseen-from", "20251001")
     assert (code, refused["ok"]) == (1, False)
     assert "has shown" in refused["problems"][0]["text"]

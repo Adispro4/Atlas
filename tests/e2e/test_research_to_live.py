@@ -12,6 +12,7 @@ import sqlite3
 import sys
 from datetime import UTC, date, datetime
 from decimal import Decimal
+from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 import pandas as pd
@@ -21,6 +22,7 @@ from src.backtest.sessions import us_sessions
 from src.cli.research import commands
 from src.data.historical.metadata import MetadataIndex
 from src.data.historical.parquet_store import ParquetStore
+from tests.passed_steps import pass_steps
 
 
 if TYPE_CHECKING:
@@ -164,6 +166,7 @@ def test_from_a_backtest_to_trading_and_back(harness: Harness, research: Any) ->
     options = ("--symbol", "KO", "--params", '{"share": 0.1}', "--start", "20260615")
     tested = research("strategy-backtest", "--strategy", "dip", *options)
     assert tested["kind"] == "finished"
+    pass_steps(Path(harness.config["storage"]["strategy_registry_db"]), tested["run_id"], "dip")
     promoted = research("promote", "--run", tested["run_id"], "--strategy", "dip")
     path.write_text(_STRATEGY.replace("fell and", "not fell and"), encoding="utf-8")  # must change nothing
 

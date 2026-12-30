@@ -42,7 +42,7 @@ CREATE TABLE IF NOT EXISTS research_periods (
 """
 _STEPS = """
 CREATE TABLE IF NOT EXISTS research_steps (
-    step_id TEXT PRIMARY KEY, strategy TEXT NOT NULL, version INTEGER NOT NULL, step TEXT NOT NULL,
+    step_id TEXT PRIMARY KEY, strategy TEXT NOT NULL, version INTEGER, step TEXT NOT NULL,
     status TEXT NOT NULL, fingerprint TEXT NOT NULL, parameters TEXT NOT NULL, symbol TEXT NOT NULL,
     schedule TEXT NOT NULL, provider TEXT NOT NULL, start TEXT NOT NULL, first_day TEXT, last_day TEXT,
     settings TEXT NOT NULL, run_id TEXT, source_step TEXT, progress REAL, result TEXT, error TEXT,
@@ -62,18 +62,19 @@ CREATE TABLE IF NOT EXISTS research_days (
 
 @dataclass(frozen=True)
 class ResearchStep:
-    """One step on a version of a built strategy, such as a search."""
+    """One step of research on a strategy, such as a search."""
 
     step_id: str
     strategy: str
-    version: int
+    version: int | None
+    """Of a strategy built from components. ``None`` for one written as code."""
     step: str
     """``search``, ``walk_forward`` or ``check``."""
     status: str
     """``running``, ``finished``, ``failed`` or ``stopped``."""
     fingerprint: str
     parameters: Mapping[str, Any]
-    """The definition of the version."""
+    """The definition of the version, or the parameters of a strategy written as code."""
     symbol: str
     schedule: str
     provider: str
@@ -101,7 +102,7 @@ class NewStep:
     """A step as it begins. The fields are those of ``ResearchStep``."""
 
     strategy: str
-    version: int
+    version: int | None
     step: str
     fingerprint: str
     parameters: Mapping[str, Any]
@@ -369,7 +370,7 @@ class ResearchStore:
         )
         return [ResearchDay(window, date.fromisoformat(day), value) for window, day, value in rows]
 
-    def develop_starts(self, strategy: str, version: int) -> list[tuple[str, date]]:
+    def develop_starts(self, strategy: str, version: int | None) -> list[tuple[str, date]]:
         """When each finished backtest to develop this version was made, and from which day it was asked for."""
         rows = _read(
             self._database,

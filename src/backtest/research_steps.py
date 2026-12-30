@@ -1,4 +1,4 @@
-"""Search, walk-forward and the check on unseen data of a version of a built strategy.
+"""Search, walk-forward and the check on unseen data of one exact form of a strategy.
 
 Each is saved as a step in the research database. What they decide comes from
 ``research_rules.py``, and every run is the strategy backtest. The design is in
@@ -8,6 +8,7 @@ section 11 of ``docs/specs/dashboard/spec.md``.
 from __future__ import annotations
 
 import itertools
+import json
 import logging
 import math
 import time
@@ -26,6 +27,7 @@ from src.backtest.research_rules import (
     choose,
     confidence,
     judge,
+    mark_of,
     walk_forward_windows,
 )
 from src.backtest.strategy_runs import (
@@ -61,25 +63,29 @@ from src.strategy.ranges import Range, check_ranges, numbers_of, template, value
 
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Mapping, Sequence
+    from collections.abc import Callable, Iterable, Mapping, Sequence
 
     from src.backtest.research_rules import Choice, Setting
     from src.backtest.strategy_runs import RunPlan, StoredSymbol
     from src.backtest.tries import Tried
     from src.core.config import SystemConfig
     from src.core.currency import ExchangeRates
+    from src.core.releases import TestedForm
     from src.core.research_store import ResearchStep
-    from src.strategy.definition import StrategyDraft
 
 
 __all__: list[str] = [
+    "Evidence",
     "StepRequest",
     "check",
     "covering_search",
     "estimate",
+    "evidence",
+    "flags_of",
     "needs_search",
     "same_costs",
     "search",
+    "shortcomings",
     "walk_forward",
 ]
 
@@ -99,6 +105,8 @@ class StepRequest(BaseModel):
     strategy: str
     version: int | None = Field(default=None, ge=1)
     """``None``: the newest."""
+    run: str | None = None
+    """Backtest that tested the strategy, if it is written as code. A step then takes its parameters from there."""
     start: date | None = None
     """First day to develop. A search needs it."""
     ranges: tuple[Range, ...] = ()
@@ -115,36 +123,32 @@ class StepRequest(BaseModel):
 
 @dataclass(frozen=True)
 class _Candidate:
-    """The saved version that a step is about."""
+    """The exact form of a strategy that a step is about."""
 
-    stored: StoredDefinition
-    draft: StrategyDraft
-    source: str
-    fingerprint: str
-    code_hash: str
+    run: StrategyRun
+    """Its entry in a backtest, with full weight."""
+    form: TestedForm
+    stored: StoredDefinition | None
+    """The saved version. ``None`` for a strategy written as code."""
+    bars_needed: int
+    """Earlier bars. Only compared between the combinations of one strategy."""
 
     @property
     def name(self) -> str:
-        return self.stored.name
+        return self.run.name
 
     @property
-    def symbols(self) -> list[str]:
-        """What it trades or reads."""
-        definition = self.draft.definition
-        if definition.kind == "ranked":
-            return list(definition.symbols)
-        return [self.draft.symbol, *definition.other_symbols]
+    def words(self) -> str:
+        return self.name if self.stored is None else f"{self.name} version {self.stored.version}"
 
-    def run(self, parameters: Mapping[str, Any], **values: Any) -> StrategyRun:
-        """The entry of a backtest of these *parameters*."""
-        return StrategyRun(
-            name=self.name,
-            file=self.stored.file,
-            symbol=self.draft.symbol,
-            schedule=self.draft.schedule,
-            parameters=dict(parameters),
-            **values,
-        )
+    @property
+    def symbols(self) -> set[str]:
+        """What it trades or reads."""
+        return {*self.form.symbols, *self.form.extra_symbols}
+
+    def with_parameters(self, parameters: Mapping[str, Any], **values: Any) -> StrategyRun:
+        """The entry with other *parameters*."""
+        return self.run.model_copy(update={"parameters": dict(parameters), **values})
 
 
 @dataclass(frozen=True)
@@ -169,6 +173,59 @@ class _Combination:
 def needs_search(store: ResearchStore, strategy: str) -> bool:
     """Whether numbers of the strategy, of its origin or of a copy were ever searched over ranges."""
     return any(step.step == "search" and step.status == "finished" for step in store.steps(*store.family(strategy)))
+
+
+@dataclass(frozen=True)
+class Evidence:
+    """The steps behind one exact form of a strategy, each taken from the one after it."""
+
+    check: ResearchStep | None
+    walk: ResearchStep | None
+    search: ResearchStep | None
+
+    @property
+    def steps(self) -> list[ResearchStep]:
+        """Those that there are."""
+        return [step for step in (self.search, self.walk, self.check) if step is not None]
+
+
+def evidence(store: ResearchStore, form: TestedForm) -> Evidence:
+    """The newest check of *form*, the walk-forward that it scored, and the search whose ranges that one used.
+
+    Without a check, it is the newest walk-forward on IBKR's prices.
+    """
+
+    def newest(name: str) -> ResearchStep | None:
+        return next(
+            (
+                step
+                for step in store.steps(form.strategy)
+                if (step.step, step.status, step.provider) == (name, "finished", IBKR)
+                and step.fingerprint == form.fingerprint
+            ),
+            None,
+        )
+
+    def source(step: ResearchStep | None) -> ResearchStep | None:
+        return None if step is None or step.source_step is None else store.get(step.source_step)
+
+    check = newest("check")
+    walk = newest("walk_forward") if check is None else source(check)
+    return Evidence(check, walk, source(walk))
+
+
+def flags_of(
+    store: ResearchStore, step: ResearchStep, parameters: Mapping[str, Any], config: SystemConfig
+) -> list[str]:
+    """Why the numbers of *parameters* look like luck in this search (R76). Empty if they do not."""
+    assert step.result is not None
+    ranges = [Range.model_validate(item) for item in step.result["ranges"]]
+    outcomes = {one.setting: Outcome(one.sharpe, one.total_return) for one in store.tries(step.step_id)}
+    setting = _setting_of(dict(parameters), ranges)
+    if setting is None or setting not in outcomes:
+        return ["they were not among those that the search tried"]
+    sizes = [len(wanted.values) for wanted in ranges]
+    return list(judge(sizes, outcomes, setting, config.backtest.least_neighbour_share).flags)
 
 
 def same_costs(step: ResearchStep, config: SystemConfig) -> bool:
@@ -202,6 +259,10 @@ def covering_search(store: ResearchStore, version: StoredDefinition) -> Research
     return None
 
 
+def _covering(store: ResearchStore, candidate: _Candidate) -> ResearchStep | None:
+    return None if candidate.stored is None else covering_search(store, candidate.stored)
+
+
 def _setting_of(definition: dict[str, Any], ranges: Sequence[Range]) -> Setting | None:
     """Which values of the ranges the definition has, or ``None`` if it has others."""
     setting = []
@@ -231,7 +292,7 @@ def search(
     be saved.
     """
     name, ranges, provider, start = request.strategy, request.ranges, request.provider, _start_of(request)
-    candidate = _candidate(config, name, request.version, implementations)
+    candidate = _searchable(config, request, implementations)
     combinations, left_out = _combinations(candidate, ranges)
     store = _store(config)
     step_id = _begin(store, config, candidate, "search", request, start)
@@ -277,7 +338,7 @@ def search(
 
         proposed = results[choice.setting][0]
         saved = None
-        if not choice.flags and proposed.parameters != dict(candidate.stored.definition):
+        if not choice.flags and proposed.parameters != dict(candidate.run.parameters):
             saved = _version_with(config, candidate, proposed.parameters, step_id, request)
             on_event(RunEvent("notice", step_id, f"the proposed numbers are version {saved} of {name}"))
         store.finish(
@@ -321,7 +382,7 @@ def estimate(request: StepRequest, config: SystemConfig, *, implementations: Pat
     ``sqlite3.Error`` or ``OSError``.
     """
     name, provider, start = request.strategy, request.provider, _start_of(request)
-    candidate = _candidate(config, name, request.version, implementations)
+    candidate = _searchable(config, request, implementations)
     combinations, left_out = _combinations(candidate, request.ranges)
     periods = ResearchPeriods(Path(config.storage.strategy_registry_db))
     rates = stored_rates(config)
@@ -372,6 +433,7 @@ def _version_with(
     """The version that holds these numbers. It is saved if there is none yet."""
     definitions = DefinitionStore(Path(config.storage.strategy_registry_db))
     stored = candidate.stored
+    assert stored is not None
     versions = definitions.versions(candidate.name)
     for item in versions:
         if (
@@ -419,9 +481,9 @@ def walk_forward(
     ``search()``.
     """
     name, provider, start = request.strategy, request.provider, request.start
-    candidate = _candidate(config, name, request.version, implementations)
+    candidate = _candidate(config, request, implementations)
     store = _store(config)
-    covering = covering_search(store, candidate.stored)
+    covering = _covering(store, candidate)
     ranges: list[Range] = []
     if covering is not None:
         assert covering.result is not None
@@ -430,15 +492,15 @@ def walk_forward(
         start = start or covering.start
     elif needs_search(store, name):
         msg = (
-            f"numbers of {name} were searched over ranges, and no search covers version {candidate.stored.version}: "
+            f"numbers of {name} were searched over ranges, and no search covers version {candidate.run.version}: "
             "its other rules differ, or its numbers were not among those that were tried. Search this version first"
         )
         raise ValueError(msg)
     else:
-        combinations = [_Combination((), dict(candidate.stored.definition), candidate.draft.definition.bars_needed, {})]
-    start = start or _developed_from(store, candidate.stored)
+        combinations = [_Combination((), dict(candidate.run.parameters), candidate.bars_needed, {})]
+    start = start or _developed_from(store, candidate.run)
     if start is None:
-        msg = f"say from which day: {name} version {candidate.stored.version} has not been tested to develop it yet"
+        msg = f"say from which day: {candidate.words} has not been tested to develop it yet"
         raise ValueError(msg)
     step_id = _begin(
         store, config, candidate, "walk_forward", request, start,
@@ -534,16 +596,16 @@ def _overall(windows: Sequence[Mapping[str, Any]], returns: Sequence[float]) -> 
     }
 
 
-def _developed_from(store: ResearchStore, version: StoredDefinition) -> date | None:
-    """The start of the newest test to develop this version, or search that tried or saved it."""
-    found = store.develop_starts(version.name, version.version)
+def _developed_from(store: ResearchStore, run: StrategyRun) -> date | None:
+    """The start of the newest test to develop this form of the strategy, or search that tried or saved it."""
+    found = store.develop_starts(run.name, run.version)
     found += [
         (step.created_at, step.start)
-        for step in store.steps(version.name)
+        for step in store.steps(run.name)
         if step.step == "search"
         and step.status == "finished"
         and step.result is not None
-        and version.version in {step.version, step.result["version"]}
+        and run.version in {step.version, step.result["version"]}
     ]
     return max(found)[1] if found else None
 
@@ -567,7 +629,7 @@ def check(
     if request.provider != IBKR:
         msg = f"the check on unseen data uses IBKR's prices only, not those of {request.provider}"
         raise ValueError(msg)
-    candidate = _candidate(config, name, request.version, implementations)
+    candidate = _candidate(config, request, implementations)
     store = _store(config)
     searched = needs_search(store, name)
     walk = next(
@@ -576,7 +638,7 @@ def check(
             for step in store.steps(name)
             if step.step == "walk_forward"
             and step.status == "finished"
-            and step.fingerprint == candidate.fingerprint
+            and step.fingerprint == candidate.form.fingerprint
             and step.provider == IBKR
             and same_costs(step, config)
             # One from before the first search only ran the version, and says nothing about how its numbers were chosen.
@@ -586,7 +648,7 @@ def check(
     )
     if walk is None:
         msg = (
-            f"there is no finished walk-forward on IBKR's prices of {name} version {candidate.stored.version} as it "
+            f"there is no finished walk-forward on IBKR's prices of {candidate.words} as it "
             f"and Atlas are now{', with the ranges of its search' if searched else ''}. Run walk-forward first"
         )
         raise ValueError(msg)
@@ -594,15 +656,13 @@ def check(
     if unseen is None:
         msg = f"no days of {name} are kept aside"
         raise ValueError(msg)
-    start = _developed_from(store, candidate.stored) or walk.start
-    covering = covering_search(store, candidate.stored)
+    start = _developed_from(store, candidate.run) or walk.start
+    covering = _covering(store, candidate)
     tried = 1 if covering is None or covering.result is None else covering.result["combinations"]
     whole_period = StrategyBacktestRequest(
-        strategies=[
-            candidate.run(candidate.stored.definition, version=candidate.stored.version, combinations_tried=tried)
-        ],
+        strategies=[candidate.with_parameters(candidate.run.parameters, combinations_tried=tried)],
         start=start,
-        label=f"check of {name} {candidate.stored.version}",
+        label=f"check of {candidate.words}",
         unseen_from=unseen,
         created_by=request.created_by,
         batch=request.batch,
@@ -632,10 +692,12 @@ def check(
         if ended.kind != "finished":
             raise StrategyBacktestError(ended.text)
         run = _read_run(Path(config.storage.strategy_registry_db), run_id, name)
-        if run.fingerprint != candidate.fingerprint:
+        if run.fingerprint != candidate.form.fingerprint:
             msg = "the code or the settings changed while the check ran. Run walk-forward and the check again"
             raise StrategyBacktestError(msg)
-        result = _scored(config, store, name, walk, run, unseen)
+        universe = candidate.form.kind == "universe"
+        turnover = _turnover(config, run, run_id, candidate.form.symbols) if universe else None
+        result = _scored(config, store, name, walk, run, unseen, turnover)
         store.finish(step_id, result=result, first_day=run.first_day, last_day=run.last_day)
         return True
 
@@ -649,6 +711,7 @@ def _scored(
     walk: ResearchStep,
     run: _SavedRun,
     unseen: date,
+    turnover: float | None,
 ) -> dict[str, Any]:
     """The result of a check: the score over all unseen days, and whether it passes."""
     before = run.initial_equity
@@ -680,43 +743,85 @@ def _scored(
         least_score=config.backtest.least_confidence,
         least_trades=config.backtest.least_unseen_trades,
     )
-    unseen_return = before / unseen_start - 1
-    reasons = _reasons(judged.score, judged.mark, judged.enough_trades, trades, versions, config)
-    if unseen_return <= 0:
-        reasons.append(f"The unseen days from {unseen} did not make money after costs: {unseen_return:.2%}.")
-    return {
+    result = {
         "score": judged.score,
         "mark": judged.mark,
         "trades": trades,
         "versions": versions,
         "unseen_from": unseen.isoformat(),
-        "unseen_return": unseen_return,
-        "passed": judged.passed and unseen_return > 0,
-        "reasons": reasons,
+        "unseen_return": before / unseen_start - 1,
+        "turnover": turnover,
     }
+    reasons = shortcomings(result, config)
+    return result | {"passed": not reasons, "reasons": reasons}
 
 
-def _reasons(
-    score: float | None, mark: float, enough: bool, trades: int, versions: int, config: SystemConfig
-) -> list[str]:
+def shortcomings(checked: Mapping[str, Any], config: SystemConfig) -> list[str]:
+    """Why the figures of a check do not reach the marks of *config*. Empty if they do (R77).
+
+    The check and the promotion both ask here, so a stricter mark counts for a
+    strategy that has been checked but not promoted yet.
+    """
+    settings = config.backtest
+    score, trades, versions = checked["score"], checked["trades"], checked["versions"]
+    mark = mark_of(versions, settings.least_confidence)
     reasons = []
-    if not enough:
+    if trades < settings.least_unseen_trades:
         reasons.append(
             f"There is not enough evidence: {trades} trades were closed on unseen days, and at least "
-            f"{config.backtest.least_unseen_trades} are needed. Use a longer period or more symbols."
+            f"{settings.least_unseen_trades} are needed. Use a longer period or more symbols."
         )
     if score is None:
         reasons.append("The daily returns do not say how sure the result is: there are too few, or they do not vary.")
     elif score < mark:
         tested = "1 version was" if versions == 1 else f"{versions} versions were"
         reasons.append(f"The score is {score:.2%} and must be at least {mark:.2%}, as {tested} tested.")
+    if checked["unseen_return"] <= 0:
+        reasons.append(
+            f"The unseen days from {checked['unseen_from']} did not make money after costs: "
+            f"{checked['unseen_return']:.2%}."
+        )
+    turnover = checked["turnover"]
+    if turnover is not None and turnover > settings.most_yearly_turnover:
+        reasons.append(
+            f"It exchanges its whole capital {turnover:.1f} times a year, and at most "
+            f"{settings.most_yearly_turnover:g} times are allowed."
+        )
     return reasons
+
+
+def _turnover(config: SystemConfig, run: _SavedRun, run_id: str, symbols: Iterable[str]) -> float:
+    """How often the whole capital was exchanged in a year. A sale and the purchase after it count once."""
+    root = Path(config.storage.historical_data_path).resolve()
+    currencies = {name: data.currency for name, data in load_symbols(sorted(symbols), root).items()}
+    traded = 0.0
+    with closing(open_read_only(Path(config.storage.strategy_registry_db))) as connection:
+        fills = connection.execute(
+            "SELECT s.day, s.symbol, SUM(ABS(o.filled_quantity * o.fill_price)) FROM backtest_orders o "
+            "JOIN backtest_signals s ON s.run_id = o.run_id AND s.number = o.signal_number "
+            "WHERE o.run_id = ? AND s.strategy = ? AND o.filled_quantity > 0 GROUP BY s.day, s.symbol",
+            (run_id, run.strategy),
+        ).fetchall()
+        for day, symbol, value in fills:
+            # The capital on the evening before the order, or the first one there is.
+            row = connection.execute(
+                "SELECT equity FROM backtest_equity WHERE run_id = ? AND strategy = ? AND currency = ? "
+                "ORDER BY day < ? DESC, CASE WHEN day < ? THEN day END DESC, day LIMIT 1",
+                (run_id, run.strategy, currencies[symbol], day, day),
+            ).fetchone()
+            if row is None or row[0] <= 0:
+                msg = f"there is no capital in {currencies[symbol]} for {day}, so the turnover is unknown"
+                raise StrategyBacktestError(msg)
+            traded += value / row[0]
+    years = max((run.last_day - run.first_day).days, 1) / 365.25
+    return traded / 2 / years
 
 
 @dataclass(frozen=True)
 class _SavedRun:
     """What the check needs of the backtest that it made."""
 
+    strategy: str
     fingerprint: str
     initial_equity: float
     """In GBP."""
@@ -743,6 +848,7 @@ def _read_run(database: Path, run_id: str, strategy: str) -> _SavedRun:
             "SELECT exit_day FROM backtest_trades WHERE run_id = ? AND strategy = ?", (run_id, strategy)
         ).fetchall()
     return _SavedRun(
+        strategy=strategy,
         fingerprint=fingerprint,
         initial_equity=initial,
         first_day=date.fromisoformat(first),
@@ -759,12 +865,21 @@ def _store(config: SystemConfig) -> ResearchStore:
     return ResearchStore(Path(config.storage.strategy_registry_db))
 
 
-def _candidate(config: SystemConfig, name: str, version: int | None, implementations: Path) -> _Candidate:
-    """The saved version. Raises ``ValueError`` if there is none that can be used."""
+def _candidate(config: SystemConfig, request: StepRequest, implementations: Path) -> _Candidate:
+    """What the request names, as Atlas and its settings are now. Raises ``ValueError`` if it cannot be used."""
+    name, version = request.strategy, request.version
+    if request.run is not None:
+        run = _tested_in(config, request.run, name)
+        if run.version is None and version is None:
+            return _as_of_today(config, run, None, 0, implementations)
+        if version not in {None, run.version}:
+            msg = f"run {request.run} did not test version {version} of {name}"
+            raise ValueError(msg)
+        version = run.version
     stored = DefinitionStore(Path(config.storage.strategy_registry_db)).get(name, version)
     if stored is None:
         if (implementations / f"{name}.py").exists():
-            msg = f"{name} is written as code. Only a strategy built from components can be searched and checked"
+            msg = f"{name} is written as code. Say with --run which backtest tested it"
         elif version is None:
             msg = f"there is no strategy {name}"
         else:
@@ -779,21 +894,55 @@ def _candidate(config: SystemConfig, name: str, version: int | None, implementat
     run = StrategyRun(
         name=name,
         file=stored.file,
+        version=stored.version,
         symbol=stored.symbol,
         schedule=draft.schedule,
         parameters=dict(stored.definition),
     )
+    return _as_of_today(config, run, stored, draft.definition.bars_needed, implementations)
+
+
+def _as_of_today(
+    config: SystemConfig, run: StrategyRun, stored: StoredDefinition | None, bars_needed: int, implementations: Path
+) -> _Candidate:
     try:
-        source = source_reader(implementations)(run)
-        form = tested_form(run, source, config)
+        form = tested_form(run, source_reader(implementations)(run), config)
     except StrategyBacktestError as exc:
         raise ValueError(str(exc)) from exc
-    return _Candidate(stored, draft, source, form.fingerprint, form.code_hash)
+    return _Candidate(run, form, stored, bars_needed)
+
+
+def _searchable(config: SystemConfig, request: StepRequest, implementations: Path) -> _Candidate:
+    """As ``_candidate()``, for a step that tries other numbers."""
+    candidate = _candidate(config, request, implementations)
+    if candidate.stored is None:
+        msg = f"{candidate.name} is written as code. Only a strategy built from components can be searched"
+        raise ValueError(msg)
+    return candidate
+
+
+def _tested_in(config: SystemConfig, run_id: str, strategy: str) -> StrategyRun:
+    """The entry of *strategy* in a finished backtest, with full weight. Raises ``ValueError``."""
+    database = Path(config.storage.strategy_registry_db)
+    rows: list[tuple[str]] = []
+    if database.exists():
+        with closing(open_read_only(database)) as connection:
+            if connection.execute("SELECT 1 FROM sqlite_master WHERE name = 'backtest_runs'").fetchone():
+                rows = connection.execute(
+                    "SELECT request FROM backtest_runs WHERE run_id = ? AND status = 'finished' AND release_id IS NULL",
+                    (run_id,),
+                ).fetchall()
+    for (text,) in rows:
+        for item in json.loads(text)["strategies"]:
+            if item["name"] == strategy:
+                return StrategyRun.model_validate(item | {"weight": 1.0, "combinations_tried": 1})
+    msg = f"there is no finished backtest {run_id} of {strategy}"
+    raise ValueError(msg)
 
 
 def _combinations(candidate: _Candidate, ranges: Sequence[Range]) -> tuple[list[_Combination], int]:
     """Every combination that the strategy accepts, and how many it refuses. Raises ``ValueError``."""
-    definition = dict(candidate.stored.definition)
+    definition = dict(candidate.run.parameters)
     if problems := check_ranges(definition, ranges):
         msg = "; ".join(f"{item['field']}: {item['text']}" for item in problems)
         raise ValueError(msg)
@@ -803,8 +952,8 @@ def _combinations(candidate: _Candidate, ranges: Sequence[Range]) -> tuple[list[
         draft, _ = check_draft(
             {
                 "definition": with_numbers(definition, ranges, setting),
-                "symbol": candidate.draft.symbol,
-                "schedule": candidate.draft.schedule,
+                "symbol": candidate.run.symbol,
+                "schedule": candidate.run.schedule,
             }
         )
         if draft is None:
@@ -835,7 +984,7 @@ def _start_of(request: StepRequest) -> date:
 
 def _bars(config: SystemConfig, candidate: _Candidate, provider: str) -> dict[str, StoredSymbol]:
     root = provider_root(Path(config.storage.historical_data_path).resolve(), provider)
-    return load_symbols(sorted(set(candidate.symbols)), root)
+    return load_symbols(sorted(candidate.symbols), root)
 
 
 def _develop_plan(
@@ -850,12 +999,12 @@ def _develop_plan(
 ) -> RunPlan:
     """The run over all days to develop from *start*, which says on which days the tries can trade."""
     request = StrategyBacktestRequest(
-        strategies=[candidate.run(combination.parameters)], start=start, provider=provider, develop=True
+        strategies=[candidate.with_parameters(combination.parameters)], start=start, provider=provider, develop=True
     )
     return plan_run(
         request,
         config,
-        lambda _run: candidate.source,
+        lambda _run: candidate.form.source,
         rates,
         load=lambda names, _root: {name: symbols[name] for name in names},
         first_unseen=first_unseen,
@@ -872,11 +1021,11 @@ def _setup(
     return Setup(
         config=config,
         strategy=candidate.name,
-        file=candidate.stored.file,
-        symbol=candidate.draft.symbol,
-        schedule=candidate.draft.schedule,
-        source=candidate.source,
-        code_hash=candidate.code_hash,
+        file=candidate.run.file or candidate.name,
+        symbol=candidate.run.symbol,
+        schedule=candidate.run.schedule,
+        source=candidate.form.source,
+        code_hash=candidate.form.code_hash,
         provider=provider,
         symbols=symbols,
         rates=rates,
@@ -927,12 +1076,12 @@ def _begin(
     return store.begin(
         NewStep(
             strategy=candidate.name,
-            version=candidate.stored.version,
+            version=candidate.run.version,
             step=step,
-            fingerprint=candidate.fingerprint,
-            parameters=candidate.stored.definition,
-            symbol=candidate.stored.symbol,
-            schedule=candidate.stored.schedule,
+            fingerprint=candidate.form.fingerprint,
+            parameters=candidate.run.parameters,
+            symbol=candidate.run.symbol,
+            schedule=candidate.run.schedule,
             provider=request.provider,
             start=start,
             settings=run_settings(config),

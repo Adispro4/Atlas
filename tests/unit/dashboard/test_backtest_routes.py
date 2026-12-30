@@ -674,3 +674,76 @@ def test_the_job_page_links_to_the_result(client: TestClient, dashboard: Dashboa
     with dashboard.database.connect() as connection:
         connection.execute("UPDATE jobs SET run_id = '0123456789ab' WHERE id = ?", (job.id,))
     assert 'href="/backtests/0123456789ab"' in client.get(f"/runs/{job.id}").text
+
+
+# ── Beside holding (R80) ─────────────────────────────────────────────────
+
+
+def test_a_result_stands_beside_holding_and_cash(client: TestClient, dashboard: Dashboard, folder: Folder) -> None:
+    run_id = run(folder, buyer(), label="one")
+    for currency in ("GBP", "USD"):
+        dashboard.database.set_setting("currency", currency)
+        stored = BacktestStore(folder.database).holding_figures(run_id, currency)[""]
+        page = text_of(client.get(f"/backtests/{run_id}"))
+        assert "Beside holding" in page
+        assert "buyer Holding AAA Cash at 4%" in page
+        assert f"{stored['holding']['total_return']:.2%}".lstrip("-") in page
+        assert "Dividends are not counted" in page
+        curves = client.get(f"/backtests/{run_id}/curves").json()
+        assert set(curves["holding"]) == {"", "buyer"}
+        assert curves["holding"][""]["name"] == "Holding AAA"
+        held = BacktestStore(folder.database).holding(run_id, currency)[""]
+        assert len(curves["holding"][""]["profit"]) == len(curves["days"]) == len(held)
+    assert "Holding AAA" in client.get(f"/parts/backtests/{run_id}/equity").text
+
+
+def test_several_strategies_are_held_in_their_weights(client: TestClient, folder: Folder) -> None:
+    run_id = run(folder, buyer(weight=0.5), buyer(name="pair", symbol="", weight=0.25))
+
+    page = client.get(f"/backtests/{run_id}").text
+
+    assert "Holding in the same weights" in page
+    assert "Holding all 2 in equal parts" in page
+    assert 'data-scope="buyer" hidden' in page
+    assert 'data-scope="">' in page
+
+
+def test_one_strategy_with_a_part_of_the_money_says_so(client: TestClient, folder: Folder) -> None:
+    run_id = run(folder, buyer(weight=0.5))
+    assert "Holding AAA with 50%, the rest in money" in client.get(f"/backtests/{run_id}").text
+
+
+@pytest.mark.parametrize(
+    ("factor", "expected"), [(3.0, "It made less than holding AAA."), (0.5, None)], ids=["more", "less"]
+)
+def test_the_warning_shows_only_for_a_result_below_holding(
+    client: TestClient, folder: Folder, factor: float, expected: str | None
+) -> None:
+    run_id = run(folder, buyer())
+    stored = BacktestStore(folder.database).run(run_id)
+    assert stored is not None
+    own = stored.metrics["GBP"]["total_return"]
+    held = json.dumps({"total_return": own + abs(own) * (factor - 1), "cagr": 0.1, "sharpe": 1, "max_drawdown": -0.99})
+    with closing(sqlite3.connect(folder.database)) as connection, connection:
+        connection.execute("UPDATE backtest_holding_figures SET holding = ?", (held,))
+
+    page = client.get(f"/backtests/{run_id}").text
+
+    if expected is None:
+        assert "It made less than" not in page
+    else:
+        assert f"{expected} Its largest drawdown was smaller." in page
+
+
+def test_an_older_run_says_that_it_has_no_comparison(client: TestClient, folder: Folder) -> None:
+    run_id = run(folder, buyer())
+    with closing(sqlite3.connect(folder.database)) as connection, connection:
+        connection.execute("DROP TABLE backtest_holding")
+        connection.execute("DROP TABLE backtest_holding_figures")
+
+    page = client.get(f"/backtests/{run_id}")
+
+    assert page.status_code == 200
+    assert "This run was saved without the comparison with holding." in page.text
+    assert client.get(f"/backtests/{run_id}/curves").json()["holding"] == {}
+    assert client.get(f"/parts/backtests/{run_id}/equity").status_code == 200

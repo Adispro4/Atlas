@@ -289,6 +289,7 @@ Decomposed into 5 cohesive subpackages plus 2 cross-cutting root modules. The ro
 | `research_steps.py` | Search, walk-forward and the check on unseen data for one saved version of a strategy |
 | `tries.py` | Runs many combinations of numbers at once, in several processes |
 | `references.py` | Repeats the reference runs |
+| `holding.py` | What holding the same funds, or cash, would have been worth on the days of a backtest |
 | `promotion.py` | What a strategy needs before it trades on paper, promotion, recheck and retirement of releases |
 | `sessions.py` | Sessions of the US stock exchanges, from `exchange_calendars` |
 | `portfolio_simulator.py` | RealTest-inspired bar-by-bar portfolio simulation with ranking |

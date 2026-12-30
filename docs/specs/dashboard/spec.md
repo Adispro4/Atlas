@@ -530,11 +530,20 @@ A component is one entry in `components.py` with its fields, limits, help text a
 - **Which versions need a search and walk-forward (R71).** As soon as a search of the strategy, or of the one it was copied from, has finished, every version needs a search that covers it: the same definition apart from the ranged numbers, with its numbers among the tried ones. The flag of a version is what `judge()` says about its own numbers in that search, so typing the numbers in changes nothing.
 - **Walk-forward (R96).** Five windows on the days to develop. In each one, all combinations of the covering search run on the tuning window, `choose()` picks, and the pick runs on the test window. A pick with a flag still runs, because the window measures how the way of choosing works. Each run starts without a position and gets the earlier bars that it needs. Without a search the version itself runs on the same test windows. The daily returns of the test windows are kept in `research_days`, and the numbers chosen in each window in the result.
 - **Check on unseen data (step 4).** One backtest of the version, with full weight, from the start of its period to the newest day, on IBKR's prices. It is a normal saved run, and the one that a release is made from. The unseen days are cut out of it. The step stores the score over the returns of the test windows and the unseen days, the closed trades in both, the return of the unseen days, the number of versions that were tested, and the mark. A version that was opened on this data stays open: its result pages show the whole period.
-- **Promotion** reads the steps of the exact fingerprint: covering search without a flag, walk-forward, and the check, passed. It replaces today's refusal of every strategy with ranges. The steps must have run with today's costs.
+- **Promotion** begins at the newest check of the exact fingerprint and goes back: the check must have passed, the walk-forward is the one that it scored, and the search is the one whose ranges that walk-forward used. The numbers must have no flag in that search. All of them must have run with today's costs, and the search with today's code and settings, because the fingerprint already says so for the other two. The marks are those of the config on the day of promotion. Only the run that the check made can be promoted. It replaces today's refusal of every strategy with ranges.
+- **A strategy written as code** takes the same walk-forward and check, with `--run ID` for the backtest that tested it, and cannot be searched. So there is one gate for all, and no way around it.
 - **Commands.** `research.py ranges NAME`, `step search | walk-forward | check NAME`, `steps NAME`. `step search --estimate` runs one combination, and says how many there are and how long all take. All answer with JSON lines as `strategy-backtest` does, can be stopped, and exit with the same codes.
 - **Provider (R90).** A request has `provider`, `ibkr` by default. Searches, walk-forward and backtests may use another one, and then all symbols and none of the exchange rates come from it. The check refuses anything but `ibkr`.
 
 **Design of the comparison with holding (R80).** For the days of a result: the traded symbol bought with everything at the first open and held, or the symbols of a list in equal parts, in the currency of the switch, without costs, beside cash at `backtest.cash_rate_pct`. It is worked out from the stored prices by `src/backtest/holding.py` when a run is saved, and stored with it, so that a later change of prices does not alter it.
+
+- For each strategy: its traded symbols, not those that it only reads. For the whole portfolio: each strategy's weight in the holding of that strategy, and the rest as money without interest.
+- Bought at the open of the first day in parts of shares. A symbol without a bar on that day is bought at its first later open, and its part is money until then. A day without a bar keeps the last close. Prices are changed into pounds or dollars at the rate of each day, as the backtest does.
+- Table `backtest_holding`: run, strategy (empty for the portfolio), day, currency, value. The figures (return, Sharpe, largest drawdown) are calculated from it with the function of the strategy's own figures. Those of the whole run are kept in `backtest_holding_figures`, because the pages cannot call that function. `period_figures()` gives those of any part of the period, such as the unseen days.
+- Cash grows by the calendar days at `backtest.cash_rate_pct` a year. It has no Sharpe ratio, because it does not swing.
+- Not for the tries of a search, which save no run, and not for `replay`. A repeated run is not compared by it, because it follows from the prices alone.
+- The pages say that dividends are not counted, on either side.
+- The warning: "It made less than holding KO", with whether its largest drawdown was smaller. A lower return with much smaller falls can still be a good strategy, so it is a warning and no pass mark.
 
 **Design of the signals that would differ (R90).** The comparison of two providers gets the choice of a saved strategy. `research.py signal-differences NAME --providers A,B` works out for both, over the days they share, on which days each rule was true (the calculation of the preview) and lists the days on which they differ.
 
@@ -602,9 +611,9 @@ It is merged into `SystemConfig` at load, so the code behind it keeps reading `e
 - [x] 8. `[sonnet]` Import by provider, prices kept apart, comparison of providers. R88 to R90. Then the Data and Strategies pages, preview on the chart. R9, R14, R58
 - [x] 9. `[sonnet]` New backtest and Result pages. R10, R11, R67, R68
 - [x] 10. `[sonnet]` Compare and reference runs. R12
-- [x] 11. `[opus]` Candidate and fingerprint through all steps, search and walk-forward on the live rules. An error here would falsify every later result. R64, R70, R71, R84, R96. *Built for strategies made in the builder. Promotion reads the steps with task 12*
+- [x] 11. `[opus]` Candidate and fingerprint through all steps, search and walk-forward on the live rules. An error here would falsify every later result. R64, R70, R71, R84, R96
 - [ ] 11a. `[sonnet]` The other single steps, the full cycle, and their pages. R13, R85 to R87, R95, R96
-- [ ] 12. `[opus]` Confidence score, overfitting flag, comparison with holding the fund. They decide what may trade. R76, R77, R80
+- [x] 12. `[opus]` Confidence score, overfitting flag, comparison with holding the fund. They decide what may trade. R76, R77, R80
 - [ ] 13. `[sonnet]` The path of section 7 on the Strategies page, criteria from the config, strategies set aside. R69, R74
 - [ ] 14. `[opus]` End to end in a browser, review. **Adam can build, test and compare strategies from here on**
 

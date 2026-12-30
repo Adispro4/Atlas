@@ -72,6 +72,33 @@
     </dl>
   </section>
 
+  {% if not repeat_of_release %}
+  <section class="card" id="beside-holding">
+    <header class="card-head"><h2>Beside holding</h2></header>
+    {% for table in beside %}
+    <div data-scope="{{ table.scope }}"{% if not loop.first %} hidden{% endif %}>
+      {% if table.warning %}<p class="notice">{{ table.warning }}</p>{% endif %}
+      <div class="table-box" tabindex="0" role="region" aria-label="{{ table.columns[0] }} beside holding and cash">
+        <table class="beside">
+          <thead><tr><td></td>{% for name in table.columns %}<th scope="col" class="num">{{ name }}</th>{% endfor %}</tr></thead>
+          <tbody>
+            {% for label, values in table.rows %}
+            <tr><th scope="row">{{ label }}</th>{% for value in values %}<td class="num">{{ value }}</td>{% endfor %}</tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+    </div>
+    {% endfor %}
+    {% if beside %}
+    {% if beside | length > 1 %}<p class="muted">Press the name of a strategy under the chart to see it here instead of the portfolio.</p>{% endif %}
+    <p class="muted">Dividends are not counted, for the strategy or for holding. Holding has no costs. Cash does not swing, so it has no Sharpe ratio.</p>
+    {% else %}
+    <p class="muted">This run was saved without the comparison with holding. Run it again to get it.</p>
+    {% endif %}
+  </section>
+  {% endif %}
+
   <section class="card">
     <header class="card-head">
       <h2>Equity</h2>
@@ -83,6 +110,7 @@
     <div id="curves" class="plot plot-curves" data-from="/backtests/{{ run.run_id }}/curves" role="img"
          aria-label="Equity curve of the portfolio with its drawdown below. The values are in the table under the chart."></div>
     <p id="curves-note" class="muted">Loading the chart.</p>
+    <div id="curve-legend" class="legend"></div>
     <div id="curve-keys" class="keys" role="group" aria-label="Show a strategy"></div>
     <details id="equity-values">
       <summary hx-get="/parts/backtests/{{ run.run_id }}/equity" hx-target="#equity-table" hx-swap="outerHTML" hx-trigger="click once">Show the values as a table</summary>

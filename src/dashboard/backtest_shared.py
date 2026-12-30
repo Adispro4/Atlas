@@ -23,7 +23,6 @@ if TYPE_CHECKING:
 
 
 __all__: list[str] = [
-    "BUILT_FILES",
     "STATUS_WORDS",
     "backtest_store",
     "cost_lines",
@@ -41,9 +40,6 @@ __all__: list[str] = [
     "share_words",
     "version_words",
 ]
-
-BUILT_FILES = frozenset({"built_single", "built_ranked"})
-"""The strategy files of the strategies that the builder makes."""
 
 
 STATUS_WORDS = {

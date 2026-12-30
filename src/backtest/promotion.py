@@ -10,12 +10,15 @@ import json
 import secrets
 import sqlite3
 from contextlib import closing
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from src.backtest.research_rules import mark_of
+from src.backtest.research_steps import evidence, flags_of, needs_search, same_costs, shortcomings
 from src.backtest.strategy_runs import repeat_run
 from src.core.const import NAME_MAX_LENGTH, NAME_PATTERN
+from src.core.definitions import BUILT_FILES
 from src.core.errors import StrategyBacktestError
 from src.core.releases import (
     Release,
@@ -27,10 +30,12 @@ from src.core.releases import (
     shared_code_hash,
     what_is_open,
 )
+from src.core.research_store import ResearchStore
 from src.strategy.validation_gate import validate_strategy_source
 
 
 if TYPE_CHECKING:
+    from src.backtest.research_steps import Evidence
     from src.core.config import SystemConfig
 
 
@@ -39,6 +44,8 @@ __all__: list[str] = ["Stage", "check_stages", "promote", "recheck", "retire"]
 _ADHOC_MARK = "Auto-generated strategy from ad-hoc backtest config"
 _SEARCH_TABLES = ("strategies", "pipeline_runs", "walk_forward_results")
 """Tables of the older engines that show that a strategy's parameters were searched."""
+
+_STEP_WORDS = {"search": "the search", "walk_forward": "the walk-forward", "check": "the check on unseen data"}
 
 
 @dataclass(frozen=True)
@@ -67,8 +74,8 @@ class _Run:
     request: dict[str, Any]
     versions: int
     """Different forms of the strategy that have a finished backtest."""
-    searched: bool
-    """Whether its parameters were searched over ranges at any time."""
+    searched_before: bool
+    """Whether an older engine, or a request that says so, searched the parameters of a strategy written as code."""
 
 
 def check_stages(config: SystemConfig, run_id: str, strategy: str) -> list[Stage]:
@@ -212,17 +219,97 @@ def _stages(config: SystemConfig, run: _Run) -> list[Stage]:
             if foreign
             else "IBKR's prices",
         ),
+        *_research_stages(config, run, form),
+    ]
+
+
+def _research_stages(config: SystemConfig, run: _Run, form: TestedForm) -> list[Stage]:
+    """The steps of research that led to exactly this form (R71, R76, R77, R84).
+
+    The run must be the one that the check made. The check must have taken the
+    walk-forward of this form, and that one its ranges from the search, so that
+    no step can come from other numbers, other rules or other costs.
+    """
+    store = ResearchStore(Path(config.storage.strategy_registry_db))
+    found = evidence(store, form)
+    older = [step for step in found.steps if not same_costs(step, config)]
+    if older:
+        names = " and ".join(_STEP_WORDS[step.step] for step in older)
+        costs = f"{names} ran with other costs than those of today. Run the steps again"
+    else:
+        costs = None
+    return [
+        _search_stage(config, store, run, form, found),
+        _walk_stage(found, form, searched=needs_search(store, form.strategy)),
+        _check_stage(config, run, form, found),
         Stage(
-            "walk-forward",
-            passed=not run.searched,
-            value="searched" if run.searched else "no search",
+            "costs",
+            passed=costs is None,
+            value=None,
             mark=None,
-            text="its parameters were searched over ranges, so it needs a walk-forward test on the rules of live "
-            "trading, which is not built yet"
-            if run.searched
-            else "not needed, because no ranges of parameters were searched",
+            text=costs or "commissions and slippage are those of the steps",
         ),
     ]
+
+
+def _search_stage(config: SystemConfig, store: ResearchStore, run: _Run, form: TestedForm, found: Evidence) -> Stage:
+    """No flag for luck, if numbers of the strategy were ever tried over ranges."""
+
+    def stage(problem: str | None, text: str = "", value: str | None = "searched") -> Stage:
+        return Stage("search", passed=problem is None, value=value, mark="no flag", text=problem or text)
+
+    if run.searched_before:
+        return stage(
+            "its parameters were searched by an engine that does not follow the rules of live trading. Build the "
+            "strategy from components and search there"
+        )
+    if not needs_search(store, form.strategy):
+        return stage(None, "not needed, because no ranges of numbers were tried", value="no search")
+    if found.search is None:
+        return stage("numbers of it were tried over ranges, so it needs a walk-forward with the ranges of a search")
+    as_searched = replace(form, strategy=found.search.strategy, parameters=found.search.parameters)
+    if as_searched.fingerprint != found.search.fingerprint:
+        return stage(
+            f"the code or a setting of Atlas that decides trades has changed since search {found.search.step_id}. "
+            "Search again"
+        )
+    if flags := flags_of(store, found.search, form.parameters, config):
+        return stage(f"its numbers look like luck in search {found.search.step_id}: {'; '.join(flags)}")
+    return stage(None, f"search {found.search.step_id} shows no sign of luck")
+
+
+def _walk_stage(found: Evidence, form: TestedForm, *, searched: bool) -> Stage:
+    passed = found.walk is not None and (found.search is not None or not searched)
+    return Stage(
+        "walk-forward",
+        passed=passed,
+        value=None if found.walk is None else found.walk.step_id,
+        mark=None,
+        text=f"step {found.walk.step_id}"
+        if found.walk is not None and passed
+        else f"there is no finished walk-forward of exactly this form{' with the ranges of its search' if searched else ''}. "
+        f"Run `research.py step walk-forward {form.strategy}`",
+    )
+
+
+def _check_stage(config: SystemConfig, run: _Run, form: TestedForm, found: Evidence) -> Stage:
+    """The score over all unseen days, and money made on the last ones."""
+    check = found.check
+
+    def stage(problem: str | None, value: float | None = None, mark: float | None = None) -> Stage:
+        return Stage("unseen data", passed=problem is None, value=value, mark=mark, text=problem or "it passed")
+
+    if check is None or check.result is None:
+        return stage(
+            f"there is no finished check on unseen data of exactly this form. Run `research.py step check {form.strategy}`"
+        )
+    score = check.result["score"]
+    mark = mark_of(check.result["versions"], config.backtest.least_confidence)
+    if problems := shortcomings(check.result, config):
+        return stage(f"the check on unseen data did not pass: {' '.join(problems)}", score, mark)
+    if check.run_id != run.run_id:
+        return stage(f"run {run.run_id} is not the one of the check. Promote run {check.run_id}", score, mark)
+    return stage(None, score, mark)
 
 
 def _problem_with_source(form: TestedForm) -> str | None:
@@ -288,7 +375,7 @@ def _read_run(config: SystemConfig, run_id: str, strategy: str) -> _Run:
         providers={s: p for s, p in providers.items() if form and s in {*form.symbols, *form.extra_symbols}},
         request=request,
         versions=versions,
-        searched=searched or item.get("combinations_tried", 1) > 1,
+        searched_before=item.get("file") not in BUILT_FILES and (searched or item.get("combinations_tried", 1) > 1),
     )
 
 

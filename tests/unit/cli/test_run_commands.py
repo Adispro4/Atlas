@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import json
 import logging
+import sqlite3
 import sys
+from contextlib import closing
 from typing import TYPE_CHECKING, Any
 
 import pytest
@@ -105,6 +107,25 @@ def test_show_holds_what_the_result_page_shows(command: Callable[..., Command], 
     assert "signals" not in answer
     _, answer = command("runs", "show", run_id, "--signals")
     assert any(signal["orders"] for signal in answer["signals"])
+
+
+def test_show_holds_holding_and_cash_and_null_for_an_older_run(command: Callable[..., Command], folder: Folder) -> None:
+    run_id, _ = folder.run(buyer(weight=0.5))
+
+    _, answer = command("runs", "show", run_id)
+
+    assert set(answer["holding"]) == {"GBP", "USD"}
+    assert set(answer["holding"]["GBP"]["strategies"]) == {"buyer"}
+    assert set(answer["holding"]["GBP"]["portfolio"]) == {"total_return", "cagr", "sharpe", "max_drawdown"}
+    assert answer["cash"]["rate_pct"] == 4.0
+    assert answer["cash"]["USD"]["total_return"] > 0
+
+    with closing(sqlite3.connect(folder.database)) as connection, connection:
+        connection.execute("DROP TABLE backtest_holding_figures")
+    code, answer = command("runs", "show", run_id)
+
+    assert code == 0
+    assert (answer["holding"], answer["cash"]) == (None, None)
 
 
 def test_compare_answers_with_the_differences(command: Callable[..., Command], folder: Folder) -> None:

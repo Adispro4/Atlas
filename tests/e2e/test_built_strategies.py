@@ -24,6 +24,7 @@ from src.data.historical.metadata import MetadataIndex
 from src.data.historical.parquet_store import ParquetStore
 from src.execution.orders import position_changes
 from tests.e2e import test_backtest_matches_live as matches
+from tests.passed_steps import pass_steps
 from tests.unit.strategy.built import CLOSE, above, below, number, ranked, side, single
 
 
@@ -238,6 +239,7 @@ def test_what_was_built_trades_as_it_was_tested(harness: Harness, research: Rese
         assert research("define", "save", str(path))["version"] == 1
         tested = research("strategy-backtest", "--strategy", name, "--start", "20260803", "--json")
         assert tested["kind"] == "finished", tested
+        pass_steps(Path(harness.config["storage"]["strategy_registry_db"]), tested["run_id"], name)
         research("promote", "--run", tested["run_id"], "--strategy", name, "--json")
     # What is built after the test must change nothing.
     changed = DRAFTS["weekly"] | {"definition": single("weekly", long=side(above(CLOSE, number(9999))))}

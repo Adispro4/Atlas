@@ -160,6 +160,7 @@ def _show(args: argparse.Namespace, database: Path) -> dict[str, Any]:
         ],
         "symbols": _without_run(store.symbols(run.run_id)),
         "figures": figures,
+        **_comparison(store, run),
         "trades": _without_run(trades),
         "reference": None if reference is None else asdict(reference),
     }
@@ -167,6 +168,23 @@ def _show(args: argparse.Namespace, database: Path) -> dict[str, Any]:
         signals, _ = store.signals(run.run_id, "", 1, _ALL_SIGNALS)
         answer["signals"] = [{**row, "orders": _without_run(row["orders"])} for row in _without_run(signals)]
     return answer
+
+
+def _comparison(store: BacktestStore, run: Run) -> dict[str, Any]:
+    """``holding`` by currency, and ``cash``. Both are ``None`` for a run saved without them."""
+    holding: dict[str, Any] = {}
+    cash: dict[str, Any] = {}
+    for currency in _CURRENCIES:
+        found = store.holding_figures(run.run_id, currency)
+        if "" in found:
+            holding[currency] = {
+                "portfolio": found[""]["holding"],
+                "strategies": {name: item["holding"] for name, item in found.items() if name},
+            }
+            cash[currency] = found[""]["cash"]
+    if not holding:
+        return {"holding": None, "cash": None}
+    return {"holding": holding, "cash": {"rate_pct": run.settings["backtest"]["cash_rate_pct"], **cash}}
 
 
 def _compare(args: argparse.Namespace, database: Path) -> dict[str, Any]:

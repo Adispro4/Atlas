@@ -26,11 +26,10 @@ from starlette.responses import Response
 from src.core.bar_checks import usable_bars
 from src.core.config import TransactionCostConfig
 from src.core.const import EXTRA_BARS, SYMBOL_PATTERN
-from src.core.definitions import DefinitionStore, StoredDefinition
+from src.core.definitions import BUILT_FILES, DefinitionStore, StoredDefinition
 from src.core.research_store import ResearchPeriods, first_unseen_day
 from src.dashboard.actions import ActionRefused, request_info
 from src.dashboard.backtest_shared import (
-    BUILT_FILES,
     backtest_store,
     cost_lines,
     day_words,

@@ -6,6 +6,8 @@ import json
 import shutil
 import sqlite3
 from datetime import UTC, date, datetime
+from decimal import Decimal
+from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any
 
 import pandas as pd
@@ -14,8 +16,22 @@ import time_machine
 from pydantic import ValidationError
 
 from src.backtest.sessions import us_sessions
-from src.backtest.strategy_runs import RunEvent, RunStore, StrategyBacktestRequest, StrategyRun, run_backtest
+from src.backtest.strategy_runs import (
+    RunEvent,
+    RunStore,
+    StrategyBacktestRequest,
+    StrategyRun,
+    period_figures,
+    repeat_run,
+    replay_release,
+    run_backtest,
+)
+from src.backtest.strategy_runs import (
+    tested_form as form_of,
+)
+from src.core.backtest_results import BacktestStore
 from src.core.config import SystemConfig
+from src.core.traded_past import DayTerms, TradedPast
 from src.data.historical.accepted_jumps import accept_jump
 from src.data.historical.metadata import MetadataIndex
 from src.data.historical.parquet_store import ParquetStore
@@ -489,3 +505,133 @@ def test_the_class_must_have_the_name_of_its_file(folder: Folder) -> None:
 
     assert ended == "failed"
     assert "calls itself buyer, not other" in folder.one("error", run_id)
+
+
+# ── Holding and cash (R80) ───────────────────────────────────────────────
+
+
+def _comparison_rows(folder: Folder, run_id: str) -> int:
+    return sum(
+        folder.rows(f"SELECT COUNT(*) FROM {table} WHERE run_id = ?", run_id)[0][0]  # noqa: S608
+        for table in ("backtest_holding", "backtest_holding_figures")
+    )
+
+
+@pytest.mark.parametrize("currency", ["GBP", "USD"])
+def test_holding_is_saved_from_the_stored_prices_and_rates(folder: Folder, currency: str) -> None:
+    run_id, ended = folder.run(buyer(weight=0.5))
+    assert ended == "finished"
+
+    store = BacktestStore(folder.database)
+    equity = store.equity(run_id, currency)
+    holding = store.holding(run_id, currency)
+    days = [row["day"] for row in equity[""]]
+    assert [row["day"] for row in holding[""]] == [row["day"] for row in holding["buyer"]] == days
+    run = store.run(run_id)
+    assert run is not None
+    capital = run.metrics[currency]["start_equity"]
+
+    bars = folder.store.read("AAA", "STK", "1 day")
+    pounds = folder.store.read("GBP.USD", "CASH", "1 day")
+    assert bars is not None
+    assert pounds is not None
+    first, last = pd.Timestamp(days[0], tz="UTC"), pd.Timestamp(days[-1], tz="UTC")
+    # The prices are in dollars.
+    rate_first, rate_last = (1.0, 1.0) if currency == "USD" else (1 / pounds.close[first], 1 / pounds.close[last])
+    shares = capital / 2 / (bars.open[first] * rate_first)
+    assert holding["buyer"][-1]["value"] == pytest.approx(shares * bars.close[last] * rate_last)
+    assert holding[""][-1]["value"] == pytest.approx(capital / 2 + holding["buyer"][-1]["value"])
+
+    figures = store.holding_figures(run_id, currency)
+    assert figures[""]["holding"]["total_return"] == pytest.approx(holding[""][-1]["value"] / capital - 1)
+    elapsed = (date.fromisoformat(days[-1]) - date.fromisoformat(days[0])).days + 1
+    assert figures[""]["cash"]["total_return"] == pytest.approx(1.04 ** (elapsed / 365) - 1)
+    assert figures[""]["cash"]["max_drawdown"] == 0
+    assert figures[""]["cash"]["sharpe"] is None
+    assert set(figures) == {"", "buyer"}
+
+
+def test_a_part_of_the_period_is_measured_from_the_close_before_it(folder: Folder) -> None:
+    run_id, _ = folder.run(buyer())
+    store = BacktestStore(folder.database)
+    held = store.holding(run_id, "GBP")[""]
+    own = store.equity(run_id, "GBP")[""]
+    days = [date.fromisoformat(row["day"]) for row in held]
+
+    part = period_figures(folder.database, run_id, "GBP", days[3], days[6])
+    whole = period_figures(folder.database, run_id, "GBP", days[0], days[-1])
+    one_day = period_figures(folder.database, run_id, "GBP", days[0], days[0], "buyer")
+
+    assert part is not None
+    assert whole is not None
+    assert one_day is not None
+    assert part["holding"]["total_return"] == pytest.approx(held[6]["value"] / held[2]["value"] - 1)
+    assert part["strategy"]["total_return"] == pytest.approx(own[6]["equity"] / own[2]["equity"] - 1)
+    assert part["cash"]["total_return"] == pytest.approx(1.04 ** ((days[6] - days[2]).days / 365) - 1)
+    stored = store.holding_figures(run_id, "GBP")[""]
+    assert whole["holding"] == pytest.approx(stored["holding"])
+    assert whole["cash"] == pytest.approx(stored["cash"])
+    run = store.run(run_id)
+    assert run is not None
+    assert whole["strategy"]["total_return"] == pytest.approx(run.metrics["GBP"]["total_return"])
+    assert whole["strategy"]["sharpe"] == pytest.approx(run.metrics["GBP"]["sharpe"])
+    assert one_day["holding"]["sharpe"] is None
+    with pytest.raises(ValueError, match="no day from"):
+        period_figures(folder.database, run_id, "GBP", date(2030, 1, 1), date(2030, 2, 1))
+    assert period_figures(folder.database, "0" * 12, "GBP", days[0], days[-1]) is None
+
+
+def test_a_run_without_the_tables_has_no_comparison(folder: Folder) -> None:
+    run_id, _ = folder.run(buyer())
+    connection = sqlite3.connect(folder.database)
+    with connection:
+        connection.execute("DROP TABLE backtest_holding")
+        connection.execute("DROP TABLE backtest_holding_figures")
+    connection.close()
+
+    store = BacktestStore(folder.database)
+    assert store.holding(run_id, "GBP") == {}
+    assert store.holding_figures(run_id, "GBP") == {}
+    assert period_figures(folder.database, run_id, "GBP", date(2026, 2, 2), date(2026, 3, 2)) is None
+    assert repeat_run(run_id, "buyer", folder.settings()) is None
+    assert store.holding(run_id, "GBP") == {}
+
+
+def test_a_repeated_run_does_not_compare_holding(folder: Folder) -> None:
+    run_id, _ = folder.run(buyer())
+    connection = sqlite3.connect(folder.database)
+    with connection:
+        connection.execute("UPDATE backtest_holding SET value = value * 2")
+    connection.close()
+
+    assert repeat_run(run_id, "buyer", folder.settings()) is None
+
+
+def test_an_error_while_saving_holding_leaves_no_results(folder: Folder) -> None:
+    RunStore(folder.database)
+    connection = sqlite3.connect(folder.database)
+    with connection:
+        connection.execute(
+            "CREATE TRIGGER broken BEFORE INSERT ON backtest_holding BEGIN SELECT RAISE(ABORT, 'disk on fire'); END"
+        )
+    connection.close()
+
+    _, ended = folder.run()
+
+    assert ended == "failed"
+    assert not any(folder.results().values())
+
+
+def test_a_replay_of_a_release_saves_no_comparison(folder: Folder) -> None:
+    source = (folder.implementations / "buyer.py").read_text(encoding="utf-8")
+    release: Any = SimpleNamespace(
+        name="buyer", release_id="release-1", form=form_of(buyer(), source, folder.settings())
+    )
+    terms = DayTerms(Decimal(10000), Decimal(10000), Decimal(20000))
+    past = TradedPast(start=date(2026, 2, 2), terms={date(2026, 2, 2): terms})
+    events: list[RunEvent] = []
+
+    run_id = replay_release(release, past, folder.settings(), on_event=events.append, stop_requested=lambda: False)
+
+    assert events[-1].kind == "finished", events[-1].text
+    assert _comparison_rows(folder, run_id) == 0
