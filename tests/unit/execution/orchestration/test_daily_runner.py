@@ -14,6 +14,7 @@ from hypothesis import given
 from hypothesis import strategies as st
 
 from src.core.config import InstrumentConfig
+from src.core.const import EXTRA_BARS
 from src.core.contracts import EquityContract
 from src.core.errors import IBKRError
 from src.execution.orchestration import daily_runner, schedule
@@ -89,7 +90,7 @@ def test_strategy_runs_on_the_last_close() -> None:
     ((name, when, frame, price),) = calls
     assert (name, when.date(), price) == ("trend", LAST_SESSION, 100.0)
     assert frame.index[-1].date() == LAST_SESSION
-    assert len(frame) == 5 + daily_runner._EXTRA_BARS
+    assert len(frame) == 5 + EXTRA_BARS
     state.record_run.assert_called_once_with("trend", TODAY)
 
 

@@ -266,6 +266,9 @@ Decomposed into 5 cohesive subpackages plus 2 cross-cutting root modules. The ro
 | `_types.py` | Internal type aliases for the backtest package |
 | `monte_carlo.py` | Monte Carlo trade/equity simulation with ruin probability |
 | `walk_forward.py` | Walk-forward optimization with sliding IS/OOS windows (BT-08) |
+| `strategy_backtest.py` | Runs strategy classes over daily bars by the rules of live trading (`docs/specs/strategy-backtest/spec.md`) |
+| `daily_fills.py` | Whether and at what price an order fills on a daily bar, and what it costs. Used by `strategy_backtest.py` |
+| `simulated_account.py` | Positions, trades and equity of `strategy_backtest.py`, in each view currency |
 | `portfolio_simulator.py` | RealTest-inspired bar-by-bar portfolio simulation with ranking |
 | `trade_analysis.py` | MAE/MFE trade excursion analysis with entry-factor tagging |
 | `universe_adapter.py` | Universe strategy backtest adapter with turnover tracking (US-10) |

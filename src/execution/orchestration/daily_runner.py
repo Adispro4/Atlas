@@ -9,6 +9,7 @@ from __future__ import annotations
 import logging
 from typing import TYPE_CHECKING, Any
 
+from src.core.const import EXTRA_BARS
 from src.core.errors import IBKRError
 from src.core.waiting import sleep_or_stop
 from src.execution.orchestration import schedule as schedule_module
@@ -35,9 +36,6 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 _DOMAIN: dict[str, str] = {"domain": "[STRATEGY.EXEC]"}
-
-_EXTRA_BARS = 50
-"""Bars given to a strategy beyond its warm-up."""
 
 _RESOLVE_ATTEMPTS = 3
 _RESOLVE_RETRY_SECONDS: float = 5.0
@@ -141,7 +139,7 @@ class DailyRunner:
         """Daily bars up to the last session, or ``None`` if IBKR does not have them yet."""
         assert strategy.instrument is not None
         symbol = strategy.instrument.symbol
-        wanted = strategy.min_warmup_bars + _EXTRA_BARS
+        wanted = strategy.min_warmup_bars + EXTRA_BARS
         bars = fetched.get(symbol, [])
         if len(bars) < wanted:
             try:
@@ -175,7 +173,7 @@ class DailyRunner:
         assert strategy.instrument is not None
         newest = bars[-1]
         self._prices.update(strategy.instrument.symbol, newest["close"], newest["timestamp"])
-        frame = pd.DataFrame(bars[-(strategy.min_warmup_bars + _EXTRA_BARS) :]).set_index("timestamp")
+        frame = pd.DataFrame(bars[-(strategy.min_warmup_bars + EXTRA_BARS) :]).set_index("timestamp")
         strategy.bars_delivered = max(strategy.bars_delivered, len(frame))
         await dispatch(strategy, newest["timestamp"], frame, newest["close"])
         self._state.record_run(strategy.name, day)

@@ -1,6 +1,6 @@
 # Backtest that runs a strategy as it trades live
 
-Status: **approved by Adam on 29 December 2026** with two changes: positions close by the strategy's own closing rules and not by a zero signal (C), and nothing trades that has not been tested in exactly the same form (D, R28 to R36). Walk-forward is required after a sweep, and paper trading always comes before live (F).  No code is written yet.
+Status: **approved by Adam on 29 December 2026** with two changes: positions close by the strategy's own closing rules and not by a zero signal (C), and nothing trades that has not been tested in exactly the same form (D, R28 to R36). Walk-forward is required after a sweep, and paper trading always comes before live (F).
 Written against commit `d43fac2` on `claude/fix-live-path`. The parts that change live trading are critical: Opus plans, implements and reviews them.
 
 ## 1. Goal and scope
@@ -218,7 +218,7 @@ Capital weights are not part of a release. They change how large the trades are,
 
 - [x] 1. `[opus]` Shared rules moved to `src/core/order_rules.py`. R3, R4, R6. Rebalance orders are in `src/core/rebalance.py`
 - [x] 1b. `[opus]` `src/core/currency.py`: rates, conversion, P&L split, shared with live. Download of the daily rate GBP.USD. R37 With `research.py rates`
-- [ ] 2. `[opus]` Daily loop for single-symbol strategies. R1 to R6, R8 to R11, R15 to R17
+- [x] 2. `[opus]` Daily loop for single-symbol strategies. R1 to R6, R8 to R11, R15 to R17
 - [ ] 3. `[opus]` Universe strategies and several strategies at once. R7, R48
 - [ ] 4. `[opus]` Same-as-live test through `live.py`
 - [ ] 4b. `[opus]` Checks on daily bars, live and backtest. R40, R41

@@ -1,0 +1,600 @@
+"""Runs strategies over history the way they trade live, one session after the other.
+
+Every morning each strategy that is due decides on the last close, as
+``daily_runner.py`` does, and its orders pass the limits of the risk gate. The
+rules come from ``src/core/order_rules.py``, which live trading uses too. The
+order of the steps, and what fills on a daily bar, are defined here and in
+``daily_fills.py``. ``docs/specs/strategy-backtest/spec.md`` has the requirements.
+"""
+
+from __future__ import annotations
+
+from collections import defaultdict
+from dataclasses import dataclass, field
+from datetime import timedelta
+from decimal import Decimal
+from typing import TYPE_CHECKING
+
+import numpy as np
+import pandas as pd
+from pydantic import ValidationError
+
+from src.backtest.daily_fills import CommissionRule, DayBar, FillRule
+from src.backtest.simulated_account import Bracket, SimulatedAccount
+from src.core.config import TransactionCostConfig
+from src.core.const import EXTRA_BARS, NAME_MAX_LENGTH, NAME_PATTERN
+from src.core.errors import StrategyBacktestError
+from src.core.order_rules import (
+    brackets_fit,
+    concentration_problem,
+    derived_entry_price,
+    exit_goal,
+    extends_position,
+    is_due,
+    largest_size,
+    price_is_acceptable,
+    to_tick,
+    whole_shares,
+)
+from src.core.precision import to_execution_decimal
+from src.strategy.models import SignalOutput
+
+
+if TYPE_CHECKING:
+    from collections.abc import Callable, Mapping, Sequence
+    from datetime import date
+    from typing import Literal
+
+    from src.backtest.simulated_account import ClosedTrade, Position, StrategyDay
+    from src.core.config import SystemConfig
+    from src.core.currency import ExchangeRates
+    from src.strategy.base import BaseStrategy
+
+
+__all__: list[str] = [
+    "MissingBar",
+    "PortfolioDay",
+    "SignalRecord",
+    "SimulatedOrder",
+    "StrategyBacktestResult",
+    "StrategyBacktester",
+    "TradedStrategy",
+]
+
+_LIMITS_CURRENCY = "USD"
+"""The limits of ``config.yaml`` are in dollars until the London work (``docs/specs/london-etfs/spec.md``)."""
+
+_PRICES = ("open", "high", "low", "close")
+_RECENT_SESSIONS = 31
+_ZERO = Decimal(0)
+_ONE = Decimal(1)
+
+
+@dataclass(frozen=True)
+class TradedStrategy:
+    """A strategy as it takes part in a run."""
+
+    strategy: BaseStrategy
+    symbol: str
+    weight: float
+    schedule: Literal["daily", "weekly"] = "daily"
+    currency: str = "USD"
+    """Of the prices of *symbol*."""
+
+
+@dataclass
+class SimulatedOrder:
+    """One order and what became of it."""
+
+    action: str
+    order_type: Literal["MKT", "LMT"]
+    good_for: Literal["OPG", "DAY"]
+    """The opening auction only, or the whole day."""
+    quantity: Decimal
+    limit_price: Decimal | None = None
+    stop_price: Decimal | None = None
+    target_price: Decimal | None = None
+    refused: str | None = None
+    """Why it was not sent."""
+    filled_quantity: Decimal = _ZERO
+    fill_price: Decimal | None = None
+
+
+@dataclass
+class SignalRecord:
+    """What a strategy wanted on one morning, and what came of it, in the words of live trading."""
+
+    day: date
+    strategy: str
+    symbol: str
+    outcome: str
+    reason: str | None = None
+    signal: int | None = None
+    wanted: Decimal | None = None
+    """Signed position."""
+    last_close: Decimal | None = None
+    orders: list[SimulatedOrder] = field(default_factory=list)
+    """More than one only for a reversal: the exit, then the entry on the other side."""
+
+
+@dataclass(frozen=True)
+class PortfolioDay:
+    """The whole account at the close of a day, in one view currency."""
+
+    day: date
+    currency: str
+    equity: Decimal
+    exposure: Decimal
+    cost: Decimal
+
+
+@dataclass(frozen=True)
+class MissingBar:
+    """A session for which a symbol has no usable bar, so that it did not trade."""
+
+    symbol: str
+    day: date
+
+
+@dataclass
+class StrategyBacktestResult:
+    """Everything that a run found out."""
+
+    currencies: tuple[str, ...]
+    """The view currencies, the base currency of the account first."""
+    portfolio: list[PortfolioDay] = field(default_factory=list)
+    strategies: list[StrategyDay] = field(default_factory=list)
+    trades: list[ClosedTrade] = field(default_factory=list)
+    signals: list[SignalRecord] = field(default_factory=list)
+    open_positions: list[Position] = field(default_factory=list)
+    missing_bars: list[MissingBar] = field(default_factory=list)
+    loss_limit_day: date | None = None
+    """First day on which live would have reached the daily loss limit, judged on closes."""
+    kill_switch_day: date | None = None
+    """First day on which live would have reached the largest allowed drawdown, judged on closes."""
+    stopped: bool = False
+
+
+class StrategyBacktester:
+    """Runs strategies together on one simulated account.
+
+    *currencies* are the ones to report in, the base currency of the account
+    first. *initial_equity* is in the base currency.
+    """
+
+    def __init__(
+        self,
+        config: SystemConfig,
+        rates: ExchangeRates,
+        *,
+        initial_equity: Decimal,
+        currencies: Sequence[str] = ("GBP", "USD"),
+    ) -> None:
+        self._config = config
+        self._rates = rates
+        self._initial_equity = initial_equity
+        self._currencies = tuple(currencies)
+
+    def run(
+        self,
+        strategies: Sequence[TradedStrategy],
+        bars: Mapping[str, pd.DataFrame],
+        sessions: Sequence[date],
+        start: date,
+        on_progress: Callable[[date], bool] | None = None,
+    ) -> StrategyBacktestResult:
+        """Trade from *start* to the last of *sessions*, in the order of *strategies*.
+
+        *bars* holds the daily bars of each symbol with a UTC index, *sessions*
+        all days on which the exchange was open, also before *start*.
+        *on_progress* is called after each day and stops the run by returning ``False``.
+
+        Raises ``StrategyBacktestError`` if a strategy fails, and
+        ``MissingRateError`` if there is no exchange rate for a day.
+        """
+        _check_strategies(strategies)
+        run = _Run(self._config, self._rates, self._initial_equity, self._currencies, strategies, bars)
+        first = next((index for index, day in enumerate(sessions) if day >= start), len(sessions))
+        for index in range(first, len(sessions)):
+            run.trade_day(sessions[index], sessions[max(index - _RECENT_SESSIONS, 0) : index])
+            if on_progress is not None and not on_progress(sessions[index]):
+                run.result.stopped = True
+                break
+        run.finish()
+        return run.result
+
+
+def _check_strategies(strategies: Sequence[TradedStrategy]) -> None:
+    names = [item.strategy.name for item in strategies]
+    problems = [f"{name!r} is not a valid name" for name in names if not _is_name(name)]
+    problems += [f"{name} is listed twice" for name in sorted({name for name in names if names.count(name) > 1})]
+    problems += [
+        f"{item.strategy.name} works on {item.strategy.timeframe} bars, only '1 day' is possible"
+        for item in strategies
+        if item.strategy.timeframe != "1 day"
+    ]
+    problems += [f"the weight of {item.strategy.name} is not above 0" for item in strategies if not item.weight > 0]
+    if sum(to_execution_decimal(item.weight) for item in strategies) > 1:
+        problems.append("the weights add up to more than 1")
+    if not strategies or problems:
+        raise StrategyBacktestError("; ".join(problems) or "no strategy to run")
+
+
+def _is_name(name: str) -> bool:
+    return len(name) <= NAME_MAX_LENGTH and NAME_PATTERN.match(name) is not None
+
+
+class _Bars:
+    """The usable daily bars of one symbol."""
+
+    def __init__(self, frame: pd.DataFrame) -> None:
+        columns = frame[[*_PRICES, "volume"]].astype("float64")
+        finite = np.isfinite(columns).all(axis=1)
+        self._frame = columns[finite & (columns["close"] > 0) & (columns["volume"] >= 0)].sort_index()
+        self._frame.index = pd.DatetimeIndex(self._frame.index).as_unit("ns").rename("timestamp")
+        self._frame["synthetic"] = False
+        self.days = [stamp.date() for stamp in self._frame.index]
+        self._row = {day: row for row, day in enumerate(self.days)}
+        self._by_day = {
+            day: DayBar(day, *(to_execution_decimal(value) for value in values))
+            for day, values in zip(self.days, self._frame[list(_PRICES)].itertuples(index=False), strict=True)
+        }
+
+    def on(self, day: date) -> DayBar | None:
+        return self._by_day.get(day)
+
+    def up_to(self, day: date, count: int) -> pd.DataFrame | None:
+        """The last *count* bars, the newest of *day*. ``None`` if that day has none."""
+        row = self._row.get(day)
+        return None if row is None else self._frame.iloc[max(row + 1 - count, 0) : row + 1].copy()
+
+
+@dataclass
+class _Change:
+    """A position change that is under way on the current day."""
+
+    item: TradedStrategy
+    position: Position
+    record: SignalRecord
+    target: Decimal
+    last_close: Decimal
+    own_limit: Decimal | None
+    stop: Decimal
+    take_profit: Decimal
+    order: SimulatedOrder | None = None
+    """The order that works now."""
+
+
+class _Run:
+    """The state of one run."""
+
+    def __init__(
+        self,
+        config: SystemConfig,
+        rates: ExchangeRates,
+        initial_equity: Decimal,
+        currencies: tuple[str, ...],
+        strategies: Sequence[TradedStrategy],
+        bars: Mapping[str, pd.DataFrame],
+    ) -> None:
+        self._rates = rates
+        self._strategies = strategies
+        self._weights = {item.strategy.name: to_execution_decimal(item.weight) for item in strategies}
+        self._bars = {item.symbol: _Bars(bars[item.symbol]) for item in strategies}
+        self._currencies = currencies
+        self._base = currencies[0]
+        self._initial_equity = initial_equity
+        self._initial: dict[str, Decimal] = {}
+        self._account = SimulatedAccount([item.strategy.name for item in strategies], currencies, rates)
+        self._fills = FillRule(config.backtest.default_slippage_bps)
+        costs = config.backtest.transaction_costs.get("equities", TransactionCostConfig())
+        self._commission = CommissionRule(costs)
+        self._weekly_day = config.execution.weekly_rebalance_day
+        risk = config.risk
+        self._max_shares = Decimal(risk.per_strategy_max_contracts)
+        self._max_amounts = [
+            to_execution_decimal(risk.per_strategy_max_notional_usd),
+            to_execution_decimal(risk.max_position_size_usd),
+        ]
+        self._concentration_pct = to_execution_decimal(risk.concentration_limit_pct)
+        self._collar_pct = to_execution_decimal(risk.entry_collar_pct)
+        self._daily_loss_limit = to_execution_decimal(risk.daily_loss_limit_usd)
+        self._max_drawdown_pct = to_execution_decimal(risk.kill_switch_max_drawdown_pct)
+        self._marks: dict[str, Decimal] = {}
+        self._highest_equity = initial_equity
+        self._last_equity = initial_equity
+        self.result = StrategyBacktestResult(currencies)
+
+    # ── One day ──────────────────────────────────────────────────────────
+
+    def trade_day(self, day: date, past_sessions: Sequence[date]) -> None:
+        """Decide on the last close, fill what fills, and value everything at the close."""
+        rates_of = past_sessions[-1] if past_sessions else day - timedelta(days=1)
+        if not self._initial:
+            self._initial = {
+                view: self._rates.convert(self._initial_equity, self._base, view, rates_of) for view in self._currencies
+            }
+        changes: list[_Change] = []
+        for item in self._strategies:
+            if is_due(item.schedule, day, weekly_day=self._weekly_day, past_sessions=past_sessions):
+                change = self._decide(item, day, past_sessions, changes)
+                if change is not None:
+                    changes.append(change)
+        self._trade_at_open(day, rates_of, changes)
+        self._trade_after_open(day, changes)
+        self._value(day)
+
+    def finish(self) -> None:
+        """Hand over what the account holds."""
+        self.result.trades = self._account.trades
+        self.result.open_positions = self._account.positions
+
+    # ── Before the open ──────────────────────────────────────────────────
+
+    def _decide(
+        self, item: TradedStrategy, day: date, past_sessions: Sequence[date], changes: list[_Change]
+    ) -> _Change | None:
+        """Call the strategy and make its first order, if it wants a change."""
+        strategy = item.strategy
+        record = SignalRecord(day, strategy.name, item.symbol, "missed")
+        self.result.signals.append(record)
+        newest = past_sessions[-1] if past_sessions else None
+        frame = self._bars[item.symbol].up_to(newest, strategy.min_warmup_bars + EXTRA_BARS) if newest else None
+        if newest is None or frame is None:
+            record.reason = f"no daily bar for {newest}" if newest else "no session before this day"
+            return None
+        if len(frame) < strategy.min_warmup_bars:
+            record.reason = f"it needs {strategy.min_warmup_bars} daily bars and there are {len(frame)}"
+            return None
+        last_close = to_execution_decimal(float(frame["close"].iloc[-1]))
+        self._marks[item.symbol] = record.last_close = last_close
+        signal = _ask(strategy, frame, day)
+        record.signal = signal.signal
+        if signal.signal == 0:
+            record.outcome = "no_signal"
+            return None
+
+        position = self._account.position(strategy.name, item.symbol, item.currency)
+        record.wanted = whole_shares(to_execution_decimal(signal.signal * signal.target_position_size))
+        if record.wanted == position.quantity:
+            record.outcome = "no_delta"
+            return None
+        own_limit = signal.metadata.limit_price
+        change = _Change(
+            item=item,
+            position=position,
+            record=record,
+            target=record.wanted,
+            last_close=last_close,
+            own_limit=to_execution_decimal(own_limit) if own_limit is not None else None,
+            stop=to_tick(to_execution_decimal(signal.metadata.stop_loss_price)),
+            take_profit=to_tick(to_execution_decimal(signal.metadata.take_profit_price)),
+        )
+        if extends_position(position.quantity, change.target):
+            self._order_entry(change, newest, changes, before_open=True)
+        else:
+            quantity = exit_goal(position.quantity, change.target) - position.quantity
+            self._add_order(change, SimulatedOrder(_action(quantity), "MKT", "OPG", abs(quantity)))
+        first = record.orders[0]
+        record.outcome, record.reason = ("rejected", first.refused) if first.refused else ("submitted", None)
+        return change if change.order is not None else None
+
+    def _order_entry(self, change: _Change, rates_of: date, others: list[_Change], *, before_open: bool) -> None:
+        """Make the order that opens a position or adds to it, unless a limit refuses it."""
+        quantity = change.target - change.position.quantity
+        action = _action(quantity)
+        price = change.own_limit
+        limit = (
+            to_tick(price) if price is not None else derived_entry_price(action, change.last_close, self._collar_pct)
+        )
+        order = SimulatedOrder(
+            action=action,
+            order_type="LMT",
+            good_for="OPG" if price is None and before_open else "DAY",
+            quantity=abs(quantity),
+            limit_price=limit,
+            stop_price=change.stop,
+            target_price=change.take_profit,
+        )
+        self._check(change, order, limit, rates_of, others)
+        self._add_order(change, order)
+
+    @staticmethod
+    def _add_order(change: _Change, order: SimulatedOrder) -> None:
+        change.record.orders.append(order)
+        change.order = None if order.refused else order
+
+    def _check(
+        self, change: _Change, order: SimulatedOrder, limit: Decimal, rates_of: date, others: list[_Change]
+    ) -> None:
+        """Gates 5 to 9 of the risk gate. Shortens the order, or notes why it is refused."""
+        name, symbol, price = change.item.strategy.name, change.item.symbol, change.last_close
+        into_price = self._rates.rate(_LIMITS_CURRENCY, change.item.currency, rates_of).value
+        size = min(
+            order.quantity,
+            largest_size(
+                price, max_shares=self._max_shares, max_amounts=[amount * into_price for amount in self._max_amounts]
+            ),
+        )
+        pending: dict[tuple[str, str], Decimal] = defaultdict(Decimal)
+        for other in others:
+            if other is not change and other.order is not None and other.order.order_type == "LMT":
+                key = other.item.strategy.name, other.item.symbol
+                pending[key] += self._in_base(other.order.quantity * other.last_close, other.item.currency, rates_of)
+        value = self._in_base(size * price, change.item.currency, rates_of)
+        in_symbol = value + sum((amount for (_, other), amount in pending.items() if other == symbol), _ZERO)
+        of_strategy = value + sum((amount for (other, _), amount in pending.items() if other == name), _ZERO)
+        for position in self._account.positions:
+            held = abs(position.quantity)
+            if position.symbol == symbol:
+                in_symbol += self._in_base(held * price, position.currency, rates_of)
+            if position.strategy == name:
+                of_strategy += self._in_base(held * self._marks[position.symbol], position.currency, rates_of)
+        equity = self._equity(self._base, rates_of)
+        action = order.action
+        concentration = concentration_problem(in_symbol, equity, self._concentration_pct)
+
+        if size <= _ZERO:
+            order.refused = "truncated_to_zero"
+        elif concentration is not None:
+            order.refused = concentration
+        elif of_strategy > equity * self._weights[name]:
+            order.refused = "insufficient_capital"
+        elif not price_is_acceptable(action, limit, price, self._collar_pct / 100, at_the_open=True):
+            order.refused = "price_cap_exceeded"
+        elif whole_shares(size) <= _ZERO:
+            order.refused = "less_than_one_share"
+        elif not brackets_fit(action, limit, change.stop, change.take_profit):
+            order.refused = "invalid_bracket_prices"
+        else:
+            order.quantity = whole_shares(size)
+
+    # ── The session ──────────────────────────────────────────────────────
+
+    def _trade_at_open(self, day: date, rates_of: date, changes: list[_Change]) -> None:
+        bars = {symbol: bars.on(day) for symbol, bars in self._bars.items()}
+        for symbol, bar in bars.items():
+            if bar is not None:
+                self._marks[symbol] = bar.open
+            elif self._bars[symbol].days and self._bars[symbol].days[0] < day:
+                self.result.missing_bars.append(MissingBar(symbol, day))
+        closed_for_reversal: list[_Change] = []
+        for change in sorted(changes, key=lambda change: change.order is None or change.order.order_type != "MKT"):
+            bar, order = bars[change.item.symbol], change.order
+            if order is None or bar is None:
+                continue
+            if order.order_type == "MKT":
+                self._exit(change, order, self._fills.at_open(order.action, bar), day)
+                if change.target != change.position.quantity:
+                    closed_for_reversal.append(change)
+            elif (price := self._limit_at_open(order, bar)) is not None:
+                self._enter(change, order, price, day, after_open=False)
+            elif order.good_for == "OPG":
+                change.order = None
+        for change in closed_for_reversal:
+            self._order_entry(change, rates_of, changes, before_open=False)
+            bar, order = bars[change.item.symbol], change.order
+            if order is not None and bar is not None and (price := self._limit_at_open(order, bar)) is not None:
+                self._enter(change, order, price, day, after_open=False)
+
+    def _limit_at_open(self, order: SimulatedOrder, bar: DayBar) -> Decimal | None:
+        assert order.limit_price is not None
+        return self._fills.limit_at_open(order.action, order.limit_price, bar)
+
+    def _trade_after_open(self, day: date, changes: list[_Change]) -> None:
+        for change in changes:
+            bar, order = self._bars[change.item.symbol].on(day), change.order
+            if bar is None or order is None or order.limit_price is None:
+                continue
+            price = self._fills.limit_after_open(order.action, order.limit_price, bar)
+            if price is not None:
+                self._enter(change, order, price, day, after_open=True)
+        for position in self._account.positions:
+            bar = self._bars[position.symbol].on(day)
+            if bar is not None:
+                self._run_brackets(position, bar)
+
+    def _run_brackets(self, position: Position, bar: DayBar) -> None:
+        """Stop-losses first, the nearest one before the others, then targets."""
+        action = "SELL" if position.sign > 0 else "BUY"
+        for bracket in sorted(position.brackets, key=lambda bracket: -position.sign * bracket.stop):
+            price = self._fills.stop(action, bracket.stop, bar)
+            if price is not None:
+                self._close(position, bracket.quantity, price, bar.day, "stop_loss")
+                bracket.quantity = _ZERO
+        for bracket in sorted(position.brackets, key=lambda bracket: position.sign * bracket.target):
+            if bracket.quantity:
+                price = self._fills.target(action, bracket.target, bar, entered_after_open=bracket.entered_after_open)
+                if price is not None:
+                    self._close(position, bracket.quantity, price, bar.day, "take_profit")
+                    bracket.quantity = _ZERO
+            bracket.entered_after_open = False
+        position.brackets = [bracket for bracket in position.brackets if bracket.quantity]
+
+    def _enter(self, change: _Change, order: SimulatedOrder, price: Decimal, day: date, *, after_open: bool) -> None:
+        signed = order.quantity if order.action == "BUY" else -order.quantity
+        commission = self._commission.commission(order.quantity, price)
+        self._account.open(change.position, signed, price, day, commission)
+        change.position.brackets.append(Bracket(order.quantity, change.stop, change.take_profit, after_open))
+        order.filled_quantity, order.fill_price = order.quantity, price
+        change.order = None
+
+    def _exit(self, change: _Change, order: SimulatedOrder, price: Decimal, day: date) -> None:
+        """Fill an exit, and let one stop-loss and target cover what is left."""
+        position = change.position
+        newest = position.brackets[-1]
+        reverses = position.quantity * change.target < _ZERO
+        self._close(position, order.quantity, price, day, "reversal" if reverses else "signal")
+        order.filled_quantity, order.fill_price = order.quantity, price
+        change.order = None
+        if position.lots:
+            side = "BUY" if position.sign > 0 else "SELL"
+            fits = brackets_fit(side, change.last_close, change.stop, change.take_profit)
+            stop, target = (change.stop, change.take_profit) if fits else (newest.stop, newest.target)
+            position.brackets = [Bracket(abs(position.quantity), stop, target)]
+
+    def _close(self, position: Position, quantity: Decimal, price: Decimal, day: date, reason: str) -> None:
+        self._account.close(position, quantity, price, day, self._commission.commission(quantity, price), reason)
+
+    # ── Money ────────────────────────────────────────────────────────────
+
+    def _in_base(self, amount: Decimal, currency: str, day: date) -> Decimal:
+        return self._rates.convert(amount, currency, self._base, day)
+
+    def _equity(self, view: str, day: date) -> Decimal:
+        """Account value with the latest prices and the exchange rate of *day*."""
+        total = self._initial[view]
+        for item in self._strategies:
+            for result in self._account.results(item.strategy.name, day, self._marks):
+                if result.currency == view:
+                    total += result.profit
+        return total
+
+    def _value(self, day: date) -> None:
+        """Record the day at its close, and whether live would have stopped trading on it."""
+        for symbol, bars in self._bars.items():
+            bar = bars.on(day)
+            if bar is not None:
+                self._marks[symbol] = bar.close
+        results = [
+            result
+            for item in self._strategies
+            for result in self._account.results(item.strategy.name, day, self._marks)
+        ]
+        self.result.strategies.extend(results)
+        for view in self._currencies:
+            of_view = [result for result in results if result.currency == view]
+            self.result.portfolio.append(
+                PortfolioDay(
+                    day=day,
+                    currency=view,
+                    equity=self._initial[view] + sum((result.profit for result in of_view), _ZERO),
+                    exposure=sum((result.exposure for result in of_view), _ZERO),
+                    cost=sum((result.cost for result in of_view), _ZERO),
+                )
+            )
+        equity = self.result.portfolio[-len(self._currencies)].equity
+        loss_limit = self._rates.convert(self._daily_loss_limit, _LIMITS_CURRENCY, self._base, day)
+        if self.result.loss_limit_day is None and self._last_equity - equity >= loss_limit:
+            self.result.loss_limit_day = day
+        self._last_equity = equity
+        self._highest_equity = max(self._highest_equity, equity)
+        drawdown_pct = (self._highest_equity - equity) / self._highest_equity * 100
+        if self.result.kill_switch_day is None and drawdown_pct >= self._max_drawdown_pct:
+            self.result.kill_switch_day = day
+
+
+def _ask(strategy: BaseStrategy, frame: pd.DataFrame, day: date) -> SignalOutput:
+    """The validated signal. Live stops a strategy that fails, so a backtest of one is worth nothing."""
+    try:
+        return SignalOutput.model_validate(strategy.generate_signals(frame))
+    except ValidationError as exc:
+        msg = f"{strategy.name} returned an invalid signal on {day}: {exc.errors()[0]['msg']}"
+        raise StrategyBacktestError(msg) from exc
+    except Exception as exc:
+        msg = f"{strategy.name} failed on {day}: {type(exc).__name__}: {exc}"
+        raise StrategyBacktestError(msg) from exc
+
+
+def _action(quantity: Decimal) -> str:
+    return "BUY" if quantity > _ZERO else "SELL"
