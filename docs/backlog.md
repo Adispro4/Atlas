@@ -23,6 +23,8 @@ Repaired for daily and weekly US stock and ETF strategies: `docs/specs/live-path
 
 Left out of that work:
 
+- [ ] **`signal_audit` is never written.** `configure_logging()` can create it, but `live.py` does not ask for it. Signals are in `strategy_signals` (`src/execution/state/history.py`). Remove the old table and its code.
+- [ ] **Missed mornings leave no signal row** if Atlas was not running or had no trading calendar. Rows exist only for runs that began. A page must report a trading day without rows as missed.
 - [ ] **Intraday strategies, deferred by Adam (29 December 2026).** They need a paid IBKR API data subscription, which Adam will arrange. Then: call `reqMarketDataType` in `live.py`, read delayed tick types on paper, route historical-wake replies per request, prefill warm-up bars in tick mode, and run the end-to-end tests for both dispatch modes. Until then they are refused at activation.
 - [ ] **Drift is never evaluated**, and `DriftMonitor._execute_flatten()` empties the ledger without sending an order. Send a real exit before connecting it.
 - [ ] **Futures, options and forex** need a contract multiplier and currency in the ledger before they can trade live.

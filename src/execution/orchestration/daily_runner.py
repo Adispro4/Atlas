@@ -170,6 +170,7 @@ class DailyRunner:
                 len(bars),
                 extra=_DOMAIN,
             )
+            self._record_missed(strategy, f"it needs {strategy.min_warmup_bars} daily bars and IBKR has {len(bars)}")
             return
         assert strategy.instrument is not None
         newest = bars[-1]
@@ -184,6 +185,11 @@ class DailyRunner:
             logger.critical(
                 "Strategy '%s' sends no order for the open of %s: %s", strategy.name, day, reason, extra=_DOMAIN
             )
+            self._record_missed(strategy, reason)
+
+    def _record_missed(self, strategy: _ActiveStrategy, reason: str) -> None:
+        symbol = strategy.instrument.symbol if strategy.instrument is not None else None
+        self._state.history.record_signal(strategy.name, "missed", reason=reason, symbol=symbol)
 
 
 def _is_valid(bar: dict[str, Any]) -> bool:
