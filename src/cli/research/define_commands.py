@@ -10,11 +10,10 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from src.backtest.strategy_runs import _load_symbols
+from src.backtest.strategy_runs import load_symbols
 from src.core.bar_checks import usable_bars
 from src.core.definitions import DefinitionStore, StoredDefinition
 from src.core.errors import StrategyBacktestError
-from src.data.historical.parquet_store import ParquetStore
 from src.strategy.building import check_draft, preview, save_draft
 from src.strategy.definition import RankedDefinition, components_schema
 
@@ -75,10 +74,10 @@ def _preview(file: str, config: SystemConfig) -> dict[str, Any]:
         symbols = [draft.symbol, *definition.other_symbols]
 
     # The bars of a backtest: read the same way, without placeholders, impossible bars and today's.
-    parquet = ParquetStore(Path(config.storage.historical_data_path).resolve())
+    root = Path(config.storage.historical_data_path).resolve()
     today = datetime.now(UTC).date()
     bars = {}
-    for symbol, data in _load_symbols(symbols, config, parquet).items():
+    for symbol, data in load_symbols(symbols, root).items():
         usable = usable_bars(data.bars)
         bars[symbol] = usable[[stamp.date() < today for stamp in usable.index]]
     if missing := [symbol for symbol, frame in bars.items() if frame.empty]:

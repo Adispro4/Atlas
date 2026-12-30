@@ -130,6 +130,17 @@ class DefinitionStore:
         """Every version, the newest first."""
         return [_stored(row) for row in self._read("WHERE name = ? ORDER BY version DESC", name)]
 
+    def origin(self, name: str) -> str:
+        """The strategy that *name* was first copied from, over any number of copies. *name* itself if it was not."""
+        seen = {name}
+        while versions := self.versions(name):
+            source = versions[-1].copied_from
+            if source is None or (before := source.rpartition(" ")[0]) in seen:
+                break
+            seen.add(before)
+            name = before
+        return name
+
     def newest(self) -> list[StoredDefinition]:
         """The newest version of each strategy that is not deleted, by name."""
         rows = self._read(
