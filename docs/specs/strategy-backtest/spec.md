@@ -85,7 +85,7 @@ All read in the code. B1 to B3: existing backtests differ from live. B4 to B8: w
 
 **Comparing paper with the backtest**
 
-- R42. The backtester SHALL be able to run a release over the days it has traded, starting from its position, capital and entry prices on the first day, with the changes of weight and size that were made meanwhile, such as a halving after a large fall, and give signals, orders and trades that can be matched with `strategy_signals`, `order_audit` and `strategy_trades`.
+- R42. The backtester SHALL be able to run a release over the days it has traded, starting from its position, capital and entry prices on the first day, with the changes of weight and size that were made meanwhile, such as a halving after a large fall. It takes them from the stored events and does not work them out again. It SHALL give signals, orders and trades that can be matched with `strategy_signals`, `order_audit` and `strategy_trades`.
 
 **Currency**
 
@@ -173,14 +173,14 @@ class StrategyBacktester:
 | `backtest_trades` | strategy, symbol, side, quantity, entry day and price, exit day, price and reason, exchange rates at entry and exit, P&L from price and from currency, commission |
 | `backtest_signals` | day, strategy, symbol, signal, wanted size, order type and price, outcome, reason, filled quantity and price |
 
-| `strategy_releases` | release, release name, strategy, kind, source (text), fingerprints of source, shared code and settings, parameters, symbols, schedule, settings (JSON), run ID, stages passed (JSON), level (`paper` or `live`), created, retired |
+| `strategy_releases` | release, release name, strategy, kind, source (text), fingerprints of source, shared code and settings, parameters, symbols, schedule, settings (JSON), run ID, stages passed (JSON), likely falls (JSON, worked out at promotion for the check in `live.py`), level (`paper` or `live`), created, retired |
 | `release_checks` | release, time, fingerprint of the shared code, identical or not, difference |
 
 Results are written in one transaction at the end. `metrics` come from the existing `MetricsCalculator`. The word used for each outcome is the one live writes to `strategy_signals` in `audit.sqlite` (branch `claude/record-history`), so one page can show both.
 
 **Releases.** Two designs were compared: comparing the hash of the strategy file at each start, or keeping a copy. With a hash alone, editing a file for the next experiment would stop the version that is trading. With a copy, Adam can work on version 2 while version 1 trades, and the exact code of each past trade can always be read. The class is built from the text in the release, after the same validation as today and after its fingerprint is recomputed. `ReleaseStore` lives in `src/core/releases.py`, because research writes it and live reads it.
 
-Capital weights are not part of a release. They change how large the trades are, and adding one strategy changes the weights of all others. The weight in use is logged beside the weight that was tested.
+Capital weights are not part of a release. They change how large the trades are, and adding one strategy changes the weights of all others. The weight in use is logged beside the weight that was tested. The same holds for `drift_action`, which says whether Atlas only alerts or acts by itself after a large fall.
 
 **Contract changes for strategies**
 
