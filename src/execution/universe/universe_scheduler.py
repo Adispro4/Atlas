@@ -29,13 +29,15 @@ from zoneinfo import ZoneInfo
 import numpy as np
 from pydantic import ValidationError as _PydanticValidationError
 
+from src.core.const import EXTRA_BARS
 from src.core.errors import ConfigurationError, IBKRConnectionError, IBKRError, PrecisionError, StateTransitionError
 from src.core.order_rules import affordable_shares
-from src.core.precision import to_execution_decimal
 from src.core.rebalance import DeltaOrder as _DeltaOrder
 from src.core.rebalance import RebalanceOrders as _DeltaComputationEngine
 from src.core.waiting import sleep_or_stop, sleep_until
 from src.execution.orchestration import schedule as schedule_module
+from src.strategy.universe_rules import AtrBracket as _BracketConfig
+from src.strategy.universe_rules import atr_bracket_of, atr_bracket_prices, within_universe
 
 
 if TYPE_CHECKING:
@@ -64,9 +66,6 @@ _DATA_DOMAIN: dict[str, str] = {"domain": "[SYSTEM.DATA]"}
 _ZERO: Decimal = Decimal("0")
 """Reusable zero constant for Decimal comparisons and defaults."""
 
-_EXTRA_BARS = 50
-"""Bars downloaded for a new symbol beyond the strategy's warm-up."""
-
 _MAX_DOWNLOADS = 2
 """How often missing bars are asked for once enough symbols are complete."""
 
@@ -85,15 +84,6 @@ __all__: list[str] = ["EODRefreshTask", "UniverseRebalanceScheduler"]
 
 
 # ─── Internal Dataclasses ────────────────────────────────────────────────────
-
-
-@dataclass(frozen=True)
-class _BracketConfig:
-    """Resolved ATR-bracket parameters for a universe strategy."""
-
-    atr_period: int = 14
-    stop_loss_atr_multiplier: float = 2.0
-    take_profit_atr_multiplier: float = 3.0
 
 
 @dataclass
@@ -1186,6 +1176,7 @@ class UniverseRebalanceScheduler:
         close = float(bars["close"].iloc[-1])
         if not (math.isfinite(close) and close > 0):
             return None
+        bars = bars.iloc[-(warmup + EXTRA_BARS) :]  # the same number as in a backtest, however much is stored
         if "synthetic" in bars.columns:  # downloads after the first have no such column
             bars = bars.assign(synthetic=bars["synthetic"].eq(True))
         return bars
@@ -1200,7 +1191,7 @@ class UniverseRebalanceScheduler:
             if not self._schedule.can_retry() or self._kill_switch_event.is_set() or shutdown_event.is_set():
                 return
             stored = self._parquet_store.read(symbol, "STK", "1 day")
-            sessions = warmup + _EXTRA_BARS
+            sessions = warmup + EXTRA_BARS
             if stored is not None and len(stored) >= warmup:
                 sessions = max((day - stored.index[-1].date()).days, 1)
             try:
@@ -1282,28 +1273,7 @@ class UniverseRebalanceScheduler:
             strategy.consecutive_failures += 1
             return None
 
-        # Filter out-of-universe positions.
-        allowed = set(strategy.universe_symbols)
-        filtered: dict[str, float] = {}
-        for sym, weight in target.positions.items():
-            if sym not in allowed:
-                logger.warning(
-                    "Filtered out-of-universe position %s from %s",
-                    sym,
-                    strategy.name,
-                    extra=_DOMAIN,
-                )
-            else:
-                filtered[sym] = weight
-
-        # Build new PortfolioTarget with filtered positions.
-        target = _PortfolioTarget(
-            positions=filtered,
-            confidence=target.confidence,
-            metadata=target.metadata,
-            limit_prices=target.limit_prices,
-        )
-
+        target = within_universe(target, strategy.universe_symbols, strategy.name)
         strategy.consecutive_failures = 0
         logger.info(
             "generate_portfolio() for %s completed in %.3fs — %d positions",
@@ -1385,30 +1355,8 @@ class UniverseRebalanceScheduler:
           (b) Strategy ``bracket_policy`` property
           (c) ``"exempt"`` fallback
         """
-        overrides = self._context.config.execution.universe_bracket_overrides
-
-        if name in overrides:
-            ovr = overrides[name]
-            policy = ovr.bracket_policy
-            if policy == "atr_bracket":
-                config = _BracketConfig(
-                    atr_period=ovr.atr_period,
-                    stop_loss_atr_multiplier=ovr.stop_loss_atr_multiplier,
-                    take_profit_atr_multiplier=ovr.take_profit_atr_multiplier,
-                )
-                return "atr_bracket", config
-            return "exempt", None
-
-        # Strategy property.
-        try:
-            strat_policy = instance.bracket_policy
-        except AttributeError:
-            strat_policy = "exempt"
-
-        if strat_policy == "atr_bracket":
-            return "atr_bracket", _BracketConfig()
-
-        return "exempt", None
+        bracket = atr_bracket_of(instance, name, self._context.config.execution.universe_bracket_overrides)
+        return ("atr_bracket", bracket) if bracket is not None else ("exempt", None)
 
     def _resolve_bracket_policy(
         self,
@@ -1429,56 +1377,8 @@ class UniverseRebalanceScheduler:
         ohlcv_df: Any,
         bracket_config: _BracketConfig,
     ) -> tuple[float, float]:
-        """Compute ATR-based stop-loss and take-profit prices.
-
-        Falls back to sentinel values (0.01) if ATR computation fails.
-        """
-        from src.indicators.core import atr as compute_atr
-
-        try:
-            high = ohlcv_df["high"].values.astype(np.float64)
-            low = ohlcv_df["low"].values.astype(np.float64)
-            close = ohlcv_df["close"].values.astype(np.float64)
-
-            if len(high) < bracket_config.atr_period + 1:
-                logger.warning(
-                    "Insufficient data for ATR on %s (%d bars < %d+1) — using sentinel",
-                    symbol,
-                    len(high),
-                    bracket_config.atr_period,
-                    extra=_DOMAIN,
-                )
-                return 0.01, 0.01
-
-            atr_values = compute_atr(high, low, close, bracket_config.atr_period)
-            latest_atr = float(atr_values[-1])
-
-            if not math.isfinite(latest_atr) or latest_atr <= 0:
-                return 0.01, 0.01
-
-            sl_dist = latest_atr * bracket_config.stop_loss_atr_multiplier
-            tp_dist = latest_atr * bracket_config.take_profit_atr_multiplier
-
-            if action == "BUY":
-                sl = float(to_execution_decimal(price - sl_dist))
-                tp = float(to_execution_decimal(price + tp_dist))
-            else:
-                sl = float(to_execution_decimal(price + sl_dist))
-                tp = float(to_execution_decimal(price - tp_dist))
-
-            # Ensure > 0 for SignalMetadata validation.
-            sl = max(sl, 0.01)
-            tp = max(tp, 0.01)
-            return sl, tp
-
-        except (TypeError, ValueError, IndexError, KeyError, ArithmeticError) as exc:
-            logger.warning(
-                "ATR bracket computation failed for %s: %s — using sentinel",
-                symbol,
-                exc,
-                extra=_DOMAIN,
-            )
-            return 0.01, 0.01
+        """Compute ATR-based stop-loss and take-profit prices."""
+        return atr_bracket_prices(symbol, action, price, ohlcv_df, bracket_config)
 
     # ── Order submission ─────────────────────────────────────────────────
 

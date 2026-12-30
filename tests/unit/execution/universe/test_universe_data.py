@@ -96,7 +96,10 @@ def test_new_symbol_gets_its_warm_up_and_todays_bar_is_not_stored(store: Parquet
     broker = _Broker(AAA=daily_bars(100.0, last=DAY, count=80))
     data = _load(store, broker, ["AAA"])
     assert broker.asked == [("AAA", WARMUP + 50)]
-    assert len(data["AAA"]) == 79
+    stored = store.read("AAA", "STK", "1 day")
+    assert stored is not None
+    assert len(stored) == 79
+    assert len(data["AAA"]) == WARMUP + 50  # a backtest hands over the same number
     assert store.read("AAA", "STK", "1 day").index[-1].date() == LAST_SESSION
 
 
