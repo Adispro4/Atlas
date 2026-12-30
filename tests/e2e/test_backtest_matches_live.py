@@ -478,7 +478,7 @@ def _check_replays(harness: Harness, market: Market, live: Records) -> None:
     for name in STRATEGIES | UNIVERSES:
         release_id = harness.releases().get(name).release_id
         for start in (None, market.days[HISTORY + 9], market.days[HISTORY + 24]):
-            past = read_traded_past(name, release_id, *databases, start=start)
+            past = read_traded_past(name, release_id, *databases, base_currency="GBP", start=start)
             began_with += len(past.positions)
             replayed, _result = _trade_backtest(harness, market, name, past)
             traded = [record for record in live.signals if record[1] == name and record[0] >= past.start]

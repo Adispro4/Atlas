@@ -211,6 +211,8 @@ class RiskConfig(BaseModel):
     daily_loss_limit: float = Field(default=10000, gt=0)
     per_strategy_max_notional: float = Field(default=25000, gt=0)
     per_strategy_max_contracts: int = Field(default=100, ge=1)
+    max_currency_exposure_pct: float | None = Field(default=None, gt=0)
+    """Largest exposure to one foreign currency as a share of the equity. ``None``: no limit, only shown."""
     concentration_limit_pct: float = Field(default=30.0, gt=0, le=100)
     margin_excess_liquidity_floor: float = Field(default=5000, ge=0)
     gap_scenario_action: Literal["flatten_and_halt", "alert_only"] = "flatten_and_halt"
@@ -611,6 +613,13 @@ class ListingConfig(BaseModel):
     currency: Literal["USD", "GBP"] = "USD"
     market: Literal["US", "LONDON"] = "US"
     """Whose hours and calendar count."""
+    exposure: str | None = Field(default=None, pattern=r"^[A-Z]{3}$")
+    """The currency of what a fund holds, if it is not the one it is priced in: VUAG is priced in GBP and holds US shares."""
+
+    @property
+    def exposure_currency(self) -> str:
+        """The currency whose moves change the value of the holdings."""
+        return self.exposure or self.currency
 
     @model_validator(mode="after")
     def _check(self) -> "ListingConfig":

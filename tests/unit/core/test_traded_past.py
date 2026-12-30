@@ -17,7 +17,17 @@ if TYPE_CHECKING:
     from pathlib import Path
 
 D = Decimal
-_SIGNALS = ["recorded_at", "outcome", "reason", "signal", "target_quantity", "capital", "account_equity", "entry_block"]
+_SIGNALS = [
+    "recorded_at",
+    "outcome",
+    "reason",
+    "signal",
+    "target_quantity",
+    "capital",
+    "account_equity",
+    "entry_block",
+    "base_currency",
+]
 _ORDERS = [
     "symbol",
     "order_type",
@@ -66,6 +76,7 @@ class Account:
             "signal": 1,
             "capital": 500.0,
             "account_equity": 1000.0,
+            "base_currency": "GBP",
         }
         self._add(self.audit, "strategy_signals", row | values)
 
@@ -92,7 +103,7 @@ class Account:
         self._run(database, f"INSERT INTO {table} ({', '.join(row)}) VALUES ({marks})", tuple(row.values()))  # noqa: S608
 
     def past(self, **options: Any) -> TradedPast:
-        return read_traded_past("trend", "new", self.state, self.audit, **options)
+        return read_traded_past("trend", "new", self.state, self.audit, base_currency="GBP", **options)
 
 
 @pytest.fixture
@@ -185,5 +196,5 @@ def test_nothing_to_read_is_an_error(account: Account, tmp_path: Path) -> None:
     with pytest.raises(ReleaseError, match="has not traded since 2026-08-04"):
         account.past(start=date(2026, 8, 4))
     with pytest.raises(ReleaseError, match="cannot be read"):
-        read_traded_past("trend", "new", tmp_path / "none.sqlite", account.audit)
+        read_traded_past("trend", "new", tmp_path / "none.sqlite", account.audit, base_currency="GBP")
     assert not (tmp_path / "none.sqlite").exists()

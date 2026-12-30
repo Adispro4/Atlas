@@ -30,6 +30,7 @@ from src.core.order_rules import (
     affordable_shares,
     brackets_fit,
     concentration_problem,
+    currency_exposure_problem,
     derived_entry_price,
     exit_goal,
     extends_position,
@@ -390,6 +391,9 @@ class _Run:
             to_execution_decimal(risk.max_position_size),
         ]
         self._concentration_pct = to_execution_decimal(risk.concentration_limit_pct)
+        max_currency = risk.max_currency_exposure_pct
+        self._max_currency_pct = to_execution_decimal(max_currency) if max_currency is not None else None
+        self._exposure_of = {s: config.execution.listing(s).exposure_currency for s in self._bars}
         self._collar_pct = to_execution_decimal(risk.entry_collar_pct)
         self._daily_loss_limit = to_execution_decimal(risk.daily_loss_limit)
         self._max_drawdown_pct = to_execution_decimal(risk.kill_switch_max_drawdown_pct)
@@ -813,7 +817,9 @@ class _Run:
                 in_symbol += held * price
             if position.strategy == name:
                 of_strategy += held * self._marks[position.symbol] * self._into_base(position.symbol, rates_of)
-        concentration = concentration_problem(in_symbol, self._equity, self._concentration_pct)
+        concentration = concentration_problem(
+            in_symbol, self._equity, self._concentration_pct
+        ) or self._currency_problem(symbol, size * price * (1 if order.action == "BUY" else -1), pending, rates_of)
 
         if self._terms is not None and self._terms.entry_block is not None:
             order.refused = self._terms.entry_block
@@ -831,6 +837,24 @@ class _Run:
             order.refused = "invalid_bracket_prices"
         else:
             order.quantity = whole_shares(size)
+
+    def _currency_problem(
+        self, symbol: str, order: Decimal, pending: Mapping[tuple[str, str], Decimal], rates_of: date
+    ) -> str | None:
+        """Why the limit on foreign currencies refuses an entry of this signed value, if there is one."""
+        currency = self._exposure_of[symbol]
+        if self._max_currency_pct is None or currency == self._base:
+            return None
+        held = sum(
+            (
+                position.quantity * self._marks[position.symbol] * self._into_base(position.symbol, rates_of)
+                for position in self._account.positions
+                if self._exposure_of[position.symbol] == currency
+            ),
+            _ZERO,
+        )
+        waiting = sum((amount for (_, other), amount in pending.items() if self._exposure_of[other] == currency), _ZERO)
+        return currency_exposure_problem(held, order, waiting, self._equity, self._max_currency_pct)
 
     # ── The session ──────────────────────────────────────────────────────
 

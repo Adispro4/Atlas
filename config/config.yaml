@@ -42,6 +42,7 @@ risk:
   per_strategy_max_notional: 19500
   per_strategy_max_contracts: 100
   concentration_limit_pct: 30.0
+  max_currency_exposure_pct: null             # Limit per foreign currency, as % of equity. null: shown, not limited
   margin_excess_liquidity_floor: 3900
   gap_scenario_action: "flatten_and_halt"
   reconciliation_policy: "halt_and_alert"     # "halt_and_alert" | "auto_adopt"
@@ -145,8 +146,8 @@ execution:
   # Symbols that are not US stocks. A backtest uses the same entry, so a change here needs "research.py recheck".
   listings:
     CSPX: {primary_exchange: LSEETF, currency: USD, market: LONDON}
-    VUAG: {primary_exchange: LSEETF, currency: GBP, market: LONDON}
-    VUSA: {primary_exchange: LSEETF, currency: GBP, market: LONDON}
+    VUAG: {primary_exchange: LSEETF, currency: GBP, market: LONDON, exposure: USD}  # priced in GBP, holds US shares
+    VUSA: {primary_exchange: LSEETF, currency: GBP, market: LONDON, exposure: USD}
 
 # Operator API of this trading process, on 127.0.0.1 only
 monitoring:

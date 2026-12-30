@@ -31,6 +31,7 @@ STATE_TABLES = {
     "strategy_trades",
 }
 AUDIT_TABLES = {
+    "currency_exposure",
     "order_audit",
     "portfolio_equity",
     "schema_version",

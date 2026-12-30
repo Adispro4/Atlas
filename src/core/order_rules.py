@@ -22,6 +22,7 @@ __all__: list[str] = [
     "affordable_shares",
     "brackets_fit",
     "concentration_problem",
+    "currency_exposure_problem",
     "derived_entry_price",
     "exit_goal",
     "extends_position",
@@ -99,6 +100,19 @@ def concentration_problem(exposure: Decimal, equity: Decimal | None, limit_pct: 
     if equity is None or equity <= _ZERO:
         return "equity_unknown"
     return "concentration_limit" if exposure > equity * limit_pct / _HUNDRED else None
+
+
+def currency_exposure_problem(
+    held: Decimal, order: Decimal, pending: Decimal, equity: Decimal | None, limit_pct: Decimal
+) -> str | None:
+    """Beside Gate 6: why an entry into something that depends on a foreign currency is refused, or ``None``.
+
+    *held* is the net value that depends on this currency, *order* the signed
+    value of the entry, and *pending* what working entries could add.
+    """
+    if equity is None or equity <= _ZERO:
+        return "equity_unknown"
+    return "currency_exposure_limit" if abs(held + order) + pending > equity * limit_pct / _HUNDRED else None
 
 
 def affordable_shares(free_capital: Decimal, price: Decimal) -> Decimal:

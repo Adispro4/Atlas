@@ -32,7 +32,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from pydantic import ValidationError as _PydanticValidationError
 
 from src.core.const import ORPHAN_STRATEGY_NAME, WORKING_ORDER_STATUSES
-from src.core.currency import NO_PROFIT, VIEW_CURRENCIES, FillInViews, MissingRateError, Profit, split_profit
+from src.core.currency import NO_PROFIT, VIEW_CURRENCIES, FillInViews, MissingRateError, Profit, Valuation, split_profit
 from src.core.errors import PrecisionError, StateTransitionError
 from src.core.events import ErrorEvent, ExecDetailsEvent, OrderStatusEvent
 from src.core.order_rules import brackets_fit, derived_entry_price, to_tick, whole_shares
@@ -127,18 +127,6 @@ class VirtualPosition:
     """Of the prices and of the profit in this record."""
     entry_rates: Mapping[str, Decimal] | None = None
     """What one unit of ``currency`` was worth in each view currency at entry, weighted by cost."""
-
-
-@dataclass(frozen=True)
-class Valuation:
-    """Positions and results of a strategy since its start, all in one view currency."""
-
-    realized: Profit = NO_PROFIT
-    unrealized: Profit = NO_PROFIT
-    market_value: Decimal = _ZERO
-    exposure: Decimal = _ZERO
-    """Value of the positions, long and short added up."""
-    open_positions: int = 0
 
 
 class LedgerRates(Protocol):
@@ -427,6 +415,16 @@ class VirtualLedger:
     def valuations(self, view: str) -> dict[str, Valuation]:
         """``valuation()`` of every strategy that has, or had, a position."""
         return {name: self.valuation(name, view) for name in self._positions}
+
+    def values(self, view: str) -> dict[tuple[str, str], Decimal]:
+        """Signed value of every open position in *view*, by strategy and symbol."""
+        return {
+            (name, symbol): (position.quantity * position.avg_entry_price + position.unrealized_pnl)
+            * self._rates_now(symbol)[view]
+            for name, positions in self._positions.items()
+            for symbol, position in positions.items()
+            if position.quantity != _ZERO
+        }
 
     # ── Fill processing ──────────────────────────────────────────────────
 

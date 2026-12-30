@@ -26,12 +26,14 @@ __all__: list[str] = [
     "NewestRate",
     "Profit",
     "Rate",
+    "Valuation",
     "split_profit",
 ]
 
 VIEW_CURRENCIES = ("GBP", "USD")
 """Every result is worked out in both, each as if it were the account's own currency."""
 
+_ZERO = Decimal(0)
 _ONE = Decimal(1)
 
 
@@ -107,6 +109,18 @@ class Profit:
 
 
 NO_PROFIT = Profit(Decimal(0), Decimal(0))
+
+
+@dataclass(frozen=True)
+class Valuation:
+    """Positions and results of a strategy since its start, all in one view currency."""
+
+    realized: Profit = NO_PROFIT
+    unrealized: Profit = NO_PROFIT
+    market_value: Decimal = _ZERO
+    exposure: Decimal = _ZERO
+    """Value of the positions, long and short added up."""
+    open_positions: int = 0
 
 
 def split_profit(quantity: Decimal, entry_price: Decimal, price: Decimal, entry_rate: Decimal, rate: Decimal) -> Profit:

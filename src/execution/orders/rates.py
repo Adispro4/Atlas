@@ -58,7 +58,8 @@ class LiveRates:
     """
 
     def __init__(self, base: str, currency_of: Callable[[str], str], source: RateSource) -> None:
-        self._base = base
+        self.base = base
+        """The base currency of the account."""
         self.currency_of = currency_of
         """The currency that a symbol trades in."""
         self._source = source
@@ -137,8 +138,8 @@ class LiveRates:
 
     def to_base(self, symbol: str) -> Decimal:
         """What one unit of the currency that *symbol* trades in is worth in the account's base currency."""
-        return self.rate(self.currency_of(symbol), self._base)
+        return self.rate(self.currency_of(symbol), self.base)
 
     def can_open(self, symbol: str) -> bool:
         """Whether the rate is recent enough to open a position in *symbol*."""
-        return self.currency_of(symbol) == self._base or self.is_current()
+        return self.currency_of(symbol) == self.base or self.is_current()

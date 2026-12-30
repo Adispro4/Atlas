@@ -305,6 +305,10 @@ def _idempotent_add_column(conn: sqlite3.Connection, table: str, column: str, co
         conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {col_type}")
 
 
+def _has_column(conn: sqlite3.Connection, table: str, column: str) -> bool:
+    return column in {row[1] for row in conn.execute(f"PRAGMA table_info({table})")}
+
+
 def _migrate_v1_to_v2(conn: sqlite3.Connection) -> None:
     """Add execution IDs to trades, and the daily halt and equity base to the session.
 
@@ -361,6 +365,7 @@ def _migrate_v3_to_v4(conn: sqlite3.Connection) -> None:
     ):
         _idempotent_add_column(conn, "strategy_trades", column, "REAL")
     _idempotent_add_column(conn, "session_state", "base_currency", "TEXT NOT NULL DEFAULT 'USD'")
+    _idempotent_add_column(conn, "session_state", "first_rate", "TEXT")
     conn.execute(
         "CREATE TABLE IF NOT EXISTS exchange_rates (pair TEXT PRIMARY KEY, rate TEXT NOT NULL, as_of TEXT NOT NULL)"
     )
@@ -377,11 +382,11 @@ _STATE_DB_MIGRATIONS: dict[int, object] = {
 
 # ── Audit DB schema version (C-26) ──────────────────────────────────────────
 
-CURRENT_AUDIT_SCHEMA_VERSION: int = 3
+CURRENT_AUDIT_SCHEMA_VERSION: int = 4
 """Current schema version for ``audit.sqlite``.
 
 Version 2 adds the signal and equity history, version 3 the release, capital, equity
-and entry block to signals.
+and entry block to signals, version 4 currencies to all of them and the currency exposure.
 """
 
 
@@ -414,10 +419,39 @@ def _migrate_audit_v2_to_v3(conn: sqlite3.Connection) -> None:
         _idempotent_add_column(conn, "strategy_signals", column, kind)
 
 
+def _migrate_audit_v3_to_v4(conn: sqlite3.Connection) -> None:
+    """Add currencies. What is stored so far was all in dollars, so it had no profit from exchange rates."""
+    _idempotent_add_column(conn, "strategy_signals", "base_currency", "TEXT")
+    conn.execute(
+        "UPDATE strategy_signals SET base_currency = 'USD' WHERE base_currency IS NULL AND capital IS NOT NULL"
+    )
+    old = [table for table in ("portfolio_equity", "strategy_equity") if not _has_column(conn, table, "currency")]
+    for table in old:
+        conn.execute(f"ALTER TABLE {table} RENAME TO {table}_v3")
+    for ddl in HISTORY_DDLS:
+        conn.execute(ddl)
+    if "strategy_equity" in old:
+        conn.execute(
+            "INSERT INTO strategy_equity SELECT session_date, strategy_name, 'USD', as_of, realized_pnl, "
+            "unrealized_pnl, realized_pnl + unrealized_pnl, 0, commission, exposure, market_value, open_positions, "
+            "allocated FROM strategy_equity_v3"
+        )
+    if "portfolio_equity" in old:
+        conn.execute(
+            "INSERT INTO portfolio_equity SELECT session_date, 'USD', as_of, equity, initial_equity, "
+            "equity - initial_equity + paid, 0, paid, exposure, broker_net_liquidation FROM (SELECT p.*, COALESCE("
+            "(SELECT SUM(s.commission) FROM strategy_equity s WHERE s.session_date = p.session_date), 0) AS paid "
+            "FROM portfolio_equity_v3 p)"
+        )
+    for table in old:
+        conn.execute(f"DROP TABLE {table}_v3")
+
+
 _AUDIT_DB_MIGRATIONS: dict[int, object] = {
     1: _migrate_audit_v0_to_v1,
     2: _migrate_audit_v1_to_v2,
     3: _migrate_audit_v2_to_v3,
+    4: _migrate_audit_v3_to_v4,
 }
 
 
@@ -1342,7 +1376,7 @@ class StatePersistence:
         )
         conn.execute(
             "UPDATE session_state SET base_currency = ?, high_water_mark_equity = NULL, hwm_initial_capital = NULL, "
-            "daily_session_date = CASE WHEN daily_halt_date IS NULL THEN NULL ELSE daily_session_date END, "
+            "first_rate = NULL, daily_session_date = CASE WHEN daily_halt_date IS NULL THEN NULL ELSE daily_session_date END, "
             "daily_session_start_equity = CASE WHEN daily_halt_date IS NULL THEN NULL ELSE daily_session_start_equity "
             "END WHERE id = 1",
             (currency,),
@@ -1350,6 +1384,21 @@ class StatePersistence:
         conn.commit()
 
     # ── Exchange rates ─────────────────────────────────────────────────
+
+    def first_rate(self, rate_now: Decimal) -> Decimal:
+        """The dollars per pound of the day on which Atlas began to count in this base currency.
+
+        The starting equity in the other view currency is worked out with it,
+        so that it does not change from day to day. The first call stores
+        *rate_now*.
+        """
+        conn = self._check_conn()
+        row = conn.execute("SELECT first_rate FROM session_state WHERE id = 1").fetchone()
+        if row is not None and row[0]:
+            return Decimal(row[0])
+        conn.execute("UPDATE session_state SET first_rate = ? WHERE id = 1", (str(rate_now),))
+        conn.commit()
+        return rate_now
 
     def load_rate(self, pair: tuple[str, str]) -> NewestRate | None:
         """The rate that was last saved."""

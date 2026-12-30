@@ -62,8 +62,16 @@ class PriceBook:
         if key == "NetLiquidation":
             self.broker_net_liquidation, self.account_currency = value, currency
             self._changed.set()
-        else:
-            self.cash[currency] = value
+            return
+        known = self.cash.get(currency)
+        if value < 0 and (known is None or known >= 0):
+            logger.warning(
+                "The account owes %s %s: IBKR lends it and charges interest. Atlas does not convert cash itself.",
+                -value,
+                currency,
+                extra=_DOMAIN,
+            )
+        self.cash[currency] = value
 
     async def wait_for_account_currency(self, timeout: float) -> str | None:
         """The base currency of the account at IBKR, or ``None`` if it does not arrive in time."""

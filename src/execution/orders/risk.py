@@ -29,7 +29,7 @@ from typing import TYPE_CHECKING, Any, Protocol
 from zoneinfo import ZoneInfo
 
 from src.core.const import KILL_SWITCH_DIR
-from src.core.order_rules import concentration_problem, largest_size, price_is_acceptable
+from src.core.order_rules import concentration_problem, currency_exposure_problem, largest_size, price_is_acceptable
 from src.core.precision import to_execution_decimal
 
 
@@ -1562,6 +1562,8 @@ class RiskGate:
         self._per_strategy_max_contracts: Decimal = to_execution_decimal(float(config.risk.per_strategy_max_contracts))
         self._max_position_size: Decimal = to_execution_decimal(config.risk.max_position_size)
         self._concentration_limit_pct: Decimal = to_execution_decimal(config.risk.concentration_limit_pct)
+        max_currency = config.risk.max_currency_exposure_pct
+        self._max_currency_exposure_pct = to_execution_decimal(max_currency) if max_currency is not None else None
         self._price_cap_ratio: Decimal = to_execution_decimal(config.risk.price_cap_pct) / Decimal("100")
         self._entry_collar_ratio: Decimal = to_execution_decimal(config.risk.entry_collar_pct) / Decimal("100")
 
@@ -1828,6 +1830,40 @@ class RiskGate:
                     exposure,
                     equity,
                     self._concentration_limit_pct,
+                    extra=_DOMAIN,
+                )
+                return GateResult(outcome="rejected", gate_number=6, rejection_reason=reason)
+
+        # Beside Gate 6: exposure to one foreign currency, if there is a limit
+        if not is_exit_order and self._max_currency_exposure_pct is not None and virtual_ledger is not None:
+            exposure_of = {
+                sym: self._config.execution.listing(sym).exposure_currency
+                for sym in {symbol, *(sym for _, sym in pending), *virtual_ledger.open_symbols()}
+            }
+            currency = exposure_of[symbol]
+            base = self._config.risk.base_currency
+            held = sum(
+                (v for (_, sym), v in virtual_ledger.values(base).items() if exposure_of[sym] == currency), _ZERO
+            )
+            reason = None
+            if currency != base:
+                reason = currency_exposure_problem(
+                    held,
+                    order_notional if action == "BUY" else -order_notional,
+                    sum((n for (_, sym), n in pending.items() if exposure_of[sym] == currency), _ZERO),
+                    self._equity_provider() if self._equity_provider is not None else None,
+                    self._max_currency_exposure_pct,
+                )
+            if reason is not None:
+                logger.warning(
+                    "Gate 6 REJECT: %s — strategy=%s symbol=%s currency=%s held=%s order=%s limit=%s%%",
+                    reason,
+                    strategy_name,
+                    symbol,
+                    currency,
+                    held,
+                    order_notional,
+                    self._max_currency_exposure_pct,
                     extra=_DOMAIN,
                 )
                 return GateResult(outcome="rejected", gate_number=6, rejection_reason=reason)

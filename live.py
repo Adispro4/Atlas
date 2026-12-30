@@ -345,6 +345,7 @@ async def _run_gateway(config: SystemConfig, config_path: Path) -> None:  # noqa
                 capital=capital_allocator.get_capital_summary(name).allocated,
                 account_equity=capital_allocator.account_equity,
                 entry_block=releases.why_no_entry(name, state_persistence),
+                base_currency=base_currency,
             )
 
             # ── Feature 4.4: Risk Gate (wired into ExecutionManager) ─
@@ -603,9 +604,13 @@ async def _run_gateway(config: SystemConfig, config_path: Path) -> None:  # noqa
                 equity_provider=equity_provider,
                 ledger=ledger,
                 allocator=capital_allocator,
-                initial_equity=starting_equity,
-                commissions=lambda: state_persistence.get_commissions(base_currency),
-                broker_net_liquidation=lambda: prices.broker_net_liquidation,
+                initial_equity=_in_views(
+                    starting_equity, base_currency, state_persistence.first_rate(rates.rate("GBP", "USD"))
+                ),
+                commissions=state_persistence.get_commissions,
+                prices=prices,
+                rates=rates,
+                exposure_currency=lambda symbol: config.execution.listing(symbol).exposure_currency,
             )
             equity_history_task = asyncio.create_task(
                 equity_recorder.run(kill_switch_monitor.equity_known), name="equity_history"
@@ -732,6 +737,12 @@ async def _run_gateway(config: SystemConfig, config_path: Path) -> None:  # noqa
 
     if exit_code != 0:
         sys.exit(exit_code)
+
+
+def _in_views(amount: Decimal, currency: str, pound_in_dollars: Decimal) -> dict[str, Decimal]:
+    """An amount in pounds and in dollars."""
+    pounds = amount if currency == "GBP" else amount / pound_in_dollars
+    return {"GBP": pounds, "USD": amount if currency == "USD" else amount * pound_in_dollars}
 
 
 def main() -> None:

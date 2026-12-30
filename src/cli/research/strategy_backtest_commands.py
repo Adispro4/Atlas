@@ -56,6 +56,7 @@ def _cmd_replay(args: argparse.Namespace, config: SystemConfig) -> int:
             release.release_id,
             Path(storage.live_state_db),
             Path(storage.audit_db),
+            base_currency=config.risk.base_currency,
             start=None if args.start is None else _day(args.start),
         )
         replay_release(release, past, config, on_event=report, stop_requested=stop_requested)

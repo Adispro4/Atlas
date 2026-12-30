@@ -10,21 +10,24 @@ import asyncio
 import logging
 import sqlite3
 from contextlib import closing
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, date, datetime
 from decimal import Decimal
 from typing import TYPE_CHECKING
 from zoneinfo import ZoneInfo
 
+from src.core.currency import NO_PROFIT, VIEW_CURRENCIES, Profit, Valuation
 from src.core.errors import StateError
 
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Iterable, Mapping
+    from collections.abc import Callable, Iterable, Mapping, Sequence
     from pathlib import Path
 
     from src.execution.orchestration.capital import CapitalAllocator
     from src.execution.orders.execution import VirtualLedger
+    from src.execution.orders.prices import PriceBook
+    from src.execution.orders.rates import LiveRates
     from src.execution.orders.risk import DrawdownMonitor
     from src.strategy.models import SignalOutput
 
@@ -62,34 +65,55 @@ HISTORY_DDLS: tuple[str, ...] = (
         release_id TEXT,
         capital REAL,
         account_equity REAL,
-        entry_block TEXT
+        entry_block TEXT,
+        base_currency TEXT
     )
     """,
     "CREATE INDEX IF NOT EXISTS idx_strategy_signals_strategy ON strategy_signals (strategy_name, recorded_at)",
     "CREATE INDEX IF NOT EXISTS idx_strategy_signals_rebalance ON strategy_signals (rebalance_id)",
     """
     CREATE TABLE IF NOT EXISTS portfolio_equity (
-        session_date TEXT PRIMARY KEY,
+        session_date TEXT NOT NULL,
+        currency TEXT NOT NULL,
         as_of TEXT NOT NULL,
         equity REAL NOT NULL,
         initial_equity REAL NOT NULL,
+        price_pnl REAL NOT NULL,
+        currency_pnl REAL NOT NULL,
+        commission REAL NOT NULL,
         exposure REAL NOT NULL,
-        broker_net_liquidation REAL
+        broker_net_liquidation REAL,
+        PRIMARY KEY (session_date, currency)
     )
     """,
     """
     CREATE TABLE IF NOT EXISTS strategy_equity (
         session_date TEXT NOT NULL,
         strategy_name TEXT NOT NULL,
+        currency TEXT NOT NULL,
         as_of TEXT NOT NULL,
         realized_pnl REAL NOT NULL,
         unrealized_pnl REAL NOT NULL,
+        price_pnl REAL NOT NULL,
+        currency_pnl REAL NOT NULL,
         commission REAL NOT NULL,
         exposure REAL NOT NULL,
         market_value REAL NOT NULL,
         open_positions INTEGER NOT NULL,
         allocated REAL,
-        PRIMARY KEY (session_date, strategy_name)
+        PRIMARY KEY (session_date, strategy_name, currency)
+    )
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS currency_exposure (
+        session_date TEXT NOT NULL,
+        strategy_name TEXT NOT NULL,
+        currency TEXT NOT NULL,
+        as_of TEXT NOT NULL,
+        exposure_gbp REAL NOT NULL,
+        exposure_usd REAL NOT NULL,
+        cash REAL,
+        PRIMARY KEY (session_date, strategy_name, currency)
     )
     """,
 )
@@ -106,38 +130,78 @@ execution manager, else one of:
 - ``queued``: handed to the signal ranker, which decides.
 
 ``capital``, ``account_equity`` and ``entry_block`` are the ``TradingTerms`` of
-that moment. A backtest of the same days needs them (``src/core/traded_past.py``).
+that moment, in ``base_currency``. A backtest of the same days needs them
+(``src/core/traded_past.py``).
 
 The equity tables hold the newest values of each day in New York. ``as_of``
-says when they were taken: Atlas may not have run until the close. Amounts are
-in USD. ``portfolio_equity.equity`` is ``initial_equity`` plus, over all
-strategies, ``realized_pnl + unrealized_pnl - commission``.
+says when they were taken: Atlas may not have run until the close. There is one
+row for each view currency, worked out as if it were the account's own: a total
+in GBP times the rate of a day is not the total in USD. ``portfolio_equity.equity``
+is ``initial_equity + price_pnl + currency_pnl - commission``, and the two parts
+of the profit also add up to ``realized_pnl + unrealized_pnl``.
+
+``currency_exposure`` holds the net value that depends on each currency, by what
+a fund holds and not by what it is priced in. The rows of the whole account have
+an empty ``strategy_name`` and the ``cash`` in that currency, which is negative
+if IBKR lends it.
 """
 
 
 @dataclass(frozen=True)
 class TradingTerms:
-    """What a strategy could work with at the moment of a signal, in USD."""
+    """What a strategy could work with at the moment of a signal, in ``base_currency``."""
 
     capital: Decimal
     """Its share of the equity."""
     account_equity: Decimal | None
     entry_block: str | None
     """Why it could not open or enlarge a position, if so."""
+    base_currency: str
 
 
 @dataclass(frozen=True)
 class StrategyEquity:
-    """Profit, loss and exposure of one strategy since it started."""
+    """Result and exposure of one strategy since it started, in one view currency."""
 
     strategy_name: str
-    realized_pnl: Decimal
-    unrealized_pnl: Decimal
+    valuation: Valuation
     commission: Decimal
-    exposure: Decimal
-    market_value: Decimal
-    open_positions: int
     allocated: Decimal | None
+
+
+@dataclass(frozen=True)
+class PortfolioEquity:
+    """The account as Atlas counts it, in one view currency."""
+
+    currency: str
+    initial_equity: Decimal
+    broker_net_liquidation: Decimal | None
+    strategies: Sequence[StrategyEquity]
+
+    @property
+    def profit(self) -> Profit:
+        """Realised and unrealised, before commissions."""
+        return sum((row.valuation.realized + row.valuation.unrealized for row in self.strategies), NO_PROFIT)
+
+    @property
+    def commission(self) -> Decimal:
+        """All commissions paid."""
+        return sum((row.commission for row in self.strategies), _ZERO)
+
+    @property
+    def equity(self) -> Decimal:
+        """The starting equity with everything won and lost since."""
+        return self.initial_equity + self.profit.total - self.commission
+
+
+@dataclass(frozen=True)
+class CurrencyExposure:
+    """The net value of a strategy, or of the account if it has no name, that depends on one currency."""
+
+    strategy_name: str
+    currency: str
+    in_views: Mapping[str, Decimal]
+    cash: Decimal | None = None
 
 
 class HistoryStore:
@@ -198,6 +262,7 @@ class HistoryStore:
             float(terms.capital) if terms is not None and equity is not None else None,
             float(equity) if equity is not None else None,
             terms.entry_block if terms is not None else None,
+            terms.base_currency if terms is not None else None,
         )
         self._write(
             f"signal of {strategy_name}",
@@ -205,8 +270,8 @@ class HistoryStore:
                 (
                     "INSERT INTO strategy_signals (recorded_at, bar_time, strategy_name, strategy_type, symbol, "
                     "signal, target_quantity, confidence, limit_price, stop_price, target_price, last_price, "
-                    "outcome, reason, order_id, rebalance_id, release_id, capital, account_equity, entry_block) "
-                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    "outcome, reason, order_id, rebalance_id, release_id, capital, account_equity, entry_block, "
+                    "base_currency) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                     row,
                 )
             ],
@@ -222,46 +287,72 @@ class HistoryStore:
             return None
 
     def record_equity(
-        self,
-        day: date,
-        *,
-        equity: Decimal,
-        initial_equity: Decimal,
-        broker_net_liquidation: Decimal | None,
-        strategies: Iterable[StrategyEquity],
+        self, day: date, views: Iterable[PortfolioEquity], exposures: Iterable[CurrencyExposure] = ()
     ) -> None:
-        """Replace the equity of *day* by these newer values."""
+        """Replace the equity and the currency exposure of *day* by these newer values."""
         as_of = datetime.now(UTC).isoformat()
-        rows = list(strategies)
-        broker = float(broker_net_liquidation) if broker_net_liquidation is not None else None
-        exposure = float(sum(row.exposure for row in rows))
-        statements: list[tuple[str, tuple[object, ...]]] = [
-            (
-                "INSERT OR REPLACE INTO portfolio_equity "
-                "(session_date, as_of, equity, initial_equity, exposure, broker_net_liquidation) "
-                "VALUES (?, ?, ?, ?, ?, ?)",
-                (day.isoformat(), as_of, float(equity), float(initial_equity), exposure, broker),
+        statements: list[tuple[str, tuple[object, ...]]] = []
+        for view in views:
+            statements.append(
+                (
+                    "INSERT OR REPLACE INTO portfolio_equity "
+                    "(session_date, currency, as_of, equity, initial_equity, price_pnl, currency_pnl, commission, "
+                    "exposure, broker_net_liquidation) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    (
+                        day.isoformat(),
+                        view.currency,
+                        as_of,
+                        float(view.equity),
+                        float(view.initial_equity),
+                        float(view.profit.price),
+                        float(view.profit.currency),
+                        float(view.commission),
+                        float(sum(row.valuation.exposure for row in view.strategies)),
+                        float(view.broker_net_liquidation) if view.broker_net_liquidation is not None else None,
+                    ),
+                )
             )
-        ]
+            statements += [
+                (
+                    "INSERT OR REPLACE INTO strategy_equity "
+                    "(session_date, strategy_name, currency, as_of, realized_pnl, unrealized_pnl, price_pnl, "
+                    "currency_pnl, commission, exposure, market_value, open_positions, allocated) "
+                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    (
+                        day.isoformat(),
+                        row.strategy_name,
+                        view.currency,
+                        as_of,
+                        float(row.valuation.realized.total),
+                        float(row.valuation.unrealized.total),
+                        float(row.valuation.realized.price + row.valuation.unrealized.price),
+                        float(row.valuation.realized.currency + row.valuation.unrealized.currency),
+                        float(row.commission),
+                        float(row.valuation.exposure),
+                        float(row.valuation.market_value),
+                        row.valuation.open_positions,
+                        float(row.allocated) if row.allocated is not None else None,
+                    ),
+                )
+                for row in view.strategies
+            ]
+        statements.append(("DELETE FROM currency_exposure WHERE session_date = ?", (day.isoformat(),)))
         statements += [
             (
-                "INSERT OR REPLACE INTO strategy_equity "
-                "(session_date, strategy_name, as_of, realized_pnl, unrealized_pnl, commission, exposure, "
-                "market_value, open_positions, allocated) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                "INSERT INTO currency_exposure "
+                "(session_date, strategy_name, currency, as_of, exposure_gbp, exposure_usd, cash) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?)",
                 (
                     day.isoformat(),
                     row.strategy_name,
+                    row.currency,
                     as_of,
-                    float(row.realized_pnl),
-                    float(row.unrealized_pnl),
-                    float(row.commission),
-                    float(row.exposure),
-                    float(row.market_value),
-                    row.open_positions,
-                    float(row.allocated) if row.allocated is not None else None,
+                    float(row.in_views["GBP"]),
+                    float(row.in_views["USD"]),
+                    float(row.cash) if row.cash is not None else None,
                 ),
             )
-            for row in rows
+            for row in exposures
         ]
         self._write(f"equity of {day}", statements)
 
@@ -283,18 +374,20 @@ def report_failure(task: asyncio.Task[None]) -> None:
 
 
 class EquityRecorder:
-    """Keeps today's row of the equity tables up to date while Atlas runs."""
+    """Keeps today's rows of the equity tables up to date while Atlas runs."""
 
-    def __init__(
+    def __init__(  # noqa: PLR0913 — one source for each fact
         self,
         *,
         history: HistoryStore,
         equity_provider: DrawdownMonitor,
         ledger: VirtualLedger,
         allocator: CapitalAllocator,
-        initial_equity: Decimal,
-        commissions: Callable[[], Mapping[str, Decimal]],
-        broker_net_liquidation: Callable[[], Decimal | None],
+        initial_equity: Mapping[str, Decimal],
+        commissions: Callable[[str], Mapping[str, Decimal]],
+        prices: PriceBook,
+        rates: LiveRates,
+        exposure_currency: Callable[[str], str],
     ) -> None:
         self._history = history
         self._equity_provider = equity_provider
@@ -302,7 +395,10 @@ class EquityRecorder:
         self._allocator = allocator
         self._initial_equity = initial_equity
         self._commissions = commissions
-        self._broker_net_liquidation = broker_net_liquidation
+        self._prices = prices
+        self._rates = rates
+        self._exposure_currency = exposure_currency
+        self._reported_on: date | None = None
 
     async def run(self, equity_known: asyncio.Event) -> None:
         """Record equity once a minute, from the moment that every position has a price."""
@@ -316,38 +412,83 @@ class EquityRecorder:
         day = datetime.now(UTC).astimezone(_NEW_YORK).date()
         if day.weekday() >= _SATURDAY:
             return
+        await self._equity_provider.get_equity()  # values every position
         try:
-            equity = await self._equity_provider.get_equity()  # also values every position
-            strategies = self._strategies(equity)
+            views = [self._view(currency) for currency in VIEW_CURRENCIES]
         except sqlite3.Error as exc:
             logger.warning("Could not read the commissions, so equity is not saved: %s", exc, extra=_DOMAIN)
             return
-        self._history.record_equity(
-            day,
-            equity=equity,
-            initial_equity=self._initial_equity,
-            broker_net_liquidation=self._broker_net_liquidation(),
-            strategies=strategies,
+        exposures = self._exposures()
+        self._history.record_equity(day, views, exposures)
+        if day != self._reported_on:
+            self._reported_on = day
+            self._report(next(view for view in views if view.currency == self._rates.base), exposures)
+
+    def _view(self, currency: str) -> PortfolioEquity:
+        broker = self._prices.broker_net_liquidation
+        rows = self._strategies(currency)
+        view = PortfolioEquity(
+            currency=currency,
+            initial_equity=self._initial_equity[currency],
+            broker_net_liquidation=(
+                broker * self._rates.rate(self._prices.account_currency, currency)
+                if broker is not None and self._prices.account_currency is not None
+                else None
+            ),
+            strategies=rows,
+        )
+        shares = self._allocator.get_all_summaries()
+        return replace(
+            view,
+            strategies=[
+                replace(row, allocated=shares[row.strategy_name].weight * view.equity)
+                if row.strategy_name in shares
+                else row
+                for row in rows
+            ],
         )
 
-    def _strategies(self, equity: Decimal) -> list[StrategyEquity]:
-        commissions = self._commissions()
-        capital = self._allocator.get_all_summaries()
-        held = self._ledger.get_all_positions()
-        rows = []
-        for name in sorted({*held, *capital, *commissions}):
-            positions = list(held.get(name, {}).values())
-            values = [p.quantity * p.avg_entry_price + p.unrealized_pnl for p in positions if p.quantity]
-            rows.append(
-                StrategyEquity(
-                    strategy_name=name,
-                    realized_pnl=sum((p.realized_pnl for p in positions), _ZERO),
-                    unrealized_pnl=sum((p.unrealized_pnl for p in positions if p.quantity), _ZERO),
-                    commission=commissions.get(name, _ZERO),
-                    exposure=sum((abs(value) for value in values), _ZERO),
-                    market_value=sum(values, _ZERO),
-                    open_positions=len(values),
-                    allocated=capital[name].weight * equity if name in capital else None,
-                )
+    def _strategies(self, currency: str) -> list[StrategyEquity]:
+        commissions = self._commissions(currency)
+        held = self._ledger.valuations(currency)
+        return [
+            StrategyEquity(name, held.get(name, Valuation()), commissions.get(name, _ZERO), None)
+            for name in sorted({*held, *self._allocator.get_all_summaries(), *commissions})
+        ]
+
+    def _exposures(self) -> list[CurrencyExposure]:
+        """What depends on each currency: of the account with its cash, then of each strategy."""
+        cash = dict(self._prices.cash)
+        values: dict[tuple[str, str], dict[str, Decimal]] = {
+            ("", currency): dict.fromkeys(VIEW_CURRENCIES, _ZERO) for currency in cash
+        }
+        for view in VIEW_CURRENCIES:
+            for (strategy, symbol), value in self._ledger.values(view).items():
+                currency = self._exposure_currency(symbol)
+                for owner in ("", strategy):
+                    values.setdefault((owner, currency), dict.fromkeys(VIEW_CURRENCIES, _ZERO))[view] += value
+        return [
+            CurrencyExposure(owner, currency, in_views, cash.get(currency) if not owner else None)
+            for (owner, currency), in_views in sorted(values.items())
+        ]
+
+    def _report(self, view: PortfolioEquity, exposures: Iterable[CurrencyExposure]) -> None:
+        """Say in the log, once a day, what a move of each foreign currency would cost or bring."""
+        for row in exposures:
+            value = row.in_views[view.currency]
+            if row.strategy_name or row.currency == view.currency or not value:
+                continue
+            logger.info(
+                "Currency risk: %.0f %s, %.1f%% of equity, depends on %s. If %s moves by 1%% that is %.0f %s, by 5%% "
+                "%.0f %s.",
+                value,
+                view.currency,
+                100 * value / view.equity if view.equity else _ZERO,
+                row.currency,
+                row.currency,
+                abs(value) / 100,
+                view.currency,
+                abs(value) / 20,
+                view.currency,
+                extra=_DOMAIN,
             )
-        return rows

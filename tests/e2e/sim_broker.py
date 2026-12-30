@@ -137,7 +137,7 @@ class SimBroker:
     account: str = ACCOUNT
     base_currency: str = "GBP"
     net_liquidation: float = 100_000.0
-    cash: dict[str, float] = field(default_factory=dict)
+    cash: dict[str, float] = field(default_factory=lambda: {"GBP": 100_000.0})
     pound_in_dollars: float | None = 1.0
     """The exchange rate now. ``None``: IBKR sends none."""
     past_pound_in_dollars: dict[date, float] = field(default_factory=dict)
