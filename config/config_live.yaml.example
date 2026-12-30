@@ -137,8 +137,10 @@ execution:
   # Strategies to trade: names of releases, made with "research.py promote" from a backtest that was good enough.
   # Each needs a weight under capital.strategy_weights. What it trades, and when, is part of the release.
   strategies: []
-  daily_wake_time_et: "09:00"                 # New York time at which strategies run, on the last close
-  order_submission_deadline_et: "09:20"       # Later than this, nothing is sent for the open (at most 09:25)
+  # When strategies run on the last close, in the time of each market. After the deadline nothing is sent for the open.
+  markets:
+    US: {run: "09:00", deadline: "09:20"}       # New York time, deadline at most 09:25
+    LONDON: {run: "07:15", deadline: "07:45"}   # London time, deadline at most 07:49
   weekly_rebalance_day: 0                     # Weekly strategies: 0 = Monday, or the next session
   # Symbols that are not US stocks. A backtest uses the same entry, so a change here needs "research.py recheck".
   listings:

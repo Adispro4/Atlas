@@ -20,7 +20,6 @@ import uuid
 from copy import deepcopy
 from dataclasses import dataclass, replace
 from datetime import UTC, date, datetime, timedelta
-from datetime import time as datetime_time
 from decimal import Decimal
 from typing import TYPE_CHECKING, Any
 from zoneinfo import ZoneInfo
@@ -31,6 +30,7 @@ from pydantic import ValidationError as _PydanticValidationError
 from src.core.bar_checks import BarFinding, describe, scale_change, usable_bars
 from src.core.const import EXTRA_BARS
 from src.core.errors import ConfigurationError, IBKRConnectionError, IBKRError, PrecisionError, StateTransitionError
+from src.core.markets import US
 from src.core.order_rules import affordable_shares
 from src.core.rebalance import DeltaOrder as _DeltaOrder
 from src.core.rebalance import RebalanceOrders as _DeltaComputationEngine
@@ -49,10 +49,12 @@ if TYPE_CHECKING:
 
     from src.core.bar_checks import BarChecker
     from src.core.context import LiveContext
+    from src.core.markets import Market
     from src.core.types import NotifierProtocol
     from src.data.historical.parquet_store import ParquetStore
     from src.execution.orchestration.broker_requests import BrokerRequests
     from src.execution.orchestration.capital import CapitalAllocator
+    from src.execution.orchestration.instruments import InstrumentFinder
     from src.execution.orchestration.release_loader import TradingRelease
     from src.execution.orchestration.schedule import MorningSchedule
     from src.execution.orders.execution import ExecutionManager, OrderResult
@@ -115,9 +117,6 @@ class _WaitingBuys:
     universe_data: dict[str, Any]
     portfolio_target: PortfolioTarget
 
-
-_DAILY_BAR_FINAL_ET = datetime_time(16, 15)
-"""From then on, the daily bar of the current day counts as complete."""
 
 _MAX_GAP_DAYS = 365
 
@@ -645,7 +644,8 @@ class EODRefreshTask:
         """
         import pandas as pd  # runtime import — pd only in TYPE_CHECKING at module level
 
-        now_et = datetime.now(_US_EASTERN)
+        market = self._context.config.execution.market_of(symbol)
+        now = datetime.now(market.zone)
         records: list[dict[str, Any]] = []
         for bar in bars:
             ts = _parse_bar_date(str(bar.get("date", "")))
@@ -657,7 +657,7 @@ class EODRefreshTask:
                     extra=_DATA_DOMAIN,
                 )
                 continue
-            if ts.date() == now_et.date() and now_et.time() < _DAILY_BAR_FINAL_ET:
+            if ts.date() == now.date() and now.time() < market.bar_final:
                 continue  # still changing
             records.append(
                 {
@@ -796,7 +796,7 @@ class EODRefreshTask:
 
 
 class UniverseRebalanceScheduler:
-    """Full-lifecycle orchestrator for universe/factor strategies.
+    """Full-lifecycle orchestrator for the universe/factor strategies of one market.
 
     Discovers, activates, and schedules universe strategies according to
     their ``rebalance_frequency`` (daily, weekly, monthly). ``MorningSchedule``
@@ -830,6 +830,8 @@ class UniverseRebalanceScheduler:
         kill_switch_event: asyncio.Event,
         checker: BarChecker,
         releases: Mapping[str, TradingRelease],
+        finder: InstrumentFinder,
+        market: Market = US,
         notifier: NotifierProtocol | None = None,
         portfolio_risk_policy: PortfolioRiskPolicy | None = None,
         signal_ranker: SignalRanker | None = None,
@@ -846,6 +848,8 @@ class UniverseRebalanceScheduler:
         self._equity_provider = equity_provider
         self._kill_switch_event = kill_switch_event
         self._releases = releases
+        self._finder = finder
+        self._market = market
         self._checker = checker
         self._splits: dict[tuple[str, date], BarFinding] = {}
         """Splits by symbol and the morning on which they were noticed."""
@@ -862,13 +866,17 @@ class UniverseRebalanceScheduler:
         try:
             if not await self._wait_for_operational(shutdown_event):
                 return
-            strategies = self._context.config.execution.universe_strategies
+            strategies = [
+                name for name in self._context.config.execution.universe_strategies if self._trades_here(name)
+            ]
             for name in strategies:
-                self._activate_strategy(name)
+                if self._market is US or await self._finder.confirm(name, self._symbols_of(name), *stop):
+                    self._activate_strategy(name)
             if not self._active_universe_strategies:
                 logger.log(
                     logging.WARNING if strategies else logging.INFO,
-                    "No universe strategy is active — scheduler idle",
+                    "No universe strategy is active in %s — scheduler idle",
+                    self._market.city,
                     extra=_DOMAIN,
                 )
                 while await sleep_or_stop(self._POLL_INTERVAL, *stop):
@@ -882,6 +890,15 @@ class UniverseRebalanceScheduler:
             logger.info("Universe scheduler cancelled — exiting", extra=_DOMAIN)
         finally:
             self._active_universe_strategies.clear()
+
+    def _symbols_of(self, name: str) -> list[str]:
+        item = self._releases.get(name)
+        return list(item.release.form.symbols) if item is not None else []
+
+    def _trades_here(self, name: str) -> bool:
+        """Whether the strategy trades in this market. All its symbols do, or it would have been refused."""
+        execution = self._context.config.execution
+        return next((execution.market_of(symbol) for symbol in self._symbols_of(name)), US) is self._market
 
     def _due(self, day: date) -> list[_ActiveUniverseStrategy]:
         """Strategies that rebalance on *day*, in config order. The risk gate refuses the buys of a paused one."""

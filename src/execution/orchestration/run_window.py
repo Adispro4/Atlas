@@ -8,15 +8,16 @@ from typing import TYPE_CHECKING
 
 from src.core.run_window import run_window_lock
 from src.core.waiting import sleep_until
-from src.execution.orchestration.schedule import ET
 
 
 if TYPE_CHECKING:
     import asyncio
+    from collections.abc import Collection
     from datetime import date
 
     from src.core.config import SystemConfig
     from src.core.file_lock import FileLock
+    from src.core.markets import Market
 
 
 __all__: list[str] = ["hold_run_windows"]
@@ -34,19 +35,20 @@ _LOCK_TIMEOUT_SECONDS = 1.0
 _SATURDAY = 5
 
 
-async def hold_run_windows(config: SystemConfig, *stop: asyncio.Event) -> None:
-    """Hold the run window lock around every morning run, until a *stop* event is set.
+async def hold_run_windows(config: SystemConfig, markets: Collection[Market], *stop: asyncio.Event) -> None:
+    """Hold the run window lock around the morning run of each of the *markets*, until a *stop* event is set.
 
     A holiday counts as a run, which only delays a download.
     """
-    if not (config.execution.strategies or config.execution.universe_strategies):
+    if not markets:
         return
     lock = run_window_lock(config.ibkr.trading_mode)
-    day = datetime.now(ET).date()
+    day = datetime.now(UTC).date()
     try:
         while True:
-            start, end = _window(config, day)
-            if day.weekday() < _SATURDAY and datetime.now(UTC) < end:
+            for start, end in _windows(config, markets, day) if day.weekday() < _SATURDAY else ():
+                if datetime.now(UTC) >= end:
+                    continue
                 if not await sleep_until(start, *stop):
                     return
                 _take(lock)
@@ -69,7 +71,19 @@ def _take(lock: FileLock) -> None:
     logger.warning("Downloads are not held back during this run: %s", reason, extra=_DOMAIN)
 
 
-def _window(config: SystemConfig, day: date) -> tuple[datetime, datetime]:
-    wake = datetime.combine(day, time.fromisoformat(config.execution.daily_wake_time_et), ET)
-    deadline = datetime.combine(day, time.fromisoformat(config.execution.order_submission_deadline_et), ET)
-    return (wake - BEFORE_RUN).astimezone(UTC), (deadline + AFTER_DEADLINE).astimezone(UTC)
+def _windows(config: SystemConfig, markets: Collection[Market], day: date) -> list[tuple[datetime, datetime]]:
+    """Start and end of the run of each market on *day*, first one first. Those that overlap are one."""
+    windows: list[tuple[datetime, datetime]] = []
+    for start, end in sorted(
+        (
+            market.at(day, time.fromisoformat(times.run)) - BEFORE_RUN,
+            market.at(day, time.fromisoformat(times.deadline)) + AFTER_DEADLINE,
+        )
+        for market in markets
+        for times in [config.execution.markets.of(market)]
+    ):
+        if windows and start <= windows[-1][1]:
+            windows[-1] = windows[-1][0], max(end, windows[-1][1])
+        else:
+            windows.append((start, end))
+    return windows

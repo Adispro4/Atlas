@@ -27,12 +27,18 @@ import re
 import sys
 from decimal import Decimal
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from src.core.config import SystemConfig, load_and_validate_config, resolve_config_path
 from src.core.const import FIRST_LIVE_REQUEST_ID, KILL_SWITCH_DIR
 from src.core.errors import ConfigurationError
 from src.core.logging import configure_logging
+from src.core.markets import MARKETS, US, Market, first_to_open
+
+
+if TYPE_CHECKING:
+    from src.execution.orchestration.release_loader import LoadedReleases
+    from src.execution.orders.execution import VirtualLedger
 
 
 logger = logging.getLogger(__name__)
@@ -40,8 +46,9 @@ logger = logging.getLogger(__name__)
 _DOMAIN: dict[str, str] = {"domain": "[SYSTEM.CORE]"}
 
 _KILL_SWITCH_EXIT_TIMEOUT_SECONDS = 45.0
-_ACCOUNT_CURRENCY_TIMEOUT_SECONDS = 60.0
 """Longest wait for the kill switch to finish liquidating before disconnecting."""
+
+_ACCOUNT_CURRENCY_TIMEOUT_SECONDS = 60.0
 
 
 def _build_parser() -> argparse.ArgumentParser:
@@ -209,6 +216,7 @@ async def _run_gateway(config: SystemConfig, config_path: Path) -> None:  # noqa
     from src.execution.orchestration.daily_runner import DailyRunner
     from src.execution.orchestration.dispatcher import StrategyDispatcher
     from src.execution.orchestration.drift import DriftMonitor
+    from src.execution.orchestration.instruments import InstrumentFinder
     from src.execution.orchestration.release_loader import load_releases
     from src.execution.orchestration.run_window import hold_run_windows
     from src.execution.orchestration.schedule import MorningSchedule
@@ -316,6 +324,7 @@ async def _run_gateway(config: SystemConfig, config_path: Path) -> None:  # noqa
 
             daily_breaker = DailyCircuitBreaker(
                 config=config,
+                first_market=first_to_open(market.name for market in _markets_in_use(config, releases, ledger)),
                 gateway=gateway,
                 state_persistence=state_persistence,
                 notifier=context.notifier,
@@ -350,9 +359,8 @@ async def _run_gateway(config: SystemConfig, config_path: Path) -> None:  # noqa
             )
 
             # ── Feature 4.4: Risk Gate (wired into ExecutionManager) ─
-            trading_hours = TradingHours()
+            trading_hours = TradingHours(config.execution.market_of)
             price_rules = PriceRules(config.execution.listing)
-            schedule = MorningSchedule(requests, trading_hours, config.execution, rates)
             registry = Path(config.storage.strategy_registry_db)
             bar_checker = BarChecker(config.data, lambda: read_accepted_jumps(registry))
             risk_gate = RiskGate(
@@ -416,14 +424,21 @@ async def _run_gateway(config: SystemConfig, config_path: Path) -> None:  # noqa
             await execution_manager.restore_protection()
 
             # Orders outside trading hours are refused, so the hours must be known from the start.
-            try:
-                await schedule.refresh()
-            except (IBKRError, TimeoutError):
-                logger.critical(
-                    "IBKR did not send the trading hours. No position can be opened or closed until it does.",
-                    exc_info=True,
-                    extra=_DOMAIN,
-                )
+            markets = _markets_in_use(config, releases, ledger)
+            schedules = {
+                market.name: MorningSchedule(requests, trading_hours, config.execution, rates, market)
+                for market in markets
+            }
+            for schedule in schedules.values():
+                try:
+                    await schedule.refresh()
+                except (IBKRError, TimeoutError):
+                    logger.critical(
+                        "IBKR did not send the trading hours of %s. No position there can be opened or closed until it does.",
+                        schedule.market.city,
+                        exc_info=True,
+                        extra=_DOMAIN,
+                    )
 
             # ── Feature 5.4: Kill Switch & Circuit Breakers ──────────
             # Load persisted HWM from previous session (if available)
@@ -512,22 +527,28 @@ async def _run_gateway(config: SystemConfig, config_path: Path) -> None:  # noqa
             api_server = uvicorn.Server(api_config)
 
             # ── Feature 8.2: Universe Rebalance Scheduler + EOD Refresh ──
-            universe_scheduler = UniverseRebalanceScheduler(
-                context=context,
-                execution_manager=execution_manager,
-                state_persistence=state_persistence,
-                capital_allocator=capital_allocator,
-                parquet_store=parquet_store,
-                schedule=schedule,
-                requests=requests,
-                prices=prices,
-                rates=rates,
-                equity_provider=equity_provider,
-                kill_switch_event=kill_switch_event,
-                checker=bar_checker,
-                releases=releases.trading,
-                notifier=context.notifier,
-            )
+            finder = InstrumentFinder(config.execution, requests, trading_hours, price_rules)
+            universe_schedulers = [
+                UniverseRebalanceScheduler(
+                    context=context,
+                    execution_manager=execution_manager,
+                    state_persistence=state_persistence,
+                    capital_allocator=capital_allocator,
+                    parquet_store=parquet_store,
+                    schedule=schedule,
+                    market=schedule.market,
+                    requests=requests,
+                    finder=finder,
+                    prices=prices,
+                    rates=rates,
+                    equity_provider=equity_provider,
+                    kill_switch_event=kill_switch_event,
+                    checker=bar_checker,
+                    releases=releases.trading,
+                    notifier=context.notifier,
+                )
+                for schedule in schedules.values()
+            ]
             eod_refresh_task = EODRefreshTask(
                 context=context,
                 gateway=gateway,
@@ -538,13 +559,12 @@ async def _run_gateway(config: SystemConfig, config_path: Path) -> None:  # noqa
 
             # ── Feature 5.1: Strategy Dispatcher ─────────────────────
             daily_runner = DailyRunner(
-                schedule=schedule,
+                schedules=schedules,
                 requests=requests,
-                hours=trading_hours,
+                finder=finder,
                 prices=prices,
                 state_persistence=state_persistence,
                 ledger=ledger,
-                execution=config.execution,
                 checker=bar_checker,
                 notifier=context.notifier,
             )
@@ -639,10 +659,11 @@ async def _run_gateway(config: SystemConfig, config_path: Path) -> None:  # noqa
                     fm_task = tg.create_task(feed_manager.run())  # noqa: F841 — managed by TaskGroup
                     sd_task = tg.create_task(dispatcher.run(shutdown_event))
                     shutdown_manager.set_dispatcher_task(sd_task)
-                    us_task = tg.create_task(universe_scheduler.run(shutdown_event))  # noqa: F841
+                    for universe_scheduler in universe_schedulers:
+                        tg.create_task(universe_scheduler.run(shutdown_event))
                     eod_task = tg.create_task(eod_refresh_task.run(shutdown_event))  # noqa: F841
                     tg.create_task(rates.run(shutdown_event, kill_switch_event))
-                    tg.create_task(hold_run_windows(config, shutdown_event, kill_switch_event))
+                    tg.create_task(hold_run_windows(config, releases.markets, shutdown_event, kill_switch_event))
 
                     # Feature 9.2: API server + position monitor
                     api_task = tg.create_task(api_server.serve())  # noqa: F841
@@ -741,6 +762,18 @@ async def _run_gateway(config: SystemConfig, config_path: Path) -> None:  # noqa
 
     if exit_code != 0:
         sys.exit(exit_code)
+
+
+def _markets_in_use(config: SystemConfig, releases: LoadedReleases, ledger: VirtualLedger) -> list[Market]:
+    """Where Atlas trades or still holds something. The US if there is nothing."""
+    held = {
+        config.execution.market_of(symbol).name
+        for positions in ledger.get_all_positions().values()
+        for symbol, position in positions.items()
+        if position.quantity
+    }
+    used = held | {market.name for market in releases.markets}
+    return [market for name, market in MARKETS.items() if name in used] or [US]
 
 
 def _in_views(amount: Decimal, currency: str, pound_in_dollars: Decimal) -> dict[str, Decimal]:

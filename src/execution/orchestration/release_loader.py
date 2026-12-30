@@ -15,6 +15,7 @@ from typing import TYPE_CHECKING, Any
 
 from src.core.config import ExecutionConfig
 from src.core.errors import ConfigurationError
+from src.core.markets import MARKETS
 from src.core.releases import ReleaseError, ReleaseStore, why_no_entries
 from src.strategy.base_universe import BaseUniverseStrategy
 from src.strategy.parameters import ParameterError, build_strategy
@@ -23,6 +24,7 @@ from src.strategy.validation_gate import load_strategy_source, validate_strategy
 
 if TYPE_CHECKING:
     from src.core.config import SystemConfig
+    from src.core.markets import Market
     from src.core.releases import Release
     from src.core.types import NotifierProtocol
     from src.execution.state.state import StatePersistence
@@ -52,6 +54,13 @@ class LoadedReleases:
     trading: dict[str, TradingRelease]
     refused: dict[str, str]
     """Names in the configuration that do not trade, and why."""
+
+    @property
+    def markets(self) -> list[Market]:
+        """Where the releases trade."""
+        symbols = {symbol for item in self.trading.values() for symbol in item.release.form.symbols}
+        used = {self.config.execution.market_of(symbol).name for symbol in symbols}
+        return [market for name, market in MARKETS.items() if name in used]
 
     @property
     def ids(self) -> dict[str, str]:
@@ -149,6 +158,12 @@ def _check_listings(release: Release, config: SystemConfig, exchanges: dict[str,
         if listing.market != "US":
             msg = f"{symbol} is listed in the market {listing.market}, which Atlas cannot trade yet"
             raise ReleaseError(msg)
+    markets = {
+        config.execution.market_of(symbol).city for symbol in [*release.form.symbols, *release.form.extra_symbols]
+    }
+    if len(markets) > 1:
+        msg = f"it uses symbols from {' and '.join(sorted(markets))}, which open at different times"
+        raise ReleaseError(msg)
     if release.form.kind == "universe" or not release.primary_exchange:
         return
     symbol = release.form.symbols[0]

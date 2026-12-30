@@ -29,6 +29,7 @@ from typing import TYPE_CHECKING, Any, Protocol
 from zoneinfo import ZoneInfo
 
 from src.core.const import KILL_SWITCH_DIR
+from src.core.markets import US
 from src.core.order_rules import concentration_problem, currency_exposure_problem, largest_size, price_is_acceptable
 from src.core.precision import to_execution_decimal
 
@@ -38,6 +39,7 @@ if TYPE_CHECKING:
     from pathlib import Path
 
     from src.core.config import SystemConfig
+    from src.core.markets import Market
     from src.core.types import NotifierProtocol, SymbolPriceProvider
     from src.execution.orders.execution import AuditedOrder, ExecutionManager, VirtualLedger
     from src.execution.orders.prices import PriceBook
@@ -82,17 +84,8 @@ _NO_FLY_START_MINUTE: int = 55
 _NO_FLY_END_HOUR: int = 16
 _NO_FLY_END_MINUTE: int = 0
 
-# RTH open boundary: 09:30 US/Eastern (session open).
-_RTH_OPEN_HOUR: int = 9
-_RTH_OPEN_MINUTE: int = 30
-
 # Timeframes subject to session-close no-fly zone (daily exempt).
 _NO_FLY_TIMEFRAMES: frozenset[str] = frozenset({"1 min", "5 mins", "15 mins", "1 hour", "4 hours"})
-
-
-def _session_date(now_utc: datetime) -> date:
-    """The day whose 09:30 opening in New York most recently passed."""
-    return (now_utc.astimezone(_ET).replace(tzinfo=None) - timedelta(hours=9, minutes=30)).date()
 
 
 # ── BracketPolicy ────────────────────────────────────────────────────────────
@@ -402,11 +395,14 @@ class DailyCircuitBreaker:
         gateway: IBKRGateway,
         state_persistence: StatePersistence,
         notifier: NotifierProtocol | None = None,
+        first_market: Market = US,
     ) -> None:
         self._config = config
         self._gateway = gateway
         self._state_persistence = state_persistence
         self._notifier = notifier
+        self._first_market = first_market
+        """Of those that Atlas trades, the one that opens first. Its open begins the day of the limit."""
 
         self._daily_loss_limit: Decimal = to_execution_decimal(config.risk.daily_loss_limit)
         self._state: CircuitBreakerState | None = None
@@ -422,10 +418,10 @@ class DailyCircuitBreaker:
     def is_halted(self) -> bool:
         """Whether the daily trading halt is currently active.
 
-        A halt covers the rest of its day in New York. The next morning's
-        run, which comes before the reset at 09:30, may trade.
+        A halt covers the rest of its day at the first market. The next
+        morning's run, which comes before the reset at the open, may trade.
         """
-        return self._daily_halt_active and self._halt_date in (None, datetime.now(_ET).date())
+        return self._daily_halt_active and self._halt_date in (None, self._first_market.today())
 
     @property
     def state(self) -> CircuitBreakerState | None:
@@ -435,7 +431,7 @@ class DailyCircuitBreaker:
     def restore(self) -> None:
         """Continue the session that was running before a restart, if it is still the same one."""
         saved = self._state_persistence.load_daily_session()
-        if saved is None or saved.session_date != _session_date(datetime.now(UTC)):
+        if saved is None or saved.session_date != self._first_market.last_open(datetime.now(UTC)):
             return
         self._last_reset_date = saved.session_date
         self._halt_date = saved.halt_date
@@ -459,7 +455,7 @@ class DailyCircuitBreaker:
             return
         try:
             self._state_persistence.save_daily_session(
-                session_date=_session_date(datetime.now(UTC)),
+                session_date=self._first_market.last_open(datetime.now(UTC)),
                 start_equity=self._state.session_start_equity,
                 halt_date=self._halt_date,
             )
@@ -550,7 +546,7 @@ class DailyCircuitBreaker:
                 triggered=True,
                 triggered_at=now_utc,
             )
-            self._halt_date = now_utc.astimezone(_ET).date()
+            self._halt_date = now_utc.astimezone(self._first_market.zone).date()
             self._save_session()
 
             logger.warning(
@@ -624,14 +620,14 @@ class DailyCircuitBreaker:
         return False
 
     def try_session_reset(self, current_equity: Decimal, now_utc: datetime) -> None:
-        """Reset the daily circuit breaker at RTH open boundary.
+        """Reset the daily circuit breaker when the first market opens.
 
         Clears the daily halt flag and discards the previous session's
         ``CircuitBreakerState``.  The next ``evaluate()`` call captures
         fresh ``session_start_equity``.
 
-        Resets when *now_utc* is at or after 09:30 US/Eastern AND the
-        current date (US/Eastern) differs from ``_last_reset_date``.
+        Resets when *now_utc* is at or after the opening time of the first
+        market AND the date there differs from ``_last_reset_date``.
 
         Parameters
         ----------
@@ -642,20 +638,16 @@ class DailyCircuitBreaker:
         now_utc : datetime
             Current UTC timestamp for RTH boundary check.
         """
-        now_et = now_utc.astimezone(_ET)
-
-        # Must be at or after 09:30 ET
-        if now_et.hour < _RTH_OPEN_HOUR or (now_et.hour == _RTH_OPEN_HOUR and now_et.minute < _RTH_OPEN_MINUTE):
+        today = now_utc.astimezone(self._first_market.zone).date()
+        if self._first_market.last_open(now_utc) != today:
             return
 
-        today_et = now_et.date()
-
         # Already reset today
-        if self._last_reset_date is not None and self._last_reset_date == today_et:
+        if self._last_reset_date is not None and self._last_reset_date == today:
             return
 
         # Perform reset
-        self._last_reset_date = today_et
+        self._last_reset_date = today
         self._daily_halt_active = False
         self._halt_date = None
         self._dry_run_daily_warned = False
@@ -663,7 +655,7 @@ class DailyCircuitBreaker:
 
         logger.info(
             "Daily circuit breaker RESET at RTH open: date=%s equity=%s",
-            today_et,
+            today,
             current_equity,
             extra=_DOMAIN,
         )

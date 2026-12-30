@@ -20,6 +20,7 @@ from pydantic import BaseModel, Field, field_validator, model_validator
 from src.core.const import RANKING_MAX_LOOKBACK, RANKING_VALID_LOOKBACK_KEYS, RANKING_VALID_WEIGHT_KEYS
 from src.core.contracts import EquityContract
 from src.core.errors import ConfigurationError
+from src.core.markets import LONDON, MARKETS, US, Market
 
 
 __all__: list[str] = [
@@ -600,9 +601,6 @@ class UniverseBracketOverrideConfig(BaseModel):
     take_profit_atr_multiplier: float = Field(default=3.0, gt=0.0)
 
 
-_LATEST_ORDER_DEADLINE_ET: str = "09:25"
-
-
 class ListingConfig(BaseModel):
     """Where a stock or ETF is listed. The default is a US stock."""
 
@@ -643,6 +641,53 @@ class InstrumentConfig(BaseModel):
     schedule: Literal["daily", "weekly"] = "daily"
 
 
+_HH_MM: re.Pattern[str] = re.compile(r"^([01]\d|2[0-3]):[0-5]\d$")
+
+
+class MarketTimes(BaseModel):
+    """When strategies run before the open of a market, in its own time."""
+
+    model_config = {"frozen": True, "extra": "forbid"}
+
+    run: str
+    """``HH:MM``. Daily and weekly strategies decide on the last close."""
+    deadline: str
+    """``HH:MM``. No strategy order for the open is sent after this. A missed run is skipped."""
+
+
+class MarketsConfig(BaseModel):
+    """The times of each market."""
+
+    model_config = {"frozen": True, "extra": "forbid"}
+
+    US: MarketTimes = MarketTimes(run="09:00", deadline="09:20")
+    LONDON: MarketTimes = MarketTimes(run="07:15", deadline="07:45")
+
+    def of(self, market: Market) -> MarketTimes:
+        """The times of *market*."""
+        times: MarketTimes = getattr(self, market.name)
+        return times
+
+    @model_validator(mode="after")
+    def _check(self) -> "MarketsConfig":
+        for market in (US, LONDON):
+            times, key = self.of(market), f"execution.markets.{market.name}"
+            for name, value in (("run", times.run), ("deadline", times.deadline)):
+                if not _HH_MM.fullmatch(value):
+                    raise ConfigurationError(f"{key}.{name} = '{value}' is not valid HH:MM (00:00-23:59)")
+            if times.run >= times.deadline:
+                raise ConfigurationError(f"{key}.run ('{times.run}') must be before its deadline ('{times.deadline}')")
+            if times.deadline > (latest := market.latest_deadline.strftime("%H:%M")):
+                raise ConfigurationError(
+                    f"{key}.deadline ('{times.deadline}') must not be after {latest}, because exchanges stop taking "
+                    "orders for the opening auction shortly after that"
+                )
+        return self
+
+
+_MOVED_TIMES = {"daily_wake_time_et": "run", "order_submission_deadline_et": "deadline"}
+
+
 class ExecutionConfig(BaseModel):
     """Order execution lifecycle configuration."""
 
@@ -669,6 +714,8 @@ class ExecutionConfig(BaseModel):
     listings: dict[str, ListingConfig] = Field(default_factory=dict)
     """Symbols that are not plain US stocks. One ticker has one listing."""
 
+    markets: MarketsConfig = MarketsConfig()
+
     mode_b_mtm_snapshots: bool = True
     """If *True*, Mode B fetches snapshot prices for mark-to-market.
     Falls back to the latest bar close if snapshot fails.
@@ -677,11 +724,7 @@ class ExecutionConfig(BaseModel):
     # ── Universe strategy fields (Feature 8.2) ───────────────────────
     universe_strategies: list[str] = Field(default_factory=list)
     """Those of ``strategies`` that trade a universe. Set by ``live.py``, like ``instruments``."""
-    daily_wake_time_et: str = Field(default="09:00")
-    """When daily and weekly strategies run, before that day's open."""
     weekly_rebalance_day: int = Field(default=0, ge=0, le=4)
-    order_submission_deadline_et: str = Field(default="09:20")
-    """No strategy order for the open is sent after this. A missed run is skipped."""
     eod_refresh_time_et: str = Field(default="16:30")
     eod_refresh_enabled: bool = True
     snapshot_failure_alert_threshold_pct: float = Field(default=0.0, ge=0.0, le=100.0)
@@ -692,7 +735,6 @@ class ExecutionConfig(BaseModel):
     eod_refresh_retry_enabled: bool = True
 
     # ── Compiled regexes for universe field validation ────────────────
-    _HH_MM_RE: ClassVar[re.Pattern[str]] = re.compile(r"^([01]\d|2[0-3]):[0-5]\d$")
     _STRATEGY_NAME_RE: ClassVar[re.Pattern[str]] = re.compile(r"^[a-z][a-z0-9_]{0,63}$")
 
     def listing(self, symbol: str) -> ListingConfig:
@@ -702,10 +744,22 @@ class ExecutionConfig(BaseModel):
         exchanges = (item.primary_exchange for item in self.instruments.values() if item.symbol == symbol)
         return ListingConfig(primary_exchange=next(filter(None, exchanges), ""))
 
+    def market_of(self, symbol: str) -> Market:
+        """Whose hours and holidays count for *symbol*."""
+        return MARKETS[self.listing(symbol).market]
+
     def contract(self, symbol: str) -> EquityContract:
         """The contract of *symbol*. Every order and data request in trading uses this one."""
         listing = self.listing(symbol)
         return EquityContract(symbol=symbol, currency=listing.currency, primary_exchange=listing.primary_exchange)
+
+    @model_validator(mode="before")
+    @classmethod
+    def _refuse_moved_times(cls, values: Any) -> Any:
+        if isinstance(values, dict) and (old := sorted(_MOVED_TIMES.keys() & values.keys())):
+            moves = ", ".join(f"execution.{name} is now execution.markets.US.{_MOVED_TIMES[name]}" for name in old)
+            raise ConfigurationError(f"each market has its own times: {moves}")
+        return values
 
     @model_validator(mode="after")
     def _validate_dispatch_modes(self) -> "ExecutionConfig":
@@ -736,24 +790,20 @@ class ExecutionConfig(BaseModel):
         """Validate universe strategy time fields and strategy name format.
 
         Rules enforced:
-        (d) All four *_et time fields must match HH:MM 24-hour format.
+        (d) The *_et time fields must match HH:MM 24-hour format.
         (e) Each universe_strategies name must be a valid snake_case identifier
             with no path separators.
-        (a) daily_wake_time_et must be strictly before order_submission_deadline_et,
-            which must leave time before the opening auction.
-        (b) eod_refresh_time_et must be strictly after order_submission_deadline_et.
+        (b) eod_refresh_time_et must be strictly after the US deadline.
         (c) When eod_refresh_retry_enabled, eod_refresh_retry_time_et must be
-            strictly before daily_wake_time_et.
+            strictly before the US run.
         """
         # (d) HH:MM format validation
         time_fields = {
-            "daily_wake_time_et": self.daily_wake_time_et,
-            "order_submission_deadline_et": self.order_submission_deadline_et,
             "eod_refresh_time_et": self.eod_refresh_time_et,
             "eod_refresh_retry_time_et": self.eod_refresh_retry_time_et,
         }
         for field_name, value in time_fields.items():
-            if not ExecutionConfig._HH_MM_RE.fullmatch(value):
+            if not _HH_MM.fullmatch(value):
                 raise ConfigurationError(f"execution.{field_name} = '{value}' is not valid HH:MM (00:00-23:59)")
 
         # (e) Strategy name validation
@@ -765,35 +815,20 @@ class ExecutionConfig(BaseModel):
                     "no path separators"
                 )
 
-        # (a) Wake must be strictly before deadline
-        if self.daily_wake_time_et >= self.order_submission_deadline_et:
-            raise ConfigurationError(
-                f"execution.daily_wake_time_et ('{self.daily_wake_time_et}') "
-                f"must be strictly before order_submission_deadline_et "
-                f"('{self.order_submission_deadline_et}')"
-            )
-
         # (b) EOD refresh must be strictly after deadline
-        if self.eod_refresh_time_et <= self.order_submission_deadline_et:
+        us = self.markets.US
+        if self.eod_refresh_time_et <= us.deadline:
             raise ConfigurationError(
                 f"execution.eod_refresh_time_et ('{self.eod_refresh_time_et}') "
-                f"must be strictly after order_submission_deadline_et "
-                f"('{self.order_submission_deadline_et}')"
+                f"must be strictly after execution.markets.US.deadline ('{us.deadline}')"
             )
 
-        # (c) When retry enabled, retry must be strictly before wake
-        if self.eod_refresh_retry_enabled and self.eod_refresh_retry_time_et >= self.daily_wake_time_et:
+        # (c) When retry enabled, retry must be strictly before the run
+        if self.eod_refresh_retry_enabled and self.eod_refresh_retry_time_et >= us.run:
             raise ConfigurationError(
                 f"execution.eod_refresh_retry_time_et ('{self.eod_refresh_retry_time_et}') "
-                f"must be strictly before daily_wake_time_et "
-                f"('{self.daily_wake_time_et}') when eod_refresh_retry_enabled is True"
-            )
-
-        if self.order_submission_deadline_et > _LATEST_ORDER_DEADLINE_ET:
-            raise ConfigurationError(
-                f"execution.order_submission_deadline_et ('{self.order_submission_deadline_et}') "
-                f"must not be after {_LATEST_ORDER_DEADLINE_ET}, because exchanges stop taking "
-                "orders for the opening auction shortly after that"
+                f"must be strictly before execution.markets.US.run "
+                f"('{us.run}') when eod_refresh_retry_enabled is True"
             )
 
         return self
