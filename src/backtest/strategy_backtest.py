@@ -302,7 +302,8 @@ class _Run:
         self._max_drawdown_pct = to_execution_decimal(risk.kill_switch_max_drawdown_pct)
         self._marks: dict[str, Decimal] = {}
         self._highest_equity = initial_equity
-        self._last_equity = initial_equity
+        self._equity = initial_equity
+        """In the base currency at the last close. Limits use it all day, also after the open."""
         self.result = StrategyBacktestResult(currencies)
 
     # ── One day ──────────────────────────────────────────────────────────
@@ -430,8 +431,7 @@ class _Run:
                 in_symbol += self._in_base(held * price, position.currency, rates_of)
             if position.strategy == name:
                 of_strategy += self._in_base(held * self._marks[position.symbol], position.currency, rates_of)
-        equity = self._equity(self._base, rates_of)
-        action = order.action
+        equity, action = self._equity, order.action
         concentration = concentration_problem(in_symbol, equity, self._concentration_pct)
 
         if size <= _ZERO:
@@ -454,9 +454,7 @@ class _Run:
     def _trade_at_open(self, day: date, rates_of: date, changes: list[_Change]) -> None:
         bars = {symbol: bars.on(day) for symbol, bars in self._bars.items()}
         for symbol, bar in bars.items():
-            if bar is not None:
-                self._marks[symbol] = bar.open
-            elif self._bars[symbol].days and self._bars[symbol].days[0] < day:
+            if bar is None and self._bars[symbol].days and self._bars[symbol].days[0] < day:
                 self.result.missing_bars.append(MissingBar(symbol, day))
         closed_for_reversal: list[_Change] = []
         for change in sorted(changes, key=lambda change: change.order is None or change.order.order_type != "MKT"):
@@ -541,15 +539,6 @@ class _Run:
     def _in_base(self, amount: Decimal, currency: str, day: date) -> Decimal:
         return self._rates.convert(amount, currency, self._base, day)
 
-    def _equity(self, view: str, day: date) -> Decimal:
-        """Account value with the latest prices and the exchange rate of *day*."""
-        total = self._initial[view]
-        for item in self._strategies:
-            for result in self._account.results(item.strategy.name, day, self._marks):
-                if result.currency == view:
-                    total += result.profit
-        return total
-
     def _value(self, day: date) -> None:
         """Record the day at its close, and whether live would have stopped trading on it."""
         for symbol, bars in self._bars.items():
@@ -575,9 +564,9 @@ class _Run:
             )
         equity = self.result.portfolio[-len(self._currencies)].equity
         loss_limit = self._rates.convert(self._daily_loss_limit, _LIMITS_CURRENCY, self._base, day)
-        if self.result.loss_limit_day is None and self._last_equity - equity >= loss_limit:
+        if self.result.loss_limit_day is None and self._equity - equity >= loss_limit:
             self.result.loss_limit_day = day
-        self._last_equity = equity
+        self._equity = equity
         self._highest_equity = max(self._highest_equity, equity)
         drawdown_pct = (self._highest_equity - equity) / self._highest_equity * 100
         if self.result.kill_switch_day is None and drawdown_pct >= self._max_drawdown_pct:

@@ -1,0 +1,329 @@
+"""The strategy backtest and ``live.py`` make the same trades from the same prices.
+
+The same strategies run through the real live process with the simulated broker,
+and through the backtest. Signals, fills, positions and equity must be equal on
+every day. The broker walks each daily bar from the open to the worse extreme,
+the better one and the close. For an entry that still waits after the open, the
+better extreme comes first, because the backtest does not count it.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import random
+from collections import defaultdict
+from dataclasses import dataclass, field
+from datetime import UTC, date, datetime, timedelta
+from decimal import Decimal
+from typing import TYPE_CHECKING, Any
+
+import pandas as pd
+import pytest
+
+from src.backtest.strategy_backtest import StrategyBacktester, TradedStrategy
+from src.core.config import load_and_validate_config
+from src.core.currency import ExchangeRates
+from src.execution.orders import position_changes
+from src.strategy.base import BaseStrategy
+from tests.e2e.harness import signal
+
+
+if TYPE_CHECKING:
+    from collections.abc import Callable
+
+    from src.backtest.strategy_backtest import StrategyBacktestResult
+    from tests.e2e.harness import Atlas, Harness
+
+START = date(2026, 8, 17)
+LABOR_DAY = date(2026, 9, 7)
+HISTORY = 5
+"""Sessions before the first trading day."""
+
+Bar = tuple[date, float, float, float, float, float]
+Fill = tuple[date, str, str, float]
+
+
+@dataclass
+class Market:
+    """Prices of each symbol, and what each strategy wants on the close of each day."""
+
+    days: list[date]
+    bars: dict[str, list[Bar]]
+    wishes: dict[str, dict[date, dict[str, Any]]]
+
+    def plan(self, name: str) -> Callable[[Any], dict[str, Any]]:
+        """The strategy. It knows nothing but its bars."""
+        return lambda data: self.wishes[name][data.index[-1].date()]
+
+
+@dataclass
+class Records:
+    """What happened, in a form that both sides can fill in."""
+
+    signals: list[tuple[date, str, str, str | None, float]] = field(default_factory=list)
+    fills: dict[Fill, float] = field(default_factory=lambda: defaultdict(float))
+    """Shares by day, symbol, side and price."""
+    positions: dict[tuple[date, str], float] = field(default_factory=dict)
+    equity: dict[date, float] = field(default_factory=dict)
+
+
+STRATEGIES = {
+    "trend": ("AAPL", "daily", 0.4),
+    "swing": ("KO", "daily", 0.2),
+    "slow": ("PEP", "weekly", 0.2),
+    "second": ("KO", "daily", 0.2),
+}
+
+
+def _sessions(count: int) -> list[date]:
+    days = [START + timedelta(days=n) for n in range(count * 2)]
+    return [day for day in days if day.weekday() < 5 and day != LABOR_DAY][:count]
+
+
+def _market(seed: int, count: int) -> Market:
+    """Random prices and wishes. Bars are too narrow to reach the stop and the target of one entry."""
+    dice = random.Random(seed)  # noqa: S311 — not a secret
+    days = _sessions(HISTORY + count)
+    bars: dict[str, list[Bar]] = {}
+    wishes: dict[str, dict[date, dict[str, Any]]] = {}
+    for symbol in dict.fromkeys(symbol for symbol, _schedule, _weight in STRATEGIES.values()):
+        close = dice.uniform(60, 140)
+        rows: list[Bar] = []
+        for day in days:
+            open_ = close * dice.choice([1.0, dice.uniform(0.985, 1.015), dice.uniform(0.95, 1.05)])
+            close = open_ * dice.uniform(0.97, 1.03)
+            high = max(open_, close) * dice.uniform(1.0, 1.02)
+            low = min(open_, close) * dice.uniform(0.98, 1.0)
+            rows.append((day, *(round(price, 2) for price in (open_, high, low, close)), 1e6))  # type: ignore[arg-type]
+            close = rows[-1][4]
+        bars[symbol] = rows
+    for name, (symbol, _schedule, _weight) in STRATEGIES.items():
+        wishes[name] = {row[0]: _wish(dice, row[4]) for row in bars[symbol]}
+    return Market(days, bars, wishes)
+
+
+def _wish(dice: random.Random, close: float) -> dict[str, Any]:
+    kind = dice.random()
+    if kind < 0.35:
+        return {**signal(1, stop=1, goal=1), "signal": 0}
+    target = 0 if kind < 0.45 else dice.choice([20, 20, 35, 60, 160, 400, -15, -40])
+    side = -1 if target < 0 else 1
+    price = round(close * (1 - side * dice.uniform(-0.025, 0.02)), 2) if dice.random() < 0.4 else None
+    stop = round(close * (1 - side * dice.uniform(0.03, 0.05)), 2)
+    goal = round(close * (1 + side * dice.uniform(0.04, 0.07)), 2)
+    return signal(target, stop=stop, goal=goal, price=price)
+
+
+# ── Live ─────────────────────────────────────────────────────────────────────
+
+
+def _trade_live(harness: Harness, market: Market) -> Records:
+    records = Records()
+    broker = harness.broker
+    broker.holidays.add(LABOR_DAY)
+    for name, (symbol, schedule, weight) in STRATEGIES.items():
+        harness.add_strategy(name, market.plan(name), symbol=symbol, schedule=schedule, weight=weight)
+    trading_days = market.days[HISTORY:]
+
+    async def script(atlas: Atlas) -> None:
+        await atlas.started()
+        for number, day in enumerate(trading_days, start=HISTORY):
+            for symbol, rows in market.bars.items():
+                broker.bars[symbol] = rows[:number]
+                broker.prices[symbol] = rows[number - 1][4]
+            before = len(harness.rows("audit", "SELECT id FROM strategy_signals"))
+            await _refresh_equity(atlas)
+            harness.set_time(f"{day}T09:00:00")
+            due = 3 + (market.days[number - 1].isocalendar()[1] != day.isocalendar()[1])
+            await atlas.until(
+                lambda due=due, before=before: (
+                    len(harness.rows("audit", "SELECT id FROM strategy_signals")) == before + due
+                ),
+                f"the run of {day}",
+            )
+            await _quiet(harness, atlas, before_open=True)
+            harness.set_time(f"{day}T09:30:01")
+            broker.open_market(**{symbol: rows[number][1] for symbol, rows in market.bars.items()})
+            await _quiet(harness, atlas)
+            for symbol, rows in market.bars.items():
+                await _walk(harness, atlas, symbol, rows[number])
+            harness.set_time(f"{day}T16:00:01")
+            broker.close_market()
+            broker.send_marks()
+            await _quiet(harness, atlas)
+            for symbol in market.bars:
+                records.positions[day, symbol] = broker.position(symbol)
+            records.equity[day] = await atlas.equity()
+        await atlas.stop()
+
+    harness.set_time(f"{trading_days[0]}T08:30:00")
+    assert harness.run(script, timeout=240) == 0
+
+    names = "recorded_at, strategy_name, outcome, reason, COALESCE(target_quantity, 0)"
+    for at, *rest in harness.rows("audit", f"SELECT {names} FROM strategy_signals ORDER BY id"):  # noqa: S608
+        records.signals.append((datetime.fromisoformat(at).date(), *rest))  # type: ignore[arg-type]
+    for fill in broker.fills:
+        side = "BUY" if fill.order.sign > 0 else "SELL"
+        records.fills[fill.when.date(), fill.order.symbol, side, fill.price] += fill.shares
+    return records
+
+
+async def _refresh_equity(atlas: Atlas) -> None:
+    """Atlas does this every 10 seconds, but a whole day takes less here."""
+    assert atlas.shutdown_manager is not None
+    equity = await atlas.shutdown_manager._equity_provider.get_equity()
+    atlas.shutdown_manager._capital_allocator.update_account_equity(equity)
+
+
+async def _walk(harness: Harness, atlas: Atlas, symbol: str, bar: Bar) -> None:
+    """Move the price through the bar, stopping at the price of every order on the way."""
+    _day, _open, high, low, close, _volume = bar
+    held = harness.broker.position(symbol)
+    waiting = [o for o in harness.broker.working_orders(symbol) if not o.order.parentId and not o.order.ocaGroup]
+    long_side = waiting[0].sign > 0 if waiting else held > 0
+    extremes = [low, high] if long_side else [high, low]
+    if waiting:
+        extremes.reverse()
+    for end in [*extremes, close]:
+        while (now := harness.broker.prices[symbol]) != end:
+            levels = {
+                float(order.order.lmtPrice if order.order.orderType == "LMT" else order.order.auxPrice)
+                for order in harness.broker.working_orders(symbol)
+            }
+            between = [level for level in levels if min(now, end) < level < max(now, end)]
+            fills = len(harness.broker.fills)
+            harness.broker.trade(symbol, (min(between) if end > now else max(between)) if between else end)
+            if len(harness.broker.fills) != fills:
+                await _quiet(harness, atlas)
+
+
+async def _quiet(harness: Harness, atlas: Atlas, *, before_open: bool = False) -> None:
+    """Wait until Atlas has nothing left to do and its books agree with the broker.
+
+    Before the open, exits wait for the auction.
+    """
+    manager, broker = atlas.execution_manager, harness.broker
+    assert manager is not None
+
+    def settled() -> bool:
+        books: dict[str, float] = defaultdict(float)
+        for name, (symbol, _schedule, _weight) in STRATEGIES.items():
+            books[symbol] += atlas.held(name, symbol)
+        exits = manager._changer._exits and not before_open
+        return not exits and all(broker.position(symbol) == held for symbol, held in books.items())
+
+    same = 0
+    before: tuple[int, ...] = ()
+    while same < 4:
+        await atlas.until(settled, f"the books to agree: {broker.positions}")
+        now = len(broker.calls), len(broker.fills), len([o for o in broker.orders.values() if o.working])
+        same, before = (same + 1 if now == before else 0), now
+        await asyncio.sleep(0.02)
+
+
+# ── Backtest ─────────────────────────────────────────────────────────────────
+
+
+class _Same(BaseStrategy):
+    """The strategy of the live run."""
+
+    def __init__(self, name: str, plan: Callable[[Any], dict[str, Any]]) -> None:
+        super().__init__()
+        self._name, self._plan = name, plan
+
+    name = property(lambda self: self._name)
+    timeframe = property(lambda _self: "1 day")  # type: ignore[assignment]
+    min_warmup_bars = property(lambda _self: 1)
+
+    def generate_signals(self, data: pd.DataFrame) -> Any:
+        return self._plan(data)
+
+    def on_fill(self, fill_event: dict[str, object]) -> None:
+        pass
+
+
+def _trade_backtest(harness: Harness, market: Market) -> tuple[Records, StrategyBacktestResult]:
+    config = load_and_validate_config(harness.folder / "config.yaml")
+    equity = Decimal(str(config.risk.initial_equity_usd))
+    tester = StrategyBacktester(config, ExchangeRates({}), initial_equity=equity, currencies=["USD"])
+    items = [
+        TradedStrategy(_Same(name, market.plan(name)), symbol, weight, schedule)  # type: ignore[arg-type]
+        for name, (symbol, schedule, weight) in STRATEGIES.items()
+    ]
+    frames = {}
+    for symbol, rows in market.bars.items():
+        index = pd.DatetimeIndex([datetime(row[0].year, row[0].month, row[0].day, tzinfo=UTC) for row in rows])
+        columns = ["open", "high", "low", "close", "volume"]
+        frames[symbol] = pd.DataFrame([row[1:] for row in rows], columns=columns, index=index)
+    result = tester.run(items, frames, market.days, market.days[HISTORY])
+
+    records = Records()
+    for record in result.signals:
+        wanted = float(record.wanted or 0)
+        records.signals.append((record.day, record.strategy, record.outcome, record.reason, wanted))
+        for order in record.orders:
+            if order.fill_price is not None:
+                key = record.day, record.symbol, order.action, float(order.fill_price)
+                records.fills[key] += float(order.filled_quantity)
+    for trade in result.trades:
+        if trade.exit_reason in ("stop_loss", "take_profit"):
+            side = "SELL" if trade.side == "long" else "BUY"
+            records.fills[trade.exit_day, trade.symbol, side, float(trade.exit_price)] += float(trade.quantity)
+    for symbol in market.bars:
+        held = 0.0
+        for day in market.days[HISTORY:]:
+            for (when, traded, side, _price), shares in records.fills.items():
+                if (when, traded) == (day, symbol):
+                    held += shares if side == "BUY" else -shares
+            records.positions[day, symbol] = held
+    records.equity = {day.day: float(day.equity) for day in result.portfolio}
+    return records, result
+
+
+# ── The comparison ───────────────────────────────────────────────────────────
+
+
+@pytest.fixture(autouse=True)
+def _short_waits(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(position_changes, "CANCEL_TIMEOUT_SECONDS", 2.0)
+    monkeypatch.setattr(position_changes, "EXIT_FILL_TIMEOUT_SECONDS", 0.5)
+
+
+def _settings(harness: Harness) -> None:
+    harness.config["risk"] |= {
+        "kill_switch_max_drawdown_pct": 100.0,
+        "daily_loss_limit_usd": 1e9,
+        "initial_equity_usd": 50_000.0,
+        "max_position_size_usd": 20_000.0,
+        "per_strategy_max_notional_usd": 12_000.0,
+        "per_strategy_max_contracts": 150,
+        "concentration_limit_pct": 30.0,
+    }
+    # The simulated broker takes 1 dollar for each fill and has no spread.
+    harness.config["backtest"]["default_slippage_bps"] = 0
+    harness.config["backtest"]["transaction_costs"]["equities"] = {"rate": 0.0, "minimum": 1.0, "maximum_pct": 0.0}
+
+
+@pytest.mark.parametrize("seed", [1, 2])
+def test_backtest_and_live_make_the_same_trades(harness: Harness, seed: int) -> None:
+    _settings(harness)
+    market = _market(seed, 40)
+    live = _trade_live(harness, market)
+    backtest, result = _trade_backtest(harness, market)
+    for day in market.days[HISTORY:]:
+        for part in ("signals", "fills", "positions", "equity"):
+            assert _of_day(getattr(backtest, part), day) == _of_day(getattr(live, part), day), f"{part} on {day}"
+
+    # The scenario is worth something only if it covers the cases that matter.
+    reasons = {record.reason for record in result.signals}
+    assert {"concentration_limit", "price_cap_exceeded", "insufficient_capital"} <= reasons
+    assert {trade.exit_reason for trade in result.trades} == {"signal", "reversal", "stop_loss", "take_profit"}
+    assert {trade.side for trade in result.trades} == {"long", "short"}
+
+
+def _of_day(records: Any, day: date) -> Any:
+    if isinstance(records, list):
+        return sorted((record for record in records if record[0] == day), key=str)
+    return {
+        key: round(value, 6) for key, value in records.items() if day in (key if isinstance(key, tuple) else (key,))
+    }
