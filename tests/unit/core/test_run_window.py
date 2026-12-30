@@ -6,7 +6,8 @@ from typing import TYPE_CHECKING
 
 import pytest
 
-from src.core.run_window import run_window_lock, running_accounts, wait_for_trading_runs
+from src.core.file_lock import is_locked
+from src.core.run_window import run_window_lock, running_accounts, trading_lock, wait_for_trading_runs
 
 
 if TYPE_CHECKING:
@@ -39,3 +40,13 @@ def test_waits_until_every_run_is_over() -> None:
     still_running = [paper, live]
     wait_for_trading_runs(sleep=lambda _: still_running.pop().release())
     assert still_running == []
+
+
+def test_tells_whether_a_trading_process_runs() -> None:
+    path = trading_lock("paper").path
+    assert not is_locked(path)
+    assert not path.exists()  # looking creates nothing
+    with trading_lock("paper"):
+        assert is_locked(path)
+        assert not is_locked(trading_lock("live").path)
+    assert not is_locked(path)

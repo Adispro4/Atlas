@@ -17,7 +17,7 @@ if TYPE_CHECKING:
     from types import TracebackType
 
 
-__all__: list[str] = ["FileLock", "LockTimeoutError"]
+__all__: list[str] = ["FileLock", "LockTimeoutError", "is_locked"]
 
 _RETRY_SECONDS: float = 0.02
 
@@ -83,6 +83,21 @@ class FileLock:
         self, exc_type: type[BaseException] | None, exc: BaseException | None, traceback: TracebackType | None
     ) -> None:
         self.release()
+
+
+def is_locked(path: Path) -> bool:
+    """Whether another holder has the lock at this moment.
+
+    Looking takes the lock for an instant, so whoever wants it for good should
+    be ready to wait for a moment.
+    """
+    if not path.exists():
+        return False
+    lock = FileLock(path)
+    if lock.acquire():
+        lock.release()
+        return False
+    return True
 
 
 if sys.platform == "win32":

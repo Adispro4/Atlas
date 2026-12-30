@@ -14,9 +14,9 @@ from contextlib import closing
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from src.core.const import KILL_SWITCH_DIR
 from src.core.errors import ConfigurationError
 from src.core.file_lock import FileLock
+from src.core.run_window import trading_lock
 
 
 if TYPE_CHECKING:
@@ -24,6 +24,9 @@ if TYPE_CHECKING:
 
 
 __all__: list[str] = ["AccountFiles"]
+
+_LOCK_TIMEOUT_SECONDS: float = 1.0
+"""The dashboard looks at a lock for an instant, which must not stop a start."""
 
 
 class AccountFiles:
@@ -48,9 +51,9 @@ class AccountFiles:
             raise ConfigurationError(msg)
         try:
             # One process per mode, because the mode decides the client ID and the kill switch file.
-            self._lock(Path(KILL_SWITCH_DIR).resolve() / f".trading_{self._mode}.lock", f"{self._mode} trading")
+            self._lock(trading_lock(self._mode), f"{self._mode} trading")
             for database in (self._state_db, self._audit_db):
-                self._lock(database.with_name(f".{database.name}.lock"), str(database))
+                self._lock(FileLock(database.with_name(f".{database.name}.lock")), str(database))
             self._check_mode_of_state()
             self._check_port()
         except BaseException:
@@ -62,9 +65,8 @@ class AccountFiles:
         while self._locks:
             self._locks.pop().release()
 
-    def _lock(self, path: Path, what: str) -> None:
-        lock = FileLock(path)
-        if not lock.acquire():
+    def _lock(self, lock: FileLock, what: str) -> None:
+        if not lock.acquire(_LOCK_TIMEOUT_SECONDS):
             msg = f"Another process already uses {what}. Each account needs files of its own."
             raise ConfigurationError(msg)
         self._locks.append(lock)
