@@ -186,8 +186,8 @@ risk:
 
 - [x] 7. `[opus]` Price steps from market rules. R8. L5
 - [x] 8. `[opus]` Markets: hours, calendars, run times, one runner per market. Day of the loss limit. R4 to R7, R16. L2, L3, L8, L9
-- [ ] 8b. `[opus]` Groups at promotion, at start and in the gate. R28, R29. E13
-- [ ] 9. `[opus]` Simulated broker with a London market, E1 to E6
+- [x] 8b. `[opus]` Groups at promotion, at start and in the gate. R28, R29. E13
+- [x] 9. `[opus]` Simulated broker with a London market, E1 to E7 and E13, in `tests/e2e/test_london.py`. Releases of London symbols load since then
 - [ ] 10. `[opus]` Paper test of orders at the London open, then R9 and R10 with the order type that fills. L6. P1, P2
 
 **Research and the end**

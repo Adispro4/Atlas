@@ -278,5 +278,4 @@ def test_a_release_with_symbols_of_two_markets_is_refused(tmp_path: Path) -> Non
     _promote(tmp_path, "basket", _UNIVERSE)
     loaded = load_releases(_config(tmp_path, "basket", listings={"PEP": _CSPX}))
     assert loaded.trading == {}
-    # Today the refusal of every London symbol comes first. The one about two markets cannot be reached yet.
-    assert "PEP is listed in the market LONDON" in loaded.refused["basket"]
+    assert loaded.refused["basket"] == "it uses symbols from London and New York, which open at different times"

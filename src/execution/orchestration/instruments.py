@@ -12,6 +12,7 @@ from src.core.waiting import sleep_or_stop
 
 if TYPE_CHECKING:
     import asyncio
+    from collections.abc import Iterable
 
     from src.core.config import ExecutionConfig
     from src.core.contracts import EquityContract
@@ -96,6 +97,14 @@ class InstrumentFinder:
                 logger.critical("Strategy '%s' is not activated: %s", strategy_name, problem, extra=_DOMAIN)
                 return False
         return True
+
+    async def look_up(self, symbols: Iterable[str]) -> None:
+        """Learn the hours and price steps of what the account holds. Without them, prices are rounded further."""
+        for symbol in symbols:
+            try:
+                await self._confirm(symbol)
+            except (InstrumentError, IBKRError, TimeoutError) as exc:
+                logger.warning("No price steps of %s from IBKR: %s", symbol, exc or "no answer", extra=_DOMAIN)
 
     async def _confirm(self, symbol: str) -> None:
         listing, contract = self._execution.listing(symbol), self._execution.contract(symbol)

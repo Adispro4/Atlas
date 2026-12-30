@@ -22,7 +22,6 @@ from ibapi.order import Order
 
 from src.core import waiting
 from src.core.config import load_and_validate_config
-from src.core.contracts import EquityContract
 from src.core.releases import (
     Release,
     ReleaseError,
@@ -44,6 +43,7 @@ from tests.e2e.sim_broker import ET, SimBroker
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable
+    from zoneinfo import ZoneInfo
 
     import pytest
     import time_machine
@@ -214,19 +214,20 @@ class Atlas:
         stop: float = 90.0,
         goal: float = 120.0,
         price: float | None = None,
+        strategy: str = "trend",
         **options: Any,
     ) -> OrderResult:
-        """Ask for a signed position the way the dispatcher does for strategy ``trend``.
+        """Ask for a signed position the way the dispatcher does for *strategy*.
 
         The test needs a strategy of that name, see ``Workspace.allow_orders()``.
         """
         manager = self.execution_manager
         assert manager is not None
-        await self.until(lambda: manager.is_strategy_registered("trend"), "strategy trend to start")
+        await self.until(lambda: manager.is_strategy_registered(strategy), f"strategy {strategy} to start")
         return await manager.submit_signal(
-            strategy_name="trend",
+            strategy_name=strategy,
             signal=signal(target, stop=stop, goal=goal, price=price),
-            contract=EquityContract(symbol=symbol),
+            contract=manager.contract(symbol),
             last_price=last,
             bar_close_time=datetime.now(UTC),
             timeframe="1 day",
@@ -444,9 +445,9 @@ class Harness(Workspace):
         # Nothing arrives late from the simulated broker, so do not wait for it.
         monkeypatch.setitem(BootReconciler.__init__.__kwdefaults__, "position_grace_period_sec", 0.1)
 
-    def set_time(self, text: str) -> None:
-        """Move the clock to *text*, an ISO date and time in New York."""
-        self._clock.move_to(datetime.fromisoformat(text).replace(tzinfo=ET).astimezone(UTC))
+    def set_time(self, text: str, zone: ZoneInfo = ET) -> None:
+        """Move the clock to *text*, an ISO date and time in *zone*, which is New York."""
+        self._clock.move_to(datetime.fromisoformat(text).replace(tzinfo=zone).astimezone(UTC))
 
     def crash(self) -> None:
         """Kill Atlas from a script: files stay exactly as they are now."""

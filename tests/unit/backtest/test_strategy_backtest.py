@@ -164,6 +164,30 @@ def test_an_entry_with_a_price_is_gone_the_next_day() -> None:
     assert result.open_positions == []
 
 
+@pytest.mark.parametrize(("market", "good_for", "bought"), [("LONDON", "DAY", 10), ("US", "OPG", 0)])
+def test_an_entry_without_a_price_outlasts_the_open_only_where_there_is_no_opening_limit(
+    market: str, good_for: str, bought: int
+) -> None:
+    """The open is over 2% above the last close, and later the price comes back to the limit of 102."""
+    listing = {"X": {"primary_exchange": "LSEETF", "currency": "USD", "market": market}}
+    settings = config().model_dump()
+    settings["execution"]["listings"] = listing
+    free = {"rate": 0.0, "minimum": 0.0, "maximum_pct": 0.0}
+    settings["backtest"]["london_costs"] = {"GBP": free, "USD": free}
+    rows = [FLAT, (103, 104, 101, 103)]
+    days = weekdays(len(rows))
+    tester = StrategyBacktester(
+        SystemConfig.model_validate(settings), ExchangeRates({}), initial_equity=Decimal(100_000), currencies=["USD"]
+    )
+    result = tester.run(
+        [TradedStrategy(Scripted("one", script(want(10))), 1.0, "X")], {"X": frame(rows, days)}, {market: days}, days[1]
+    )
+    order = result.signals[0].orders[0]
+    assert (order.good_for, order.limit_price) == (good_for, Decimal("102.00"))
+    assert order.filled_quantity == bought
+    assert order.fill_price == (102 if bought else None)
+
+
 def test_only_whole_shares_are_traded() -> None:
     assert run(script(want(10.9)), [FLAT, FLAT]).open_positions[0].quantity == 10
 

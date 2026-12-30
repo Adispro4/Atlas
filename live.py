@@ -421,6 +421,8 @@ async def _run_gateway(config: SystemConfig, config_path: Path) -> None:  # noqa
                 recon_result.value,
                 extra=_DOMAIN,
             )
+            finder = InstrumentFinder(config.execution, requests, trading_hours, price_rules)
+            await finder.look_up(symbol for symbol in sorted(ledger.open_symbols()) if not price_rules.knows(symbol))
             await execution_manager.restore_protection()
 
             # Orders outside trading hours are refused, so the hours must be known from the start.
@@ -527,7 +529,6 @@ async def _run_gateway(config: SystemConfig, config_path: Path) -> None:  # noqa
             api_server = uvicorn.Server(api_config)
 
             # ── Feature 8.2: Universe Rebalance Scheduler + EOD Refresh ──
-            finder = InstrumentFinder(config.execution, requests, trading_hours, price_rules)
             universe_schedulers = [
                 UniverseRebalanceScheduler(
                     context=context,

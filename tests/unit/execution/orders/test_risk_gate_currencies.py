@@ -363,3 +363,60 @@ def test_a_working_short_entry_does_not_add_to_the_exposure(limit: float, refuse
     gate, rates = _limited(limit)
     waiting = replace(_order("MSFT", strategy="other"), action="SELL")
     _expect(_evaluate(gate, virtual_ledger=_ledger(rates, 10, "VUAG"), working_orders=[waiting]), refused)
+
+
+# ── One fund of a group ──────────────────────────────────────────────────────
+
+
+def _group_gate() -> tuple[RiskGate, LiveRates]:
+    """CSPX and VUAG hold the same thing."""
+    config = SystemConfig(
+        execution=ExecutionConfig(
+            listings={
+                "CSPX": ListingConfig(primary_exchange="LSEETF", market="LONDON", group="SP500"),
+                "VUAG": ListingConfig(primary_exchange="LSEETF", currency="GBP", market="LONDON", group="SP500"),
+                "VUKE": ListingConfig(primary_exchange="LSEETF", currency="GBP", market="LONDON"),
+            }
+        ),
+    )
+    rates = _rates()
+    return _gate(rates, config=config), rates
+
+
+@pytest.mark.parametrize("held", [10, -10], ids=["long", "short"])
+def test_a_second_fund_is_refused_while_the_first_is_held(held: int) -> None:
+    gate, rates = _group_gate()
+    result = _evaluate(gate, symbol="VUAG", virtual_ledger=_ledger(rates, held, "CSPX"))
+    assert (result.outcome, result.gate_number, result.rejection_reason) == ("rejected", 6, "other_fund_of_the_group")
+
+
+def test_a_second_fund_is_refused_while_an_entry_into_the_first_works() -> None:
+    gate, rates = _group_gate()
+    result = _evaluate(gate, symbol="VUAG", virtual_ledger=VirtualLedger(rates), working_orders=[_order("CSPX")])
+    assert result.rejection_reason == "other_fund_of_the_group"
+
+
+@pytest.mark.parametrize(
+    ("symbol", "held"),
+    [("CSPX", "CSPX"), ("VUKE", "CSPX"), ("CSPX", "VUKE"), ("VUAG", None)],
+    ids=["the-same-fund", "without-a-group", "beside-one-without-a-group", "nothing-held"],
+)
+def test_other_entries_pass_the_group_check(symbol: str, held: str | None) -> None:
+    gate, rates = _group_gate()
+    ledger = VirtualLedger(rates) if held is None else _ledger(rates, 10, held)
+    assert _evaluate(gate, symbol=symbol, virtual_ledger=ledger).outcome == "accepted"
+
+
+def test_an_exit_passes_while_both_funds_are_held() -> None:
+    gate, rates = _group_gate()
+    ledger = _ledger(rates, 10, "CSPX")
+    ledger.on_fill(
+        strategy_name="s",
+        symbol="VUAG",
+        fill_qty=Decimal(10),
+        fill_price=Decimal(100),
+        perm_id=2,
+        timestamp=datetime.now(UTC),
+    )
+    result = _evaluate(gate, symbol="VUAG", action="SELL", is_exit_order=True, virtual_ledger=ledger)
+    assert result.outcome == "accepted"

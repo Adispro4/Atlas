@@ -350,6 +350,7 @@ def test_a_restart_gives_the_same_valuation_in_both_views(tmp_path: Path, symbol
             _fill(manager, 7, 90, symbol=symbol)
             before = _amounts(ledger)
             entry_rates = ledger.get_position("s", symbol).entry_rates
+            await state.stop_heartbeat()  # saves all positions again
 
         rates = Rates("1.60")
         async with _open(tmp_path, rates) as (state, ledger):

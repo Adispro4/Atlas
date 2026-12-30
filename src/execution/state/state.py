@@ -463,9 +463,35 @@ def _rate_values(position: VirtualPosition) -> tuple[float | None, ...]:
     return tuple(float(rates[view]) if rates is not None else None for view in VIEW_CURRENCIES)
 
 
+def _write_position(conn: sqlite3.Connection, position: VirtualPosition) -> None:
+    """Save a position in place of its last state. The caller commits."""
+    conn.execute(
+        "INSERT OR REPLACE INTO strategy_positions "
+        "(strategy_name, symbol, side, quantity, avg_entry_price, "
+        "entry_time, last_update_time, perm_id, unrealized_pnl, realized_pnl, close_reason, sec_type, "
+        "currency, gbp_rate, usd_rate) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        (
+            position.strategy_name,
+            position.symbol,
+            position.side,
+            float(position.quantity),
+            float(position.avg_entry_price),
+            position.entry_time.isoformat(),
+            position.last_update_time.isoformat(),
+            position.perm_id,
+            float(position.unrealized_pnl),
+            float(position.realized_pnl),
+            position.close_reason,
+            position.sec_type,
+            position.currency,
+            *_rate_values(position),
+        ),
+    )
+
+
 @dataclass(frozen=True)
 class DailySession:
-    """The daily loss limit's day, which starts at 09:30 in New York."""
+    """The daily loss limit's day, which starts when the first market opens."""
 
     session_date: date
     start_equity: Decimal
@@ -1502,27 +1528,7 @@ class StatePersistence:
         try:
             for strat_positions in all_positions.values():
                 for position in strat_positions.values():
-                    conn.execute(
-                        "INSERT OR REPLACE INTO strategy_positions "
-                        "(strategy_name, symbol, side, quantity, avg_entry_price, "
-                        "entry_time, last_update_time, perm_id, unrealized_pnl, realized_pnl, "
-                        "close_reason, sec_type) "
-                        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                        (
-                            position.strategy_name,
-                            position.symbol,
-                            position.side,
-                            float(position.quantity),
-                            float(position.avg_entry_price),
-                            position.entry_time.isoformat(),
-                            position.last_update_time.isoformat(),
-                            position.perm_id,
-                            float(position.unrealized_pnl),
-                            float(position.realized_pnl),
-                            position.close_reason,
-                            position.sec_type,
-                        ),
-                    )
+                    _write_position(conn, position)
             conn.execute("COMMIT")
         except sqlite3.Error:
             with contextlib.suppress(sqlite3.Error):
@@ -2812,29 +2818,7 @@ class StatePersistence:
         commit.
         """
         conn = self._check_conn()
-        conn.execute(
-            "INSERT OR REPLACE INTO strategy_positions "
-            "(strategy_name, symbol, side, quantity, avg_entry_price, "
-            "entry_time, last_update_time, perm_id, unrealized_pnl, realized_pnl, "
-            "close_reason, sec_type, currency, gbp_rate, usd_rate) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-            (
-                position.strategy_name,
-                position.symbol,
-                position.side,
-                float(position.quantity),
-                float(position.avg_entry_price),
-                position.entry_time.isoformat(),
-                position.last_update_time.isoformat(),
-                position.perm_id,
-                float(position.unrealized_pnl),
-                float(position.realized_pnl),
-                position.close_reason,
-                position.sec_type,
-                position.currency,
-                *_rate_values(position),
-            ),
-        )
+        _write_position(conn, position)
         conn.commit()
 
     def persist_trade(  # noqa: PLR0913 — keyword-only params with defaults mirror fill event fields
@@ -2978,28 +2962,7 @@ class StatePersistence:
         conn = self._check_conn()
         try:
             conn.execute("BEGIN")
-            conn.execute(
-                "INSERT OR REPLACE INTO strategy_positions "
-                "(strategy_name, symbol, side, quantity, avg_entry_price, "
-                "entry_time, last_update_time, perm_id, unrealized_pnl, realized_pnl, close_reason, sec_type, "
-                "currency, gbp_rate, usd_rate) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                (
-                    position.strategy_name,
-                    position.symbol,
-                    position.side,
-                    float(position.quantity),
-                    float(position.avg_entry_price),
-                    position.entry_time.isoformat(),
-                    position.last_update_time.isoformat(),
-                    position.perm_id,
-                    float(position.unrealized_pnl),
-                    float(position.realized_pnl),
-                    position.close_reason,
-                    position.sec_type,
-                    position.currency,
-                    *_rate_values(position),
-                ),
-            )
+            _write_position(conn, position)
             conn.execute(
                 "INSERT INTO strategy_trades "
                 "(strategy_name, symbol, trade_time, side, quantity, fill_price, "

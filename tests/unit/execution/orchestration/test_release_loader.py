@@ -12,9 +12,10 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
-from src.core.config import SystemConfig
+from src.core.config import ExecutionConfig, SystemConfig
 from src.core.errors import ConfigurationError
-from src.core.releases import Release, ReleaseStore, TestedForm, shared_code_hash, trade_settings
+from src.core.markets import LONDON
+from src.core.releases import Release, ReleaseStore, TestedForm, same_group, shared_code_hash, trade_settings
 from src.execution.orchestration.release_loader import load_releases
 
 
@@ -63,6 +64,9 @@ _BRACKETS = {
     "take_profit_atr_multiplier": 3.0,
     "atr_period": 14,
 }
+
+
+_LSE = {"primary_exchange": "LSEETF", "currency": "GBP", "market": "LONDON"}
 
 
 def _config(tmp_path: Path, *names: str, mode: str = "paper", **execution: Any) -> SystemConfig:
@@ -148,12 +152,48 @@ def test_a_release_that_cannot_be_traded_as_tested_is_refused(
 
 
 @pytest.mark.parametrize("source", [_SINGLE, _UNIVERSE])
-def test_london_is_refused_for_now(tmp_path: Path, source: str) -> None:
-    _promote(tmp_path, "trend", source)
-    listing = {"primary_exchange": "LSEETF", "currency": "GBP", "market": "LONDON"}
-    loaded = load_releases(_config(tmp_path, "trend", listings={"KO": listing}))
+def test_a_london_release_loads_and_its_market_is_in_use(tmp_path: Path, source: str) -> None:
+    listings = dict.fromkeys(("KO", "PEP"), _LSE)
+    config = _config(tmp_path, "trend", listings=listings)
+    kind = "universe" if source == _UNIVERSE else "single"
+    symbols = ["KO", "PEP"] if source == _UNIVERSE else ["KO"]
+    schedule = "weekly" if source == _UNIVERSE else "daily"
+    settings = trade_settings(config, kind=kind, schedule=schedule, symbols=symbols)
+    _promote(tmp_path, "trend", source, primary_exchange="", settings=settings)
+
+    loaded = load_releases(config)
+
+    assert loaded.refused == {}
+    assert loaded.trading["trend"].no_entries is None
+    assert loaded.markets == [LONDON]
+
+
+def test_a_second_fund_of_a_group_is_refused_and_the_first_in_the_configuration_wins(tmp_path: Path) -> None:
+    _promote(tmp_path, "trend_ko")
+    _promote(tmp_path, "trend_pep", symbols=["PEP"])
+    listings = {symbol: {"group": "COLA"} for symbol in ("KO", "PEP")}
+
+    for first, second, funds in (
+        ("trend_ko", "trend_pep", "PEP holds the same as KO"),
+        ("trend_pep", "trend_ko", "KO holds the same as PEP"),
+    ):
+        loaded = load_releases(_config(tmp_path, first, second, listings=listings))
+        assert set(loaded.trading) == {first}
+        assert loaded.refused == {second: f"{funds}, which {first} trades. An account trades only one of them"}
+
+
+def test_strategies_may_share_a_fund_of_a_group(tmp_path: Path) -> None:
+    _promote(tmp_path, "first")
+    _promote(tmp_path, "second")
+    loaded = load_releases(_config(tmp_path, "first", "second", listings={"KO": {"group": "COLA"}}))
+    assert set(loaded.trading) == {"first", "second"}
+
+
+def test_a_universe_with_two_funds_of_a_group_is_refused(tmp_path: Path) -> None:
+    _promote(tmp_path, "basket", _UNIVERSE)
+    loaded = load_releases(_config(tmp_path, "basket", listings={s: {"group": "COLA"} for s in ("KO", "PEP")}))
     assert loaded.trading == {}
-    assert "KO is listed in the market LONDON" in loaded.refused["trend"]
+    assert loaded.refused["basket"] == "KO holds the same as PEP, which it trades. An account trades only one of them"
 
 
 def test_a_ticker_means_one_contract(tmp_path: Path) -> None:
@@ -208,3 +248,22 @@ def test_adam_is_told_about_every_problem(tmp_path: Path) -> None:
     asyncio.run(loaded.alert(notifier))
     assert [call.args[3] for call in notifier.send_alert.await_args_list] == ["missing", "changed"]
     asyncio.run(loaded.alert(None))
+
+
+@pytest.mark.parametrize(
+    ("symbols", "others", "found"),
+    [
+        (["CSPX"], ["VUAG"], ("CSPX", "VUAG")),
+        (["KO", "VUAG"], ["AAPL", "CSPX"], ("VUAG", "CSPX")),
+        (["CSPX"], ["CSPX"], None),  # the same fund
+        (["CSPX"], ["KO"], None),  # no group
+        (["KO"], ["PEP"], None),  # neither has one
+        (["CSPX"], ["VUKE"], None),  # another group
+        ([], ["CSPX"], None),
+    ],
+)
+def test_same_group(symbols: list[str], others: list[str], found: tuple[str, str] | None) -> None:
+    execution = ExecutionConfig.model_validate(
+        {"listings": {"CSPX": {"group": "SP500"}, "VUAG": {"group": "SP500"}, "VUKE": {"group": "FTSE"}}}
+    )
+    assert same_group(symbols, others, execution) == found
