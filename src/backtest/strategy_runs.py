@@ -1,0 +1,714 @@
+"""Runs the strategy backtest on stored data and saves what it found.
+
+The tables are in ``strategy_registry.sqlite``. Section 5b of
+``docs/specs/strategy-backtest/spec.md`` describes them.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import logging
+import math
+import secrets
+import shutil
+import sqlite3
+import subprocess  # noqa: TID251 - asks git for the code version of a research run
+import time
+from collections import defaultdict
+from contextlib import closing
+from dataclasses import dataclass
+from datetime import UTC, date, datetime, timedelta
+from decimal import Decimal
+from pathlib import Path
+from typing import TYPE_CHECKING, Any, Literal
+
+import numpy as np
+import pandas as pd
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+
+from src.backtest.metrics import MetricsCalculator
+from src.backtest.sessions import us_sessions
+from src.backtest.strategy_backtest import StrategyBacktester, TradedStrategy
+from src.core.bar_checks import usable_bars
+from src.core.const import EXTRA_BARS, NAME_MAX_LENGTH, NAME_PATTERN, RTH_MINUTES_PER_DAY, SYMBOL_PATTERN
+from src.core.currency import MissingRateError
+from src.core.errors import StrategyBacktestError
+from src.core.precision import to_execution_decimal
+from src.data.historical.accepted_jumps import read_accepted_jumps
+from src.data.historical.exchange_rates import load_rates
+from src.data.historical.metadata import MetadataIndex
+from src.data.historical.parquet_store import ParquetStore
+from src.strategy.base_universe import BaseUniverseStrategy
+from src.strategy.validation_gate import load_strategy_class
+
+
+if TYPE_CHECKING:
+    from collections.abc import Callable, Iterable, Sequence
+
+    from src.backtest.simulated_account import ClosedTrade, StrategyDay
+    from src.backtest.strategy_backtest import StrategyBacktestResult
+    from src.core.config import SystemConfig
+    from src.core.currency import ExchangeRates
+
+
+__all__: list[str] = ["RunEvent", "RunPlan", "RunStore", "StrategyBacktestRequest", "StrategyRun", "run_backtest"]
+
+logger = logging.getLogger(__name__)
+_DOMAIN: dict[str, str] = {"domain": "[SYSTEM.DATA]"}
+
+_VIEWS = ("GBP", "USD")
+_SEC_TYPE = "STK"
+_BAR_SIZE = "1 day"
+_TIMEOUT_SECONDS = 5.0
+_PROGRESS_SECONDS = 1.0
+_ZERO = Decimal(0)
+
+_TABLES = """
+CREATE TABLE IF NOT EXISTS backtest_runs (
+    run_id TEXT PRIMARY KEY, label TEXT, status TEXT NOT NULL, error TEXT, notices TEXT,
+    created_at TEXT NOT NULL, finished_at TEXT, progress_day TEXT, first_day TEXT, last_day TEXT,
+    code_version TEXT, request TEXT NOT NULL, settings TEXT NOT NULL, initial_equity REAL, metrics TEXT,
+    loss_limit_day TEXT, kill_switch_day TEXT
+);
+CREATE TABLE IF NOT EXISTS backtest_strategies (
+    run_id TEXT, position INTEGER, strategy TEXT, kind TEXT, source_hash TEXT, symbols TEXT,
+    schedule TEXT, weight REAL, metrics TEXT, PRIMARY KEY (run_id, position)
+);
+CREATE TABLE IF NOT EXISTS backtest_symbols (
+    run_id TEXT, symbol TEXT, provider TEXT, first_bar TEXT, last_bar TEXT, data_hash TEXT,
+    PRIMARY KEY (run_id, symbol)
+);
+CREATE TABLE IF NOT EXISTS backtest_equity (
+    run_id TEXT, day TEXT, strategy TEXT, currency TEXT, equity REAL, cost REAL, exposure REAL,
+    price_pnl REAL, currency_pnl REAL, commission REAL, PRIMARY KEY (run_id, strategy, currency, day)
+);
+CREATE TABLE IF NOT EXISTS backtest_trades (
+    run_id TEXT, number INTEGER, strategy TEXT, symbol TEXT, side TEXT, quantity REAL, price_currency TEXT,
+    entry_day TEXT, entry_price REAL, exit_day TEXT, exit_price REAL, exit_reason TEXT, commission REAL,
+    price_pnl_gbp REAL, currency_pnl_gbp REAL, commission_gbp REAL,
+    price_pnl_usd REAL, currency_pnl_usd REAL, commission_usd REAL, PRIMARY KEY (run_id, number)
+);
+CREATE TABLE IF NOT EXISTS backtest_signals (
+    run_id TEXT, number INTEGER, day TEXT, strategy TEXT, symbol TEXT, signal INTEGER, wanted REAL,
+    last_close REAL, outcome TEXT, reason TEXT, PRIMARY KEY (run_id, number)
+);
+CREATE TABLE IF NOT EXISTS backtest_orders (
+    run_id TEXT, signal_number INTEGER, number INTEGER, action TEXT, order_type TEXT, good_for TEXT,
+    quantity REAL, limit_price REAL, stop_price REAL, target_price REAL, refused TEXT,
+    filled_quantity REAL, fill_price REAL, PRIMARY KEY (run_id, signal_number, number)
+);
+CREATE TABLE IF NOT EXISTS backtest_positions (
+    run_id TEXT, strategy TEXT, symbol TEXT, quantity REAL, entry_price REAL,
+    PRIMARY KEY (run_id, strategy, symbol)
+);
+CREATE TABLE IF NOT EXISTS backtest_findings (
+    run_id TEXT, symbol TEXT, day TEXT, kind TEXT, text TEXT, PRIMARY KEY (run_id, symbol, day, kind)
+);
+"""
+
+
+class StrategyRun(BaseModel):
+    """One strategy of a run."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    name: str
+    """File in ``src/strategy/implementations``, without ``.py``."""
+    symbol: str = ""
+    """Empty for a universe strategy, which names its own symbols."""
+    schedule: Literal["daily", "weekly"] = "daily"
+    """Of a single-symbol strategy."""
+    weight: float = Field(default=1.0, gt=0, le=1)
+
+    @field_validator("name")
+    @classmethod
+    def _check_name(cls, value: str) -> str:
+        if len(value) > NAME_MAX_LENGTH or not NAME_PATTERN.match(value):
+            msg = f"{value!r} is not a valid strategy name"
+            raise ValueError(msg)
+        return value
+
+    @field_validator("symbol")
+    @classmethod
+    def _check_symbol(cls, value: str) -> str:
+        if value and not SYMBOL_PATTERN.match(value):
+            msg = f"{value!r} is not a valid symbol"
+            raise ValueError(msg)
+        return value
+
+
+class StrategyBacktestRequest(BaseModel):
+    """What to test."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    strategies: list[StrategyRun] = Field(min_length=1)
+    start: date
+    end: date | None = None
+    """``None``: up to the newest stored bar."""
+    initial_equity: float | None = Field(default=None, gt=0, allow_inf_nan=False)
+    """In GBP. ``None``: ``risk.initial_equity_usd`` at the rate of the first day."""
+    label: str | None = None
+
+    @model_validator(mode="after")
+    def _check_dates(self) -> StrategyBacktestRequest:
+        if self.end is not None and self.end < self.start:
+            msg = f"the end {self.end} is before the start {self.start}"
+            raise ValueError(msg)
+        return self
+
+
+@dataclass(frozen=True)
+class RunEvent:
+    """What a run has to tell while it goes."""
+
+    kind: Literal["started", "notice", "progress", "finished", "failed", "stopped"]
+    run_id: str
+    text: str
+    day: date | None = None
+    share: float | None = None
+    """Part of the days that are done, 0 to 1."""
+
+
+@dataclass(frozen=True)
+class _Symbol:
+    """The bars of one symbol and where they came from."""
+
+    bars: pd.DataFrame
+    provider: str
+    currency: str
+
+
+@dataclass(frozen=True)
+class RunPlan:
+    """What goes into a run, worked out from the request and the stored data."""
+
+    strategies: list[TradedStrategy]
+    source_hashes: list[str]
+    symbols: dict[str, _Symbol]
+    sessions: list[date]
+    """From the first day of the bars to the last day of the run."""
+    first_day: date
+    initial_equity: Decimal
+    """In GBP."""
+    notices: list[str]
+
+
+class RunStore:
+    """The saved runs."""
+
+    def __init__(self, database: Path) -> None:
+        self._database = database
+        database.parent.mkdir(parents=True, exist_ok=True)
+        with closing(self._connect()) as connection:
+            connection.executescript(_TABLES)
+
+    def begin(self, request: StrategyBacktestRequest, settings: dict[str, Any]) -> str:
+        """Save a new run as running and return its ID."""
+        run_id = secrets.token_hex(6)
+        row = {
+            "run_id": run_id,
+            "label": request.label,
+            "status": "running",
+            "created_at": datetime.now(UTC).isoformat(),
+            "code_version": _code_version(),
+            "request": request.model_dump_json(),
+            "settings": json.dumps(settings, sort_keys=True),
+        }
+        with closing(self._connect()) as connection, connection:
+            _insert(connection, "backtest_runs", [row])
+        return run_id
+
+    def progress(self, run_id: str, day: date) -> None:
+        """Save how far the run is."""
+        with closing(self._connect()) as connection, connection:
+            connection.execute("UPDATE backtest_runs SET progress_day = ? WHERE run_id = ?", (day.isoformat(), run_id))
+
+    def finish(self, run_id: str, plan: RunPlan, result: StrategyBacktestResult) -> None:
+        """Save the results and mark the run as finished, all or nothing."""
+        tables, metrics = _result_rows(plan, result)
+        last_day = plan.sessions[-1].isoformat()
+        with closing(self._connect()) as connection, connection:
+            for table, rows in tables.items():
+                _insert(connection, table, [{"run_id": run_id} | row for row in rows])
+            connection.execute(
+                "UPDATE backtest_runs SET status = 'finished', finished_at = ?, notices = ?, progress_day = ?, "
+                "first_day = ?, last_day = ?, initial_equity = ?, metrics = ?, loss_limit_day = ?, "
+                "kill_switch_day = ? WHERE run_id = ?",
+                (
+                    datetime.now(UTC).isoformat(),
+                    json.dumps(plan.notices),
+                    last_day,
+                    plan.first_day.isoformat(),
+                    last_day,
+                    float(plan.initial_equity),
+                    metrics,
+                    _iso(result.loss_limit_day),
+                    _iso(result.kill_switch_day),
+                    run_id,
+                ),
+            )
+
+    def close(self, run_id: str, status: Literal["failed", "stopped"], error: str | None = None) -> None:
+        """Mark a run without results."""
+        with closing(self._connect()) as connection, connection:
+            connection.execute(
+                "UPDATE backtest_runs SET status = ?, error = ?, finished_at = ? WHERE run_id = ?",
+                (status, error, datetime.now(UTC).isoformat(), run_id),
+            )
+
+    def _connect(self) -> sqlite3.Connection:
+        return sqlite3.connect(self._database, timeout=_TIMEOUT_SECONDS)
+
+
+def run_backtest(
+    request: StrategyBacktestRequest,
+    config: SystemConfig,
+    *,
+    implementations: Path,
+    on_event: Callable[[RunEvent], None],
+    stop_requested: Callable[[], bool],
+) -> str:
+    """Run and save one backtest, and return its ID. The last event says how it ended.
+
+    Raises ``sqlite3.Error`` or ``OSError`` only if the run cannot be saved at all.
+    """
+    store = RunStore(Path(config.storage.strategy_registry_db))
+    run_id = store.begin(request, config.model_dump(mode="json", include={"risk", "execution", "backtest", "data"}))
+    try:
+        on_event(RunEvent("started", run_id, f"run {run_id} started"))
+        finished = _run(run_id, request, config, store, implementations, on_event, stop_requested)
+    except (StrategyBacktestError, MissingRateError) as exc:
+        text = str(exc)
+        if isinstance(exc, MissingRateError):
+            text += f". Download them with `research.py rates --start {request.start - timedelta(days=30):%Y%m%d}`"
+        logger.error("Backtest %s failed: %s", run_id, text, extra=_DOMAIN)
+        store.close(run_id, "failed", text)
+        on_event(RunEvent("failed", run_id, text))
+    except Exception as exc:
+        logger.exception("Backtest %s failed", run_id, extra=_DOMAIN)
+        text = f"{type(exc).__name__}: {exc}"
+        store.close(run_id, "failed", text)
+        on_event(RunEvent("failed", run_id, text))
+    except BaseException as exc:
+        store.close(run_id, "failed", type(exc).__name__)
+        raise
+    else:
+        if finished:
+            on_event(RunEvent("finished", run_id, f"run {run_id} finished"))
+        else:
+            on_event(RunEvent("stopped", run_id, f"run {run_id} stopped"))
+    return run_id
+
+
+def _run(
+    run_id: str,
+    request: StrategyBacktestRequest,
+    config: SystemConfig,
+    store: RunStore,
+    implementations: Path,
+    on_event: Callable[[RunEvent], None],
+    stop_requested: Callable[[], bool],
+) -> bool:
+    """Plan, trade and save. ``False`` if the run was stopped."""
+    parquet = ParquetStore(Path(config.storage.historical_data_path).resolve())
+    rates = load_rates(parquet, [("GBP", "USD")])
+    plan = _plan(request, config, implementations, parquet, rates)
+    for notice in plan.notices:
+        on_event(RunEvent("notice", run_id, notice))
+    if stop_requested():
+        store.close(run_id, "stopped")
+        return False
+
+    days = [day for day in plan.sessions if day >= plan.first_day]
+    numbers = {day: number for number, day in enumerate(days, start=1)}
+    reported = -math.inf
+
+    def on_day(day: date) -> bool:
+        nonlocal reported
+        stop = stop_requested()
+        if stop or time.monotonic() - reported >= _PROGRESS_SECONDS:
+            reported = time.monotonic()
+            store.progress(run_id, day)
+            share = numbers[day] / len(days)
+            on_event(RunEvent("progress", run_id, f"{day}: {share:.0%}", day, share))
+        return not stop
+
+    tester = StrategyBacktester(config, rates, initial_equity=plan.initial_equity, currencies=_VIEWS)
+    result = tester.run(
+        plan.strategies,
+        {symbol: data.bars for symbol, data in plan.symbols.items()},
+        plan.sessions,
+        plan.first_day,
+        on_progress=on_day,
+        price_currencies={symbol: data.currency for symbol, data in plan.symbols.items()},
+        accepted_jumps=read_accepted_jumps(Path(config.storage.strategy_registry_db)),
+    )
+    if result.stopped:
+        store.close(run_id, "stopped")
+        return False
+    store.finish(run_id, plan, result)
+    return True
+
+
+# ── Planning ─────────────────────────────────────────────────────────────
+
+
+def _plan(
+    request: StrategyBacktestRequest,
+    config: SystemConfig,
+    implementations: Path,
+    parquet: ParquetStore,
+    rates: ExchangeRates,
+) -> RunPlan:
+    strategies: list[TradedStrategy] = []
+    source_hashes: list[str] = []
+    for wanted in request.strategies:
+        item, source_hash = _load_strategy(wanted, implementations)
+        strategies.append(item)
+        source_hashes.append(source_hash)
+
+    today = datetime.now(UTC).date()
+    stored = _load_symbols(sorted({symbol for item in strategies for symbol in item.symbols}), config, parquet)
+    bar_days = {
+        symbol: [day for day in _days(usable_bars(data.bars)) if day < today] for symbol, data in stored.items()
+    }
+    if empty := [symbol for symbol, days in bar_days.items() if not days]:
+        msg = (
+            f"no daily bars of {', '.join(empty)}. Download them with "
+            f"`research.py download --symbols {','.join(empty)} --start YYYYMMDD`"
+        )
+        raise StrategyBacktestError(msg)
+
+    newest_allowed = today - timedelta(days=1)
+    wanted_end = min(request.end or newest_allowed, newest_allowed)
+    sessions = us_sessions(min(request.start, *(days[0] for days in bar_days.values())), wanted_end)
+    have_bars = {day for days in bar_days.values() for day in days}
+    last = next((i for i in range(len(sessions) - 1, -1, -1) if sessions[i] in have_bars), -1)
+    sessions, after = sessions[: last + 1], sessions[last + 1 :]
+
+    warmup = max(item.strategy.min_warmup_bars for item in strategies) + EXTRA_BARS
+    requested = next((i for i, day in enumerate(sessions) if day >= request.start), len(sessions))
+    first = next(
+        (
+            i
+            for i in range(max(requested, 1), len(sessions))
+            if _warmed_up(strategies, bar_days, sessions[max(i - warmup, 0)], sessions[i], config)
+        ),
+        None,
+    )
+    if first is None:
+        msg = (
+            f"no session from {request.start} to {wanted_end} has enough daily bars before it for the warm-up. "
+            "Download earlier data with `research.py download`"
+        )
+        raise StrategyBacktestError(msg)
+
+    notices = []
+    if first > requested:
+        notices.append(f"starts on {sessions[first]}, not {sessions[requested]}: not enough daily bars before")
+    if request.end is not None and (after or request.end > newest_allowed):
+        notices.append(f"ends on {sessions[-1]}, not {request.end}: there are no later daily bars of finished days")
+
+    window = sessions[max(first - warmup, 0)], sessions[-1]
+    symbols = {
+        symbol: _Symbol(
+            data.bars[[window[0] <= day <= window[1] for day in _days(data.bars)]], data.provider, data.currency
+        )
+        for symbol, data in stored.items()
+    }
+
+    if request.initial_equity is not None:
+        initial_equity = to_execution_decimal(request.initial_equity)
+    else:
+        dollars = to_execution_decimal(config.risk.initial_equity_usd)
+        initial_equity = rates.convert(dollars, "USD", "GBP", sessions[first])
+    return RunPlan(
+        strategies=strategies,
+        source_hashes=source_hashes,
+        symbols=symbols,
+        sessions=sessions[max(first - warmup, 0) :],
+        first_day=sessions[first],
+        initial_equity=initial_equity,
+        notices=notices,
+    )
+
+
+def _load_strategy(wanted: StrategyRun, implementations: Path) -> tuple[TradedStrategy, str]:
+    """The strategy and the hash of its source."""
+    path = implementations / f"{wanted.name}.py"
+    if not path.is_file():
+        msg = f"unknown strategy {wanted.name}: there is no file {path}"
+        raise StrategyBacktestError(msg)
+    source_hash = hashlib.sha256(path.read_bytes().replace(b"\r\n", b"\n")).hexdigest()
+    strategy = load_strategy_class(path)()
+    if strategy.name != wanted.name:
+        msg = f"the strategy in {path} calls itself {strategy.name}, not {wanted.name}"
+        raise StrategyBacktestError(msg)
+    if isinstance(strategy, BaseUniverseStrategy):
+        if wanted.symbol or wanted.schedule != "daily":
+            msg = f"{wanted.name} is a universe strategy and names its symbols and schedule itself"
+            raise StrategyBacktestError(msg)
+    elif not wanted.symbol:
+        msg = f"{wanted.name} needs a symbol"
+        raise StrategyBacktestError(msg)
+    return TradedStrategy(strategy, wanted.weight, wanted.symbol, wanted.schedule), source_hash
+
+
+def _load_symbols(symbols: Sequence[str], config: SystemConfig, parquet: ParquetStore) -> dict[str, _Symbol]:
+    """The stored bars of each symbol, with their provider and price currency from the download metadata."""
+    database = Path(config.storage.historical_data_path).resolve() / "metadata.sqlite"
+    metadata = MetadataIndex(database) if database.exists() else None
+    try:
+        loaded = {}
+        for symbol in symbols:
+            bars = parquet.read(symbol, _SEC_TYPE, _BAR_SIZE)
+            entries = metadata.get_provenance(symbol, _SEC_TYPE, _BAR_SIZE) if metadata else []
+            currencies = {currency for currency, _source, _label in entries} or {"USD"}
+            if len(currencies) > 1:
+                msg = f"{symbol} is stored with prices in {' and '.join(sorted(currencies))}"
+                raise StrategyBacktestError(msg)
+            imported = [label or "unknown" for _currency, source, label in entries if source != "ibkr"]
+            provider = imported[0] if imported else "ibkr" if entries else "unknown"
+            empty = pd.DataFrame(columns=["open", "high", "low", "close", "volume"], index=pd.DatetimeIndex([]))
+            loaded[symbol] = _Symbol(empty if bars is None else bars, provider, currencies.pop())
+        return loaded
+    finally:
+        if metadata:
+            metadata.close()
+
+
+def _days(bars: pd.DataFrame) -> list[date]:
+    return [stamp.date() for stamp in pd.DatetimeIndex(bars.index)]
+
+
+def _warmed_up(
+    strategies: Sequence[TradedStrategy],
+    bar_days: dict[str, list[date]],
+    oldest: date,
+    day: date,
+    config: SystemConfig,
+) -> bool:
+    """Whether every strategy has its warm-up in the bars from *oldest* to before *day*."""
+    for item in strategies:
+        ready = [
+            sum(oldest <= bar < day for bar in bar_days[symbol]) >= item.strategy.min_warmup_bars
+            for symbol in item.symbols
+        ]
+        universe = isinstance(item.strategy, BaseUniverseStrategy)
+        needed_pct = config.execution.min_fresh_data_pct if universe else 100.0
+        if 100.0 * sum(ready) / len(ready) < needed_pct:
+            return False
+    return True
+
+
+# ── Saving ───────────────────────────────────────────────────────────────
+
+
+def _result_rows(plan: RunPlan, result: StrategyBacktestResult) -> tuple[dict[str, list[dict[str, Any]]], str]:
+    """The rows of each result table without the run ID, and the metrics of the portfolio."""
+    weights = {item.name: to_execution_decimal(item.weight) for item in plan.strategies}
+    by_day: dict[tuple[date, str], list[StrategyDay]] = defaultdict(list)
+    for entry in result.strategies:
+        by_day[entry.day, entry.currency].append(entry)
+    # What the account began with in each view, as the engine counted it
+    initial = {
+        day.currency: day.equity - sum((entry.profit for entry in by_day[day.day, day.currency]), _ZERO)
+        for day in result.portfolio[: len(result.currencies)]
+    }
+
+    equity = [
+        _equity_row(day.day, "", day.currency, day.equity, day.cost, day.exposure, by_day[day.day, day.currency])
+        for day in result.portfolio
+    ]
+    equity += [
+        _equity_row(
+            entry.day,
+            entry.strategy,
+            entry.currency,
+            weights[entry.strategy] * initial[entry.currency] + entry.profit,
+            entry.cost,
+            entry.exposure,
+            [entry],
+        )
+        for entry in result.strategies
+    ]
+
+    def metrics(name: str) -> str:
+        values = {}
+        for view in result.currencies:
+            curve = [initial[view] * (weights[name] if name else 1)] + [
+                row["equity"] for row in equity if row["strategy"] == name and row["currency"] == view
+            ]
+            trades = [trade for trade in result.trades if not name or trade.strategy == name]
+            values[view] = _metrics(curve, trades, view)
+        return json.dumps(values, allow_nan=False, sort_keys=True)
+
+    tables: dict[str, list[dict[str, Any]]] = {
+        "backtest_strategies": [
+            {
+                "position": position,
+                "strategy": item.name,
+                "kind": "universe" if isinstance(item.strategy, BaseUniverseStrategy) else "single",
+                "source_hash": source_hash,
+                "symbols": json.dumps(item.symbols),
+                "schedule": item.frequency,
+                "weight": item.weight,
+                "metrics": metrics(item.name),
+            }
+            for position, (item, source_hash) in enumerate(zip(plan.strategies, plan.source_hashes, strict=True))
+        ],
+        "backtest_symbols": [_symbol_row(symbol, data) for symbol, data in plan.symbols.items()],
+        "backtest_equity": equity,
+        "backtest_trades": [_trade_row(number, trade) for number, trade in enumerate(result.trades, start=1)],
+        "backtest_signals": [],
+        "backtest_orders": [],
+        "backtest_positions": [
+            {
+                "strategy": position.strategy,
+                "symbol": position.symbol,
+                "quantity": float(position.quantity),
+                "entry_price": float(position.avg_entry_price),
+            }
+            for position in result.open_positions
+        ],
+        "backtest_findings": [
+            {"symbol": finding.symbol, "day": finding.day.isoformat(), "kind": finding.kind, "text": finding.text}
+            for finding in result.findings
+        ],
+    }
+    for number, record in enumerate(result.signals, start=1):
+        tables["backtest_signals"].append(
+            {
+                "number": number,
+                "day": record.day.isoformat(),
+                "strategy": record.strategy,
+                "symbol": record.symbol,
+                "signal": record.signal,
+                "wanted": _float(record.wanted),
+                "last_close": _float(record.last_close),
+                "outcome": record.outcome,
+                "reason": record.reason,
+            }
+        )
+        for order_number, order in enumerate(record.orders, start=1):
+            stop, target = order.brackets or (None, None)
+            tables["backtest_orders"].append(
+                {
+                    "signal_number": number,
+                    "number": order_number,
+                    "action": order.action,
+                    "order_type": order.order_type,
+                    "good_for": order.good_for,
+                    "quantity": float(order.quantity),
+                    "limit_price": _float(order.limit_price),
+                    "stop_price": _float(stop),
+                    "target_price": _float(target),
+                    "refused": order.refused,
+                    "filled_quantity": float(order.filled_quantity),
+                    "fill_price": _float(order.fill_price),
+                }
+            )
+    return tables, metrics("")
+
+
+def _equity_row(
+    day: date,
+    strategy: str,
+    currency: str,
+    equity: Decimal,
+    cost: Decimal,
+    exposure: Decimal,
+    parts: Iterable[StrategyDay],
+) -> dict[str, Any]:
+    parts = list(parts)
+    return {
+        "day": day.isoformat(),
+        "strategy": strategy,
+        "currency": currency,
+        "equity": float(equity),
+        "cost": float(cost),
+        "exposure": float(exposure),
+        "price_pnl": float(sum((part.realized.price + part.unrealized.price for part in parts), _ZERO)),
+        "currency_pnl": float(sum((part.realized.currency + part.unrealized.currency for part in parts), _ZERO)),
+        "commission": float(sum((part.commission for part in parts), _ZERO)),
+    }
+
+
+def _trade_row(number: int, trade: ClosedTrade) -> dict[str, Any]:
+    row = {
+        "number": number,
+        "strategy": trade.strategy,
+        "symbol": trade.symbol,
+        "side": trade.side,
+        "quantity": float(trade.quantity),
+        "price_currency": trade.currency,
+        "entry_day": trade.entry_day.isoformat(),
+        "entry_price": float(trade.entry_price),
+        "exit_day": trade.exit_day.isoformat(),
+        "exit_price": float(trade.exit_price),
+        "exit_reason": trade.exit_reason,
+        "commission": float(trade.commission),
+    }
+    for view in _VIEWS:
+        suffix = view.lower()
+        row[f"price_pnl_{suffix}"] = float(trade.profits[view].price)
+        row[f"currency_pnl_{suffix}"] = float(trade.profits[view].currency)
+        row[f"commission_{suffix}"] = float(trade.commissions[view])
+    return row
+
+
+def _symbol_row(symbol: str, data: _Symbol) -> dict[str, Any]:
+    days = _days(usable_bars(data.bars))
+    return {
+        "symbol": symbol,
+        "provider": data.provider,
+        "first_bar": _iso(days[0] if days else None),
+        "last_bar": _iso(days[-1] if days else None),
+        "data_hash": hashlib.sha256(data.bars.to_csv(lineterminator="\n").encode()).hexdigest(),
+    }
+
+
+def _metrics(curve: Sequence[Decimal | float], trades: Sequence[ClosedTrade], view: str) -> dict[str, float | None]:
+    results = [float(trade.profits[view].total - trade.commissions[view]) for trade in trades]
+    values = MetricsCalculator().compute_all(
+        np.array([float(value) for value in curve], dtype=np.float64),
+        trade_pnls=np.array(results, dtype=np.float64),
+        bar_duration_minutes=RTH_MINUTES_PER_DAY,
+    )
+    return {name: value if math.isfinite(value) else None for name, value in values.items()}
+
+
+def _insert(connection: sqlite3.Connection, table: str, rows: Sequence[dict[str, Any]]) -> None:
+    """Add *rows*, which all have the same columns. Table and column names come from this module."""
+    if rows:
+        columns = list(rows[0])
+        sql = f"INSERT INTO {table} ({', '.join(columns)}) VALUES ({', '.join(f':{name}' for name in columns)})"  # noqa: S608
+        connection.executemany(sql, rows)
+
+
+def _code_version() -> str | None:
+    """The git commit of Atlas, with ``+changes`` if files differ from it. ``None`` without git."""
+    git = shutil.which("git")
+    if git is None:
+        return None
+    root = Path(__file__).resolve().parents[2]
+    try:
+        commit, changes = (
+            subprocess.run(  # noqa: S603
+                [git, *arguments], cwd=root, capture_output=True, text=True, check=True, timeout=10
+            ).stdout.strip()
+            for arguments in (("rev-parse", "HEAD"), ("status", "--porcelain"))
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return f"{commit}+changes" if changes else commit
+
+
+def _float(value: Decimal | None) -> float | None:
+    return None if value is None else float(value)
+
+
+def _iso(day: date | None) -> str | None:
+    return None if day is None else day.isoformat()
