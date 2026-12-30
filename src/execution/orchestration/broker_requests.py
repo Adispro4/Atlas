@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from datetime import UTC, date, datetime, timedelta
+from datetime import UTC, date, datetime
 from typing import TYPE_CHECKING, Any
 
 from src.core.errors import IBKRError
@@ -60,8 +60,7 @@ class BrokerRequests:
         The newest may be a bar of today that is still changing.
         """
         days = sessions * 7 // 5 + 15  # weekends, and a margin for holidays
-        duration = f"{days} D" if days <= _DAYS_PER_YEAR else f"{days // _DAYS_PER_YEAR + 1} Y"
-        answers = await self._ask_history(contract, duration, "TRADES", "historical_data", "historical_data_end")
+        answers = await self._ask_history(contract, _duration(days), "TRADES", "historical_data", "historical_data_end")
         bars = [
             {
                 "timestamp": datetime.strptime(answer["bar"]["date"][:8], "%Y%m%d").replace(tzinfo=UTC),
@@ -74,12 +73,13 @@ class BrokerRequests:
 
     async def past_sessions(self, contract: Any, since: date) -> set[date]:
         """Days on which *contract* traded, from *since* until now. May include today."""
-        days = (datetime.now(UTC).date() - since) / timedelta(days=1) + 1
-        answers = await self._ask_history(contract, f"{days:.0f} D", "SCHEDULE", "historical_schedule", None)
-        return {
+        days = (datetime.now(UTC).date() - since).days + 1
+        answers = await self._ask_history(contract, _duration(days), "SCHEDULE", "historical_schedule", None)
+        sessions = {
             datetime.strptime(session["date"][:8], "%Y%m%d").replace(tzinfo=UTC).date()
             for session in answers[0]["sessions"]
         }
+        return {day for day in sessions if day >= since}
 
     async def _ask_history(
         self, contract: Any, duration: str, what: str, answer: str, end: str | None
@@ -125,3 +125,8 @@ class BrokerRequests:
                         raise IBKRError(event["error_code"], event["severity"], event["error_string"])
         finally:
             self._gateway.deregister_consumer(name)
+
+
+def _duration(days: int) -> str:
+    """How far back to ask, as IBKR wants it: more than a year only in years."""
+    return f"{days} D" if days <= _DAYS_PER_YEAR else f"{days // _DAYS_PER_YEAR + 1} Y"

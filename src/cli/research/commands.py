@@ -430,6 +430,9 @@ def _build_parser() -> argparse.ArgumentParser:
     sb_what.add_argument("--request", type=str, help="JSON file with the request, for several strategies")
     sb.add_argument("--symbol", type=str.upper, help="Symbol of a single-symbol strategy")
     sb.add_argument("--schedule", choices=["daily", "weekly"], help="When a single-symbol strategy runs")
+    sb.add_argument(
+        "--params", metavar="JSON", help="Parameters as a JSON object, or a file with one. The rest have their defaults"
+    )
     sb.add_argument("--start", type=str, help="First day to trade (YYYYMMDD)")
     sb.add_argument("--end", type=str, help="Last day (YYYYMMDD, default: newest stored bar)")
     sb.add_argument("--initial-equity", type=float, help="In GBP (default: risk.initial_equity_usd converted)")

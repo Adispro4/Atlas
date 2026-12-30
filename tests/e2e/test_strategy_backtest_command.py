@@ -96,6 +96,23 @@ def test_a_run_of_several_strategies_from_a_request_file(
     assert folder.rows("SELECT DISTINCT strategy FROM backtest_equity") == [("",), ("buyer",), ("pair",)]
 
 
+@pytest.mark.parametrize("from_file", [False, True])
+def test_parameters_come_from_the_command_or_a_file(
+    folder: Folder, monkeypatch: pytest.MonkeyPatch, from_file: bool
+) -> None:
+    given = json.dumps({"hold": 2})
+    if from_file:
+        path = folder.root / "parameters.json"
+        path.write_text(given)
+        given = str(path)
+
+    options = ("--strategy", "tuned", "--symbol", "AAA", "--start", "20260202", "--params", given)
+    assert command(folder, monkeypatch, *options) == 0
+
+    [(saved,)] = folder.rows("SELECT parameters FROM backtest_strategies")
+    assert json.loads(saved) == {"share": 0.5, "hold": 2}
+
+
 def test_a_failed_run_exits_with_1(
     folder: Folder, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -112,6 +129,8 @@ def test_a_failed_run_exits_with_1(
         (("--strategy", "buyer", "--start", "2026-02-02"), "YYYYMMDD"),
         (("--strategy", "Buyer!", "--start", "20260202"), "not a valid strategy name"),
         (("--request", "missing.json"), "missing.json"),
+        ((*SINGLE, "--params", "missing.json"), "missing.json"),
+        ((*SINGLE, "--params", "{'hold': 2}"), "property name"),
         (("--request", "missing.json", "--symbol", "AAA"), "cannot be combined with --symbol"),
     ],
 )

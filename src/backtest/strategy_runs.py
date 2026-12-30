@@ -40,6 +40,7 @@ from src.data.historical.exchange_rates import load_rates
 from src.data.historical.metadata import MetadataIndex
 from src.data.historical.parquet_store import ParquetStore
 from src.strategy.base_universe import BaseUniverseStrategy
+from src.strategy.parameters import ParameterError, build_strategy
 from src.strategy.validation_gate import load_strategy_class
 
 
@@ -50,6 +51,7 @@ if TYPE_CHECKING:
     from src.backtest.strategy_backtest import StrategyBacktestResult
     from src.core.config import SystemConfig
     from src.core.currency import ExchangeRates
+    from src.strategy.base import BaseStrategy
 
 
 __all__: list[str] = ["RunEvent", "RunPlan", "RunStore", "StrategyBacktestRequest", "StrategyRun", "run_backtest"]
@@ -72,8 +74,8 @@ CREATE TABLE IF NOT EXISTS backtest_runs (
     loss_limit_day TEXT, kill_switch_day TEXT
 );
 CREATE TABLE IF NOT EXISTS backtest_strategies (
-    run_id TEXT, position INTEGER, strategy TEXT, kind TEXT, source_hash TEXT, symbols TEXT,
-    schedule TEXT, weight REAL, metrics TEXT, PRIMARY KEY (run_id, position)
+    run_id TEXT, position INTEGER, strategy TEXT, kind TEXT, source_hash TEXT, parameters TEXT, symbols TEXT,
+    extra_symbols TEXT, schedule TEXT, weight REAL, metrics TEXT, PRIMARY KEY (run_id, position)
 );
 CREATE TABLE IF NOT EXISTS backtest_symbols (
     run_id TEXT, symbol TEXT, provider TEXT, first_bar TEXT, last_bar TEXT, data_hash TEXT,
@@ -95,7 +97,7 @@ CREATE TABLE IF NOT EXISTS backtest_signals (
 );
 CREATE TABLE IF NOT EXISTS backtest_orders (
     run_id TEXT, signal_number INTEGER, number INTEGER, action TEXT, order_type TEXT, good_for TEXT,
-    quantity REAL, limit_price REAL, stop_price REAL, target_price REAL, refused TEXT,
+    quantity REAL, limit_price REAL, stop_price REAL, target_price REAL, exit_reason TEXT, refused TEXT,
     filled_quantity REAL, fill_price REAL, PRIMARY KEY (run_id, signal_number, number)
 );
 CREATE TABLE IF NOT EXISTS backtest_positions (
@@ -120,6 +122,8 @@ class StrategyRun(BaseModel):
     schedule: Literal["daily", "weekly"] = "daily"
     """Of a single-symbol strategy."""
     weight: float = Field(default=1.0, gt=0, le=1)
+    parameters: dict[str, Any] = Field(default_factory=dict)
+    """Checked by the ``Parameters`` model of the strategy. What is left out has its default."""
 
     @field_validator("name")
     @classmethod
@@ -370,7 +374,9 @@ def _plan(
         source_hashes.append(source_hash)
 
     today = datetime.now(UTC).date()
-    stored = _load_symbols(sorted({symbol for item in strategies for symbol in item.symbols}), config, parquet)
+    stored = _load_symbols(
+        sorted({s for item in strategies for s in [*item.symbols, *item.extra_symbols]}), config, parquet
+    )
     bar_days = {
         symbol: [day for day in _days(usable_bars(data.bars)) if day < today] for symbol, data in stored.items()
     }
@@ -442,7 +448,10 @@ def _load_strategy(wanted: StrategyRun, implementations: Path) -> tuple[TradedSt
         msg = f"unknown strategy {wanted.name}: there is no file {path}"
         raise StrategyBacktestError(msg)
     source_hash = hashlib.sha256(path.read_bytes().replace(b"\r\n", b"\n")).hexdigest()
-    strategy = load_strategy_class(path)()
+    try:
+        strategy: BaseStrategy | BaseUniverseStrategy = build_strategy(load_strategy_class(path), wanted.parameters)
+    except ParameterError as exc:
+        raise StrategyBacktestError(str(exc)) from exc
     if strategy.name != wanted.name:
         msg = f"the strategy in {path} calls itself {strategy.name}, not {wanted.name}"
         raise StrategyBacktestError(msg)
@@ -494,7 +503,7 @@ def _warmed_up(
     for item in strategies:
         ready = [
             sum(oldest <= bar < day for bar in bar_days[symbol]) >= item.strategy.min_warmup_bars
-            for symbol in item.symbols
+            for symbol in [*item.symbols, *item.extra_symbols]
         ]
         universe = isinstance(item.strategy, BaseUniverseStrategy)
         needed_pct = config.execution.min_fresh_data_pct if universe else 100.0
@@ -552,7 +561,9 @@ def _result_rows(plan: RunPlan, result: StrategyBacktestResult) -> tuple[dict[st
                 "strategy": item.name,
                 "kind": "universe" if isinstance(item.strategy, BaseUniverseStrategy) else "single",
                 "source_hash": source_hash,
+                "parameters": json.dumps(item.strategy.parameters, allow_nan=False, sort_keys=True),
                 "symbols": json.dumps(item.symbols),
+                "extra_symbols": json.dumps(item.extra_symbols),
                 "schedule": item.frequency,
                 "weight": item.weight,
                 "metrics": metrics(item.name),
@@ -605,6 +616,7 @@ def _result_rows(plan: RunPlan, result: StrategyBacktestResult) -> tuple[dict[st
                     "limit_price": _float(order.limit_price),
                     "stop_price": _float(stop),
                     "target_price": _float(target),
+                    "exit_reason": order.exit_reason,
                     "refused": order.refused,
                     "filled_quantity": float(order.filled_quantity),
                     "fill_price": _float(order.fill_price),

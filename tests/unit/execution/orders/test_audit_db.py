@@ -157,6 +157,7 @@ class TestInitializeAuditDB:
             "error_code",
             "rejection_reason",
             "rebalance_id",
+            "exit_reason",
             "created_at",
             "submitted_at",
             "last_updated_at",

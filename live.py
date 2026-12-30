@@ -481,6 +481,7 @@ async def _run_gateway(config: SystemConfig, config_path: Path) -> None:  # noqa
                 hours=trading_hours,
                 prices=prices,
                 state_persistence=state_persistence,
+                ledger=ledger,
                 instruments=config.execution.instruments,
                 checker=bar_checker,
                 notifier=context.notifier,
@@ -494,6 +495,7 @@ async def _run_gateway(config: SystemConfig, config_path: Path) -> None:  # noqa
                 gateway=gateway,
                 kill_switch_event=kill_switch_event,
                 capital_allocator=capital_allocator,
+                equity_provider=equity_provider,
                 notifier=context.notifier,
             )
 

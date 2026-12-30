@@ -326,10 +326,11 @@ class SimBroker:
 
     def _past_sessions(self, duration: str) -> list[HistoricalSession]:
         count, unit = duration.split()
-        assert unit == "D", f"SCHEDULE asked for {duration}"
+        assert unit == "Y" or int(count) <= 365, f"IBKR refuses a duration of {duration}"
+        days = int(count) * (365 if unit == "Y" else 1)
         today = datetime.now(ET).date()
         sessions = []
-        for back in range(int(count), -1, -1):
+        for back in range(days, -1, -1):
             day = today - timedelta(days=back)
             if self.trades_on(day):
                 session = HistoricalSession()

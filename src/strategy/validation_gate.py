@@ -1534,8 +1534,9 @@ def verify_strategy_determinism(
     """Verify that a strategy's generate_signals() is deterministic.
 
     Instantiates the strategy and calls ``generate_signals()`` multiple times
-    with identical input data. Returns True only if all iterations produce
-    byte-identical output dicts.
+    with identical input data, without a position and with one. With a
+    position, ``exit_reason()`` is asked too. Returns True only if all
+    iterations produce byte-identical answers.
 
     This is the FIRST validation step before smoke tests or parameter sweeps.
     A non-deterministic strategy is rejected from the sweep pipeline entirely.
@@ -1654,6 +1655,20 @@ def _run_determinism_iteration(
         )
         return None
 
+    if isinstance(instance, BaseStrategy):
+        try:
+            result = {"flat": result, "held": _answers_with_position(instance, data)}
+        except Exception as exc:
+            logger.error(
+                "[STRATEGY.EXEC] Determinism check failed: '%s' raised %s with a position on iteration %d: %s",
+                class_name,
+                type(exc).__name__,
+                iteration,
+                exc,
+                extra={"domain": "[STRATEGY.EXEC]"},
+            )
+            return None
+
     # Serialize to JSON for byte-identical comparison.
     # sort_keys ensures consistent key ordering.
     try:
@@ -1666,6 +1681,21 @@ def _run_determinism_iteration(
             extra={"domain": "[STRATEGY.EXEC]"},
         )
         return None
+
+
+def _answers_with_position(strategy: BaseStrategy, data: pd.DataFrame) -> list[object]:
+    """The closing rule and the signal while a long and then a short position is held."""
+    from src.strategy.models import PositionView
+
+    price = float(data["close"].iloc[len(data) // 2])
+    answers: list[object] = []
+    try:
+        for held in (PositionView("long", 100.0, price, 5), PositionView("short", 100.0, price, 5)):
+            strategy.position = held
+            answers += [strategy.exit_reason(data.copy()), strategy.generate_signals(data.copy())]
+    finally:
+        strategy.position = None
+    return answers
 
 
 # ── Universe strategy determinism verification (Task 5.3) ─────────────────────

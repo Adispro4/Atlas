@@ -26,6 +26,7 @@ from src.core.currency import ExchangeRates
 from src.execution.orders import position_changes
 from src.strategy.base import BaseStrategy
 from src.strategy.base_universe import BaseUniverseStrategy
+from src.strategy.decision import LESS_THAN_ONE_SHARE
 from tests.e2e.harness import signal
 
 
@@ -33,6 +34,7 @@ if TYPE_CHECKING:
     from collections.abc import Callable
 
     from src.backtest.strategy_backtest import StrategyBacktestResult
+    from src.strategy.models import PositionView
     from tests.e2e.harness import Atlas, Harness
 
 START = date(2026, 8, 17)
@@ -61,6 +63,19 @@ class Market:
 
         return answer
 
+    def closing_rule(self, log: list[Any]) -> Callable[[Any, PositionView], str | None]:
+        """Closes what has gained 2% or is four sessions old. Notes in *log* what it was told."""
+
+        def reason(data: Any, position: PositionView) -> str | None:
+            log.append((data.index[-1].date(), position.side, position.quantity, position.sessions_held))
+            log.append(round(position.avg_entry_price, 6))
+            gain = float(data["close"].iloc[-1]) / position.avg_entry_price - 1
+            if (gain if position.side == "long" else -gain) > 0.02:
+                return "gained 2%"
+            return "four sessions" if position.sessions_held >= 4 else None
+
+        return reason
+
 
 @dataclass
 class Records:
@@ -71,15 +86,20 @@ class Records:
     """Shares by day, symbol, side and price."""
     positions: dict[tuple[date, str], float] = field(default_factory=dict)
     equity: dict[date, float] = field(default_factory=dict)
+    told: list[Any] = field(default_factory=list)
+    """What the closing rule was told about its position."""
+    exits: list[tuple[str, str, float, str]] = field(default_factory=list)
+    """Strategy, symbol, shares and reason of each closing fill."""
 
 
 STRATEGIES = {
-    "trend": ("AAPL", "daily", 0.3),
+    "trend": ("AAPL", "daily", 0.25),
     "swing": ("KO", "daily", 0.15),
     "slow": ("PEP", "weekly", 0.15),
     "second": ("KO", "daily", 0.15),
+    "ruled": ("JNJ", "daily", 0.05),
 }
-"""Symbol, schedule and weight."""
+"""Symbol, schedule and weight. ``ruled`` sizes by its capital and has a closing rule."""
 
 UNIVERSES = {
     "rotate": (["JPM", "MCD", "PG", "WMT"], "daily", 0.15),
@@ -125,7 +145,7 @@ def _market(seed: int, count: int) -> Market:
             close = rows[-1][4]
         bars[symbol] = rows
     for name, (symbol, _schedule, _weight) in STRATEGIES.items():
-        wishes[name] = {row[0]: _wish(dice, row[4]) for row in bars[symbol]}
+        wishes[name] = {row[0]: _wish(dice, row[4], by_capital=name == "ruled") for row in bars[symbol]}
     for name, (symbols, _schedule, _weight) in UNIVERSES.items():
         wishes[name] = {}
         for number, day in enumerate(days):
@@ -152,7 +172,7 @@ def _portfolio(dice: random.Random, closes: dict[str, float]) -> dict[str, Any]:
     }
 
 
-def _wish(dice: random.Random, close: float) -> dict[str, Any]:
+def _wish(dice: random.Random, close: float, *, by_capital: bool = False) -> dict[str, Any]:
     kind = dice.random()
     if kind < 0.35:
         return {**signal(1, stop=1, goal=1), "signal": 0}
@@ -161,7 +181,8 @@ def _wish(dice: random.Random, close: float) -> dict[str, Any]:
     price = round(close * (1 - side * dice.uniform(-0.025, 0.02)), 2) if dice.random() < 0.4 else None
     stop = round(close * (1 - side * dice.uniform(0.03, 0.05)), 2)
     goal = round(close * (1 + side * dice.uniform(0.04, 0.07)), 2)
-    return signal(target, stop=stop, goal=goal, price=price)
+    wish = signal(target, stop=stop, goal=goal, price=price)
+    return wish | {"capital_share": dice.choice([1.0, 0.5, 0.02])} if by_capital else wish
 
 
 # ── Live ─────────────────────────────────────────────────────────────────────
@@ -172,7 +193,8 @@ def _trade_live(harness: Harness, market: Market) -> Records:
     broker = harness.broker
     broker.holidays.add(LABOR_DAY)
     for name, (symbol, schedule, weight) in STRATEGIES.items():
-        harness.add_strategy(name, market.plan(name), symbol=symbol, schedule=schedule, weight=weight)
+        closes = market.closing_rule(records.told) if name == "ruled" else None
+        harness.add_strategy(name, market.plan(name), symbol=symbol, schedule=schedule, weight=weight, closes=closes)
     for name, (symbols, schedule, weight) in UNIVERSES.items():
         harness.add_universe_strategy(name, symbols, market.plan(name), frequency=schedule, weight=weight)
     trading_days = market.days[HISTORY:]
@@ -220,6 +242,8 @@ def _trade_live(harness: Harness, market: Market) -> Records:
     for fill in broker.fills:
         side = "BUY" if fill.order.sign > 0 else "SELL"
         records.fills[fill.when.date(), fill.order.symbol, side, fill.price] += fill.shares
+    query = "SELECT strategy_name, symbol, quantity, exit_reason FROM strategy_trades WHERE exit_reason IS NOT NULL"
+    records.exits = harness.rows("live_state", query)  # type: ignore[assignment]
     return records
 
 
@@ -292,9 +316,14 @@ async def _quiet(harness: Harness, atlas: Atlas, *, before_open: bool = False) -
 class _Same(BaseStrategy):
     """The strategy of the live run."""
 
-    def __init__(self, name: str, plan: Callable[[Any], dict[str, Any]]) -> None:
+    def __init__(
+        self,
+        name: str,
+        plan: Callable[[Any], dict[str, Any]],
+        closes: Callable[[Any, PositionView], str | None] | None = None,
+    ) -> None:
         super().__init__()
-        self._name, self._plan = name, plan
+        self._name, self._plan, self._closes = name, plan, closes
 
     name = property(lambda self: self._name)
     timeframe = property(lambda _self: "1 day")  # type: ignore[assignment]
@@ -302,6 +331,10 @@ class _Same(BaseStrategy):
 
     def generate_signals(self, data: pd.DataFrame) -> Any:
         return self._plan(data)
+
+    def exit_reason(self, data: pd.DataFrame) -> str | None:
+        assert self.position is not None
+        return self._closes(data, self.position) if self._closes is not None else None
 
     def on_fill(self, fill_event: dict[str, object]) -> None:
         pass
@@ -330,8 +363,10 @@ def _trade_backtest(harness: Harness, market: Market) -> tuple[Records, Strategy
     config = load_and_validate_config(harness.folder / "config.yaml")
     equity = Decimal(str(config.risk.initial_equity_usd))
     tester = StrategyBacktester(config, ExchangeRates({}), initial_equity=equity, currencies=["USD"])
+    records = Records()
+    rules = {"ruled": market.closing_rule(records.told)}
     items = [
-        TradedStrategy(_Same(name, market.plan(name)), weight, symbol, schedule)  # type: ignore[arg-type]
+        TradedStrategy(_Same(name, market.plan(name), rules.get(name)), weight, symbol, schedule)  # type: ignore[arg-type]
         for name, (symbol, schedule, weight) in STRATEGIES.items()
     ]
     items += [TradedStrategy(_SameUniverse(name, market.plan(name)), UNIVERSES[name][2]) for name in UNIVERSES]
@@ -343,7 +378,6 @@ def _trade_backtest(harness: Harness, market: Market) -> tuple[Records, Strategy
         frames[symbol] = pd.DataFrame([row[1:] for row in rows], columns=columns, index=index)
     result = tester.run(items, frames, market.days, market.days[HISTORY])
 
-    records = Records()
     for record in result.signals:
         wanted = float(record.wanted or 0)
         records.signals.append((record.day, record.strategy, record.outcome, record.reason, wanted))
@@ -355,6 +389,7 @@ def _trade_backtest(harness: Harness, market: Market) -> tuple[Records, Strategy
         if trade.exit_reason in ("stop_loss", "take_profit"):
             side = "SELL" if trade.side == "long" else "BUY"
             records.fills[trade.exit_day, trade.symbol, side, float(trade.exit_price)] += float(trade.quantity)
+    records.exits = [(t.strategy, t.symbol, float(t.quantity), t.exit_reason) for t in result.trades]
     for symbol in market.bars:
         held = 0.0
         for day in market.days[HISTORY:]:
@@ -391,7 +426,7 @@ def _settings(harness: Harness) -> None:
     harness.config["backtest"]["transaction_costs"]["equities"] = {"rate": 0.0, "minimum": 1.0, "maximum_pct": 0.0}
 
 
-@pytest.mark.parametrize("seed", [2, 3])
+@pytest.mark.parametrize("seed", [2, 5])
 def test_backtest_and_live_make_the_same_trades(harness: Harness, seed: int) -> None:
     _settings(harness)
     market = _market(seed, 40)
@@ -401,6 +436,8 @@ def test_backtest_and_live_make_the_same_trades(harness: Harness, seed: int) -> 
         for part in ("signals", "fills", "positions", "equity"):
             tested, traded = _of_day(getattr(backtest, part), day), _of_day(getattr(live, part), day)
             assert tested == traded, f"{part} on {day}\nbacktest: {tested}\nlive:     {traded}"
+    assert backtest.told == live.told
+    assert _shares_by_reason(backtest) == _shares_by_reason(live)
 
     # The scenario is worth something only if it covers the cases that matter.
     reasons = {record.reason for record in result.signals}
@@ -408,8 +445,21 @@ def test_backtest_and_live_make_the_same_trades(harness: Harness, seed: int) -> 
     assert [(finding.symbol, finding.kind) for finding in result.findings] == [(JUMP[0], "jump"), (GAP[0], "missing")]
     skipped = [record.strategy for record in result.signals if "daily bars to check" in str(record.reason)]
     assert skipped == ["rotate", "guarded"]
-    assert {trade.exit_reason for trade in result.trades} == {"signal", "reversal", "stop_loss", "take_profit"}
+    exits = {trade.exit_reason for trade in result.trades}
+    assert exits == {
+        *("signal", "reversal", "stop_loss", "take_profit", "target_weight"),
+        *("gained 2%", "four sessions"),
+    }
+    assert LESS_THAN_ONE_SHARE in reasons
     assert {trade.side for trade in result.trades} == {"long", "short"}
+
+
+def _shares_by_reason(records: Records) -> dict[tuple[str, str, str], float]:
+    """The backtest has one trade for each lot, live one row for each fill."""
+    shares: dict[tuple[str, str, str], float] = defaultdict(float)
+    for strategy, symbol, quantity, reason in records.exits:
+        shares[strategy, symbol, reason] += quantity
+    return shares
 
 
 def _of_day(records: Any, day: date) -> Any:

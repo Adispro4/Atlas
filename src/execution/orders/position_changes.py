@@ -66,6 +66,8 @@ class PositionChange:
     only_reduce: bool = False
     before_open: bool = False
     """Decided before the open: *last_price* is the last close, and orders go into the opening auction."""
+    exit_reason: str = "signal"
+    """Why the position gets smaller, if it does. Saved with the order and its fills."""
 
     @property
     def symbol(self) -> str:

@@ -162,6 +162,7 @@ def _init_audit_db(path: Path) -> None:
         "    timeframe TEXT NOT NULL,"
         "    error_code INTEGER,"
         "    rejection_reason TEXT,"
+        "    exit_reason TEXT,"
         "    created_at TEXT NOT NULL,"
         "    submitted_at TEXT,"
         "    last_updated_at TEXT NOT NULL,"

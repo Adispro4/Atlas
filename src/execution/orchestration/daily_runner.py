@@ -16,6 +16,7 @@ from src.core.errors import IBKRError
 from src.core.waiting import sleep_or_stop
 from src.execution.orchestration import schedule as schedule_module
 from src.execution.orchestration.instruments import Instrument, InstrumentError, resolve
+from src.strategy.models import PositionView
 
 
 if TYPE_CHECKING:
@@ -31,11 +32,12 @@ if TYPE_CHECKING:
     from src.execution.orchestration.broker_requests import BrokerRequests
     from src.execution.orchestration.dispatcher import _ActiveStrategy
     from src.execution.orchestration.schedule import MorningSchedule
+    from src.execution.orders.execution import VirtualLedger
     from src.execution.orders.prices import PriceBook
     from src.execution.orders.trading_hours import TradingHours
     from src.execution.state.state import StatePersistence
 
-    type Dispatch = Callable[[_ActiveStrategy, datetime, pd.DataFrame, float], Awaitable[None]]
+    type Dispatch = Callable[[_ActiveStrategy, datetime, pd.DataFrame, float, PositionView | None], Awaitable[None]]
 
 
 logger = logging.getLogger(__name__)
@@ -48,7 +50,7 @@ _RESOLVE_RETRY_SECONDS: float = 5.0
 class DailyRunner:
     """Fetches the bars and calls each strategy once on every morning it is due."""
 
-    def __init__(
+    def __init__(  # noqa: PLR0913
         self,
         *,
         schedule: MorningSchedule,
@@ -56,6 +58,7 @@ class DailyRunner:
         hours: TradingHours,
         prices: PriceBook,
         state_persistence: StatePersistence,
+        ledger: VirtualLedger,
         instruments: Mapping[str, InstrumentConfig],
         checker: BarChecker,
         notifier: NotifierProtocol | None = None,
@@ -65,6 +68,7 @@ class DailyRunner:
         self._hours = hours
         self._prices = prices
         self._state = state_persistence
+        self._ledger = ledger
         self._instruments = instruments
         self._checker = checker
         self._notifier = notifier
@@ -178,11 +182,29 @@ class DailyRunner:
         if findings := self._checker.findings(symbol, bars, sessions):
             await self._give_up(day, [strategy], describe(findings))
             return
+        try:
+            position = await self._position(strategy.name, symbol)
+        except (IBKRError, TimeoutError) as exc:
+            reason = f"IBKR did not say how many sessions its position is old: {exc or 'no answer'}"
+            await self._give_up(day, [strategy], reason)
+            return
         when, close = frame.index[-1].to_pydatetime(), float(frame["close"].iloc[-1])
         self._prices.update_close(symbol, close, when)
         strategy.bars_delivered = max(strategy.bars_delivered, len(frame))
-        await dispatch(strategy, when, frame, close)
+        await dispatch(strategy, when, frame, close, position)
         self._state.record_run(strategy.name, day)
+
+    async def _position(self, strategy_name: str, symbol: str) -> PositionView | None:
+        """What the strategy is told about its position. The ledger survives a restart, so this does too."""
+        held = self._ledger.get_position(strategy_name, symbol)
+        if not held.quantity:
+            return None
+        return PositionView(
+            side="long" if held.quantity > 0 else "short",
+            quantity=float(abs(held.quantity)),
+            avg_entry_price=float(held.avg_entry_price),
+            sessions_held=await self._schedule.sessions_held(held.entry_time.astimezone(schedule_module.ET).date()),
+        )
 
     async def _give_up(self, day: date, strategies: list[_ActiveStrategy], reason: str) -> None:
         """Log, record and report that these strategies skip the day. Their positions stay as they are."""

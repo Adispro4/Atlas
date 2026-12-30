@@ -30,10 +30,12 @@ import asyncio
 import contextlib
 import json
 import logging
+import math
 import os
 import shutil
 import sqlite3
 import sys
+from collections import deque
 from contextlib import closing
 from dataclasses import dataclass
 from datetime import UTC, date, datetime
@@ -273,12 +275,13 @@ _STATE_DB_DDLS: tuple[str, ...] = (
 
 # ── Schema versioning (C-26) ─────────────────────────────────────────────────
 
-CURRENT_SCHEMA_VERSION: int = 2
+CURRENT_SCHEMA_VERSION: int = 3
 """Current schema version for ``live_state.sqlite``.
 
 Version 1 represents the full schema including all tables, columns,
 and indexes as of the C-26 introduction.  Version 2 adds execution IDs
-to trades and the daily halt to the session.  Future features that modify
+to trades and the daily halt to the session.  Version 3 adds the exit
+reason to trades.  Future features that modify
 the schema increment this and add a migration function to
 ``_STATE_DB_MIGRATIONS``.
 """
@@ -353,10 +356,16 @@ def _migrate_v1_to_v2(conn: sqlite3.Connection) -> None:
         )
 
 
+def _migrate_v2_to_v3(conn: sqlite3.Connection) -> None:
+    """Add the reason why a fill reduced or closed a position."""
+    _idempotent_add_column(conn, "strategy_trades", "exit_reason", "TEXT")
+
+
 # Migration registry: version_number → migration function
 _STATE_DB_MIGRATIONS: dict[int, object] = {
     1: _migrate_v0_to_v1,
     2: _migrate_v1_to_v2,
+    3: _migrate_v2_to_v3,
 }
 
 
@@ -1633,7 +1642,7 @@ class StatePersistence:
 
             # A closed position is restored too, because its realised profit
             # is part of the account's equity.
-            ledger.restore_position(position)
+            ledger.restore_position(position, self._open_lots(position))
             if quantity != Decimal("0"):
                 loaded += 1
                 strategies_seen.add(strategy_name)
@@ -1645,6 +1654,36 @@ class StatePersistence:
             extra=_DOMAIN,
         )
         return loaded
+
+    def _open_lots(self, position: VirtualPosition) -> list[tuple[Decimal, Decimal]] | None:
+        """Price and size of each entry that *position* still consists of, worked out from its trades.
+
+        ``None`` if the trades do not add up to the position, for example
+        because it was changed outside Atlas. Its average price then counts.
+        """
+        if not position.quantity:
+            return None
+        rows = self._check_conn().execute(
+            "SELECT side, quantity, fill_price FROM strategy_trades WHERE strategy_name = ? AND symbol = ? ORDER BY id",
+            (position.strategy_name, position.symbol),
+        )
+        lots: deque[tuple[Decimal, Decimal]] = deque()
+        sign = 0
+        for side, quantity, price in rows:
+            left, trade_sign = to_execution_decimal(quantity), 1 if side == "BUY" else -1
+            while left and lots and trade_sign != sign:
+                lot_price, size = lots.popleft()
+                if size > left:
+                    lots.appendleft((lot_price, size - left))
+                left = max(left - size, Decimal(0))
+            if left:
+                lots.append((to_execution_decimal(price), left))
+                sign = trade_sign
+        size = sum((size for _price, size in lots), Decimal(0))
+        cost = sum((price * size for price, size in lots), Decimal(0))
+        if sign * size != position.quantity:
+            return None
+        return list(lots) if math.isclose(cost / size, position.avg_entry_price, rel_tol=1e-9) else None
 
     # ── Query interface (Layer 4) ─────────────────────────────────────
 
@@ -2731,6 +2770,7 @@ class StatePersistence:
         commission: Decimal = Decimal("0"),
         realized_pnl_delta: Decimal = Decimal("0"),
         exec_id: str | None = None,
+        exit_reason: str | None = None,
     ) -> None:
         """Atomically persist a position update and trade record.
 
@@ -2771,8 +2811,8 @@ class StatePersistence:
             conn.execute(
                 "INSERT INTO strategy_trades "
                 "(strategy_name, symbol, trade_time, side, quantity, fill_price, "
-                "perm_id, commission, realized_pnl_delta, exec_id) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                "perm_id, commission, realized_pnl_delta, exec_id, exit_reason) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (
                     position.strategy_name,
                     position.symbol,
@@ -2784,6 +2824,7 @@ class StatePersistence:
                     float(commission),
                     float(realized_pnl_delta),
                     exec_id,
+                    exit_reason,
                 ),
             )
             conn.execute("COMMIT")

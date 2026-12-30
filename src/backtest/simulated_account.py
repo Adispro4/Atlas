@@ -56,6 +56,8 @@ class Position:
     sign: int = 0
     lots: deque[_Lot] = field(default_factory=deque)
     brackets: list[Bracket] = field(default_factory=list)
+    opened: date | None = None
+    """Day on which the position was opened. Adding to it or reducing it does not change that."""
 
     @property
     def quantity(self) -> Decimal:
@@ -138,6 +140,8 @@ class SimulatedAccount:
         if position.lots and position.sign != sign:
             msg = f"{position.symbol} of {position.strategy}: an entry cannot be against the position"
             raise ValueError(msg)
+        if not position.lots:
+            position.opened = day
         position.sign = sign
         position.lots.append(_Lot(abs(quantity), price, day, commission))
         self._cash[position.currency] -= quantity * price

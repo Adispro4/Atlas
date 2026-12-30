@@ -19,6 +19,7 @@ Requirements traced: 4.1, 4.2, 4.3, 4.4, 4.5, 5.1, 5.2, 5.3, 5.4, 5.5
 """
 
 import math
+from dataclasses import dataclass
 from typing import Any, Literal, TypedDict
 
 from pydantic import BaseModel, Field, model_validator
@@ -28,6 +29,7 @@ __all__: list[str] = [
     "BacktestAssumptions",
     "PortfolioTarget",
     "PortfolioTargetDict",
+    "PositionView",
     "SignalDict",
     "SignalMetadata",
     "SignalOutput",
@@ -65,6 +67,19 @@ class BacktestAssumptions(BaseModel):
     execution_timing: Literal["NEXT_OPEN", "SAME_CLOSE"] = "NEXT_OPEN"
 
 
+@dataclass(frozen=True)
+class PositionView:
+    """What a strategy may know about its position. A restart does not change it."""
+
+    side: Literal["long", "short"]
+    quantity: float
+    """Shares held, always positive."""
+    avg_entry_price: float
+    """Average price of the shares that are still held. The first ones bought are sold first."""
+    sessions_held: int
+    """Completed sessions since the position was opened, with the day of the entry as the first."""
+
+
 class SignalDict(TypedDict, total=False):
     """Static type for the dict returned by ``generate_signals()``.
 
@@ -81,6 +96,7 @@ class SignalDict(TypedDict, total=False):
     signal: int
     confidence: float
     target_position_size: float
+    capital_share: float | None
     metadata: dict[str, Any]
 
 
@@ -134,6 +150,12 @@ class SignalOutput(BaseModel):
     target_position_size:
         Desired position size in absolute units (shares / contracts).
         Must be a non-negative ``float``.
+    capital_share:
+        Size as a share of the strategy's capital instead, above 0 and up
+        to 1.  The runner turns it into whole shares at the last close.
+        ``target_position_size`` then only says whether to be in the
+        market (above 0) or out of it (0).  A position that is already held
+        on that side keeps its size.
     metadata:
         Required bracket and diagnostic metadata.  Must be a valid
         ``SignalMetadata`` instance (or a dict that validates as one).
@@ -144,6 +166,7 @@ class SignalOutput(BaseModel):
     signal: int = Field(ge=-1, le=1)
     confidence: float = Field(ge=0.0, le=1.0)
     target_position_size: float = Field(ge=0.0)
+    capital_share: float | None = Field(default=None, gt=0.0, le=1.0)
     metadata: SignalMetadata
 
 
