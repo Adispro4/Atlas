@@ -16,6 +16,25 @@ Check this file before changing a module.
 
 - [ ] **Daily bars of options cannot be downloaded**, because IBKR has none (error 162). If options are to be researched on daily bars, download hourly ones and combine them.
 - [ ] `parse_trading_hours()` only reads the old TWS hours format (`20261229:0930-1600`). TWS now sends `20261229:0930-20261229:1600`, so gap detection after downloads is always skipped with a warning, and the feed manager's hours check always fails. Fixing it will start inserting placeholder bars into stored history, so check the result on a copy first.
+- [ ] `research.py ingest`: with an `Adj Close` column only the close is adjusted, so bars before a split fail the high/low check and are dropped. A file with several symbols is mixed into one series. Planned in `docs/specs/dashboard/spec.md`, R88 to R90.
+- [ ] `research.py ingest` reads dates such as `01/02/2024` as month first (`ingest.py:702`, `dayfirst=False`) without a word. Dashboard plan R89.
+
+## Old research commands (found 29 December 2026)
+
+The dashboard plan replaces them by steps on the live rules (R84 to R86). Until then, do not rely on them one after the other.
+
+- [ ] `research.py pipeline` needs a Zipline bundle (`ibkr_stk`) that no command creates, and `exchange_calendars` and Zipline are missing in `pyproject.toml`.
+- [ ] The pipeline does not save the winner's parameters for the later commands, and picks the winner by figures that include the 30% kept aside.
+- [ ] Sweep and pipeline store a strategy under its class name (`SMACrossover`). Walk-forward, stress test, Monte Carlo, correlation and evaluation accept lower-case names only.
+- [ ] `research.py trade-analysis` calls `VectorbtAdapter.execute_vectorized()` with arguments that do not exist (TypeError).
+- [ ] Walk-forward, sweep and stress windows start without warm-up bars, so indicators are empty at first.
+- [ ] `src/backtest/sensitivity.py` passes the length of a bar in hours to `MetricsCalculator.compute_all()`, which expects minutes, so Sharpe and volatility of its own runs are about 7.7 times too high (square root of 60). Comparisons between settings are not affected.
+
+## Tables that are never filled (found 29 December 2026)
+
+- [ ] `drift_evaluations` (`DriftMonitor` is never evaluated), `signal_rankings` (`live.py` passes no ranker), `signal_audit` (no writer). Dashboard plan R92.
+
+- [ ] **`research.py update` can join bars from before and after a split.** It downloads new bars only. A large split shows as a jump in the backtest's findings, a small one not. Compare overlapping days with `scale_change()` (`src/core/bar_checks.py`), as the live scheduler does, and download the whole history again. T2.
 
 ## Live path faults (29 December 2026)
 
@@ -23,10 +42,18 @@ Repaired for daily and weekly US stock and ETF strategies: `docs/specs/live-path
 
 Left out of that work:
 
-- [ ] **`signal_audit` is never written.** `configure_logging()` can create it, but `live.py` does not ask for it. Signals are in `strategy_signals` (`src/execution/state/history.py`). Remove the old table and its code.
+- [ ] **Isolated and disabled strategies.** After an error the strategy is deregistered, so its closing rule stops. The third isolation disables it, and no code can bring it back. Dashboard plan R97.
+- [ ] **Position differences are handled in three ways**: at a start (only the first strategy with the symbol is corrected, trading goes on), after a reconnection (orders only) and every 30 seconds (shared by position, strategies paused). Dashboard plan R91.
+- [ ] **Isolations of universe strategies** are counted in memory only, so a restart sets the count to zero.
+- [ ] **Margin** (IBKR `ExcessLiquidity`, requirement RM-05) was never built. Dashboard plan task 23 shows it. A limit on it is needed before futures and short positions.
+
+- [ ] **The API of `live.py` accepts requests from any website open in the browser**, because it checks neither origin nor a token. Planned: same, R41.
+- [ ] **`signal_audit` is never written.** Signals are in `strategy_signals` (`src/execution/state/history.py`). The London work drops the table with schema version 3.
 - [ ] **Missed mornings leave no signal row** if Atlas was not running or had no trading calendar. Rows exist only for runs that began. A page must report a trading day without rows as missed.
 - [ ] **Intraday strategies, deferred by Adam (29 December 2026).** They need a paid IBKR API data subscription, which Adam will arrange. Then: call `reqMarketDataType` in `live.py`, read delayed tick types on paper, route historical-wake replies per request, prefill warm-up bars in tick mode, and run the end-to-end tests for both dispatch modes. Until then they are refused at activation.
-- [ ] **Drift is never evaluated**, and `DriftMonitor._execute_flatten()` empties the ledger without sending an order. Send a real exit before connecting it.
+- [ ] **A split before the open is not noticed until the bars of that day are there.** Orders on the morning of a split still use the old price and quantity, and the ledger, stop-loss and target of a held position stay on the old scale. Boot reconciliation finds the wrong quantity at the next start only. IBKR sends no notice of coming splits through the API that Atlas uses. T2.
+- [ ] **Limits per position, sector and turnover have no effect live.** `live.py` creates neither `PortfolioRiskPolicy` (`risk.portfolio`) nor `SignalRanker` (`ranking`), so these settings are read and ignored. The strategy backtest ignores them too, as it follows live. Connect both in live and in the backtest, or refuse a config that sets them. T2.
+- [ ] **Drift is never evaluated**, and `DriftMonitor._execute_flatten()` empties the ledger without sending an order. Do not connect it as it is. Dashboard plan R73 and R103 replace its calculation and its close step.
 - [ ] **Futures, options and forex** need a contract multiplier and currency in the ledger before they can trade live.
 - [ ] **Built-in strategies cannot trade live.** `sma_crossover` and `rsi_mean_reversion` return a fixed 0 from `generate_signals()`.
 - [ ] **`pause` shutdown mode** exits the process, so `resume` cannot be reached.
@@ -41,6 +68,16 @@ Left out of that work:
 - [ ] **US ETFs cannot be bought on this account.** IBKR refuses SPY with error 201, because it has no Key Information Document for retail clients under MiFID. Expect the same for other US ETFs. Their data downloads normally, and SPY's trading hours still serve as the calendar. The refusal comes only with the first order, so a strategy on a US ETF activates and then never trades. Check for this at activation.
 - [ ] **Account names and the handshake cross threads directly.** `nextValidId` sets an `asyncio.Event`, and `managedAccounts` an attribute, from the ibapi thread. The rules want janus for this, but its dispatcher starts only after `connect()`. The rules should name this exception, or `connect()` should read the queue itself.
 - [ ] **Market data after code 1101.** TWS drops data requests then. Account updates are requested again, and tick subscriptions are not. Needed for intraday strategies.
+
+## Deferred by Adam (29 December 2026)
+
+Agreed in principle, to be looked at again before live trading or the move to a server. Evidence: `docs/specs/dashboard/recommendations.md`.
+
+- [ ] **Alert from outside the PC.** If the PC or Atlas is down, no alert can be sent. Ping an outside service after each morning run and in the evening. It alerts when a ping is missing.
+- [ ] **Backups.** `live_state` copies are made every 30 seconds and the newest 5 are kept, so they reach back about two and a half minutes, on the same disk. `audit.sqlite` and `strategy_registry.sqlite` have none. Copy all three each day to a second place, keep them for weeks, and test a restore.
+- [ ] **Direct price feed of another provider for live trading** (30 December 2026). Imported data is for research only for now, and trading uses IBKR's prices. Dashboard plan R90.
+- [ ] **Dividends and delisted shares** in backtests, once there are better data feeds.
+- [ ] **Move to a server (VPS)** for live trading. Needs a command that carries a release from one machine to the other, and an encrypted tunnel to the dashboard.
 
 ## Live test faults (29 December 2026)
 
@@ -255,15 +292,6 @@ From running the live tests that place no orders on paper TWS: 47 of 65 passed.
 
 - [ ] `src/execution/portfolio_risk.py` / `_check_position_weight_cap()`, `_check_sector_cap()`, `_check_turnover()`, `_check_max_new_positions()` — Policy string is passed to each check method and matched via `if policy == "reject"` / `"truncate"` / `"warn"`. If a fourth policy mode is ever added, all four methods must be updated. **Consider**: Extract policy dispatch to a common pattern only when a fourth policy appears. Not worth the abstraction for three values today.
 - [ ] `src/execution/universe_scheduler.py` / `portfolio_risk_policy` constructor parameter — Typed as `Any`. **Consider**: Adding a `TYPE_CHECKING`-guarded import of `PortfolioRiskPolicy` and typing the parameter as `PortfolioRiskPolicy | None` for better IDE support.
-
-
-## Feature 8.4 — Theoretical Performance Monitor (2026-09-22)
-
-### T3: Consider for Future
-
-- [ ] `src/cli/research/commands.py` / `_finalize_execution_report()` — The `first_stale_at` UPDATE (lines 2989-2999) is performed by the CLI handler via direct SQL rather than by a monitor method. Staleness-tagging logic is split between the CLI and the monitor. **Consider**: Extract `first_stale_at` management into a monitor method (e.g., `mark_stale()`) when Feature 6.2 Dashboard adds a finalization path, to centralize write logic.
-- [ ] `src/execution/theoretical_monitor.py` / `finalize_batch()` — Filters by `theoretical_pnl IS NULL` to find un-finalized cycles. A future `--force-refinalize` flag on the CLI would need to bypass this check. **Consider**: Adding an optional `include_finalized: bool = False` parameter when CLI re-finalization UX is revisited.
-- [ ] `src/execution/__init__.py` — `TheoreticalPerformanceMonitor` is re-exported at the package level. The primary consumer is the CLI's lazy import from `src.execution.theoretical_monitor` directly. The package re-export is consumed only by tests. Fine as-is; note for future consumers.
 
 
 ## Feature 9.1 — Dry Run Mode (2026-09-04)

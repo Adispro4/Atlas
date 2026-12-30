@@ -59,7 +59,6 @@ class TestPackageImports:
             ProgressEvent,
             ResolverResult,
             StandaloneDownloadService,
-            check_download_safety,
         )
 
         # Verify none are None (all resolved correctly)
@@ -79,7 +78,6 @@ class TestPackageImports:
                 ProgressEvent,
                 ResolverResult,
                 StandaloneDownloadService,
-                check_download_safety,
             ]
         )
 
@@ -114,10 +112,10 @@ class TestAllExports:
             assert hasattr(pkg, name), f"{name!r} is in __all__ but not accessible on the module"
 
     def test_all_has_expected_count(self) -> None:
-        """__all__ has 20 entries (17 prior + 3 ingest symbols: DataIngester, IngestConfig, IngestResult)."""
+        """__all__ has 19 entries."""
         import src.data.historical as pkg
 
-        assert len(pkg.__all__) == 20
+        assert len(pkg.__all__) == 19
 
 
 # ---------------------------------------------------------------------------

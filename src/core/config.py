@@ -72,6 +72,7 @@ class IBKRConfig(BaseModel):
     client_id_live: int = Field(default=1, ge=0)
     client_id_paper: int = Field(default=2, ge=0)
     client_id_dry_run: int = Field(default=3, ge=0)
+    client_id_research: int = Field(default=4, ge=0)
     heartbeat_timeout_sec: int = Field(default=10, ge=4)
     outbound_msg_rate_limit: int = Field(default=50, ge=1)
     trading_mode: Literal["live", "paper", "dry_run"] = "paper"
@@ -81,22 +82,23 @@ class IBKRConfig(BaseModel):
 
     @model_validator(mode="after")
     def _validate_client_ids_distinct(self) -> "IBKRConfig":
-        """Ensure client_id_live, client_id_paper, and client_id_dry_run are pairwise distinct.
+        """Ensure that the client IDs of live, paper, dry run and research differ.
 
-        Tri-process isolation (architecture.md §1) requires separate client IDs
-        so live, paper, and dry_run processes do not conflict on the same TWS/Gateway.
+        IBKR refuses a second connection with the same ID, so research needs its
+        own to download while Atlas trades.
         """
         ids: dict[str, int] = {
             "client_id_live": self.client_id_live,
             "client_id_paper": self.client_id_paper,
             "client_id_dry_run": self.client_id_dry_run,
+            "client_id_research": self.client_id_research,
         }
         seen: dict[int, str] = {}
         for name, value in ids.items():
             if value in seen:
                 msg = (
                     f"{seen[value]} ({value}) and {name} ({value}) must differ — "
-                    f"tri-process isolation requires distinct client IDs per process"
+                    f"each process needs a client ID of its own"
                 )
                 raise ValueError(msg)
             seen[value] = name
@@ -255,6 +257,8 @@ class BacktestConfig(BaseModel):
     )
     universe_computation_timeout_sec: int | None = Field(default=120, ge=1)
     rebalance_fixed_cost_usd: float = Field(default=0.0, ge=0.0)
+    promotion_min_trades: int = Field(default=1, ge=1)
+    """Closed trades that a backtest needs before its strategy can be promoted."""
 
     @field_validator("evaluation_metrics")
     @classmethod
@@ -565,10 +569,10 @@ class ExecutionConfig(BaseModel):
     """
 
     strategies: list[str] = Field(default_factory=list)
-    """Ordered list of strategy names to activate.  Empty → dispatcher idles."""
+    """Releases to trade, in the order in which they get capital. All else about them comes from the release."""
 
     instruments: dict[str, InstrumentConfig] = Field(default_factory=dict)
-    """What each entry of ``strategies`` trades. A strategy without one is not activated."""
+    """What each strategy trades. ``live.py`` takes it from the releases and refuses to start if a file sets it."""
 
     mode_b_mtm_snapshots: bool = True
     """If *True*, Mode B fetches snapshot prices for mark-to-market.
@@ -577,6 +581,7 @@ class ExecutionConfig(BaseModel):
 
     # ── Universe strategy fields (Feature 8.2) ───────────────────────
     universe_strategies: list[str] = Field(default_factory=list)
+    """Those of ``strategies`` that trade a universe. Set by ``live.py``, like ``instruments``."""
     daily_wake_time_et: str = Field(default="09:00")
     """When daily and weekly strategies run, before that day's open."""
     weekly_rebalance_day: int = Field(default=0, ge=0, le=4)
@@ -587,6 +592,7 @@ class ExecutionConfig(BaseModel):
     snapshot_failure_alert_threshold_pct: float = Field(default=0.0, ge=0.0, le=100.0)
     min_fresh_data_pct: float = Field(default=90.0, gt=0.0, le=100.0)
     universe_bracket_overrides: dict[str, UniverseBracketOverrideConfig] = Field(default_factory=dict)
+    """For backtests, by strategy. In trading, the brackets of the release count."""
     eod_refresh_retry_time_et: str = Field(default="08:00")
     eod_refresh_retry_enabled: bool = True
 
@@ -693,6 +699,12 @@ class DataConfig(BaseModel):
 
     base_bar_interval: str = "5 mins"
     aggregation_targets: list[str] = Field(default_factory=list)
+
+    max_daily_move_pct: float = Field(default=25.0, gt=0.0)
+    """A daily bar further than this from the close before counts as wrong until Adam accepts it."""
+
+    max_daily_move_pct_by_symbol: dict[str, Annotated[float, Field(gt=0.0)]] = Field(default_factory=dict)
+    """Limits of single symbols that move more, or less, than others."""
 
 
 class StressTestScenarioConfig(BaseModel):
@@ -1089,10 +1101,10 @@ class SystemConfig(BaseModel):
                     extra={"domain": "[SYSTEM.CORE]"},
                 )
         for key in self.risk.portfolio.strategy_overrides:
-            if key not in self.execution.universe_strategies:
+            if key not in {*self.execution.strategies, *self.execution.universe_strategies}:
                 logger.warning(
                     "[SYSTEM.CORE] Portfolio risk override key '%s' has no matching "
-                    "entry in execution.universe_strategies — override will be unused",
+                    "entry in execution.strategies — override will be unused",
                     key,
                     extra={"domain": "[SYSTEM.CORE]"},
                 )

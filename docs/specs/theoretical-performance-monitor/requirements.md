@@ -1,5 +1,7 @@
 # Requirements Document
 
+> Removed on 30 December 2026, see `docs/roadmap.md`, 8.4.
+
 ## Steering Documentation Map
 
 | Steering File | Relevance | Key Constraints Referenced |

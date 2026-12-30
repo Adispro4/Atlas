@@ -2,7 +2,7 @@
 
 Public API exports for cross-package consumption.
 Subpackages: orders, state, orchestration, positions, universe.
-Cross-cutting modules at root: shutdown, theoretical_monitor.
+Cross-cutting modules at root: shutdown.
 
 Dependency constraints (architecture.md §4):
   - src/execution/ MUST NOT import from src/backtest/.
@@ -85,7 +85,6 @@ from src.execution.state.reconciliation import (
     ReconciliationResult,
 )
 from src.execution.state.state import StatePersistence
-from src.execution.theoretical_monitor import TheoreticalPerformanceMonitor
 
 # ── universe subpackage ──────────────────────────────────────────────────
 from src.execution.universe.universe_scheduler import (
@@ -134,7 +133,6 @@ __all__: list[str] = [
     "SlippageStats",
     "StatePersistence",
     "StrategyDispatcher",
-    "TheoreticalPerformanceMonitor",
     "TickBasedEquityProvider",
     "UniverseDeltaEntry",
     "UniverseRebalanceScheduler",

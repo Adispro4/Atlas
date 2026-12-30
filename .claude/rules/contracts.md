@@ -61,10 +61,20 @@ Reference implementation: `src/strategy/base.py` (already built).
 - `min_warmup_bars` → `int >= 1`.
 - `generate_signals(data: pd.DataFrame) -> dict` — pure computation, deterministic, no I/O.
 - `on_fill(fill_event: dict) -> None` — informational only, no I/O.
+- `exit_reason(data: pd.DataFrame) -> str | None` — optional closing rule, see below.
+- `extra_symbols` → `list[str]`, default empty. Symbols that it reads without trading them. Backtest only so far: live refuses to start such a strategy.
+
+### Closing Rules
+- `ask_strategy()` in `src/strategy/decision.py` is the only way to run a strategy, live and in the backtest. It sets the inputs, calls the closing rule if there is a position, and then asks for a signal.
+- Inputs that the runner sets before each call: `self.position` (`PositionView` or `None`: side, quantity, average entry price, sessions held) and `self.other_bars` (bars by extra symbol, up to the same close).
+- `exit_reason()` returns a short text to close the whole position at the next open, or `None` to hold. The text is saved with the order and the trade. Any other answer is an error.
+- After it closes, the strategy is not asked for a signal in that run. The next signal comes with the next run.
+- A `paused` strategy is still run, so that its closing rule works, but the risk gate rejects every order that opens or adds. An isolated or disabled one is not run. Its stop-loss and target stay at the broker.
+- A zero signal closes nothing.
 
 ### Strategy Implementation Rules
-- No I/O (network, disk, database) inside `generate_signals()` or `on_fill()`.
-- Same input DataFrame MUST produce same output dict (determinism).
+- No I/O (network, disk, database) inside `generate_signals()`, `exit_reason()` or `on_fill()`.
+- Same bars, position and parameters MUST produce the same output (determinism). Keep no state between calls.
 - All configurable parameters in `self.parameters` dict validated via Pydantic model.
 - No imports from `src/gateway/`, `src/execution/` or `src/backtest/`.
 - No hardcoded numeric thresholds — all values via `self.parameters["key"]`.
@@ -141,12 +151,14 @@ class SignalOutput(BaseModel):
     confidence: float = Field(ge=0.0, le=1.0)
     target_position_size: float            # ABSOLUTE units (shares/contracts)
     metadata: SignalMetadata               # Required SL/TP for bracket attachment
+    capital_share: float | None = None     # above 0, up to 1: size as a share of the strategy's capital
 ```
 
 ### Signal Rules
 - Integer values only (`-1`, `0`, `1`). String aliases are documentation only.
 - Validate every signal via `SignalOutput` before routing to execution manager.
 - `target_position_size` is absolute quantity (not percentage). Execution manager computes delta.
+- With `capital_share`, the runner works out whole shares from the strategy's allocated capital of that morning and the last close (`shares_for_capital()` in `src/core/order_rules.py`). `target_position_size` must then be 0 to close, or any value above 0. A position on the same side keeps its size.
 - `metadata` MUST include indicator values used in signal decision (audit trail).
 - NEVER return `None`. If no signal computable: `{"signal": 0, "confidence": 0.0, "target_position_size": 0.0, "metadata": {"stop_loss_price": ..., "take_profit_price": ...}}`.
 
@@ -170,8 +182,9 @@ Three critical checkpoints — all data crossing trust boundaries MUST pass thro
 ## 6. Dynamic Parameters & Validation
 
 - Every strategy defines a Pydantic `BaseModel` subclass for its parameter set.
-- Parameters validated at instantiation. `ValidationError` → prevent activation.
-- Parameters referenced exclusively via `self.parameters["key"]`.
+- Create strategies with `build_strategy(cls, parameters)` from `src/strategy/parameters.py` only. It fills in defaults and raises `ParameterError` for a wrong, unknown or non-finite value → prevent activation.
+- A strategy with its own `__init__` passes `parameters` on to `super().__init__()`, or it is refused.
+- Parameters referenced exclusively via `self.parameters["key"]`. It is a copy, so a change has no effect.
 - Serialize active parameter set to JSON for backtest registry records.
 
 ---
@@ -181,7 +194,7 @@ Three critical checkpoints — all data crossing trust boundaries MUST pass thro
 Before any strategy enters the parameter sweep pipeline:
 1. Instantiate with fixed parameters.
 2. Feed identical synthetic OHLCV data three times.
-3. Assert byte-identical output dicts across all runs.
+3. Assert byte-identical output dicts across all runs, without a position, and with a long and a short one including `exit_reason()`.
 4. Failure → reject with status `non_deterministic`, block from sweep.
 
 - Run as FIRST validation step before smoke tests or parameter sweeps.
@@ -272,14 +285,16 @@ CREATE TABLE IF NOT EXISTS strategy_trades (
     fill_price REAL NOT NULL,
     perm_id INTEGER NOT NULL,
     commission REAL NOT NULL DEFAULT 0.0,
-    realized_pnl_delta REAL NOT NULL DEFAULT 0.0
+    realized_pnl_delta REAL NOT NULL DEFAULT 0.0,
+    exit_reason TEXT,                -- why the position got smaller, NULL for an entry
+    release_id TEXT                  -- the release of the order that filled
 );
 ```
 
 - Update on every fill event. Persist to SQLite on every fill + periodic heartbeat (30s default).
 - No shared state between strategy instances.
 - Use `decimal.Decimal` for PnL calculations (convert to float for SQLite storage only).
-- Rehydrate from SQLite on process restart before activating strategies.
+- Rehydrate from SQLite on process restart before activating strategies. The FIFO lots come back from `strategy_trades`, so average price and profit stay the same.
 - FIFO cost basis for realized PnL.
 
 ---
@@ -333,10 +348,19 @@ discovered → validated → backtested → promoted → active → paused → d
 | State | Market Data | Signals | Orders |
 |-------|-------------|---------|--------|
 | `active` | Yes | Yes | Yes |
-| `paused` | Yes | No | Exits only |
+| `paused` | Yes | Yes, saved with the reason why no order was opened | Exits only |
 | `flattened` | No | No | No |
 | `disabled` | No | No | No |
 
 - State persisted in `live_state.sqlite`. Survives restarts.
+- IF a paused strategy fails, THEN it is isolated, like an active one.
 - Transitions logged to audit DB with timestamp, previous/new state, trigger reason.
 - Invalid transitions raise error and are rejected.
+
+### Releases
+- Live trading runs releases only. A release is a copy of the strategy's code, parameters, symbols, schedule and settings as they were in the backtest, saved by `research.py promote` in `strategy_releases` (`src/core/releases.py`).
+- `execution.strategies` lists release names. `live.py` does not start if `instruments`, `universe_strategies` or `strategy_dispatch_modes` are set in the file, because the release decides them.
+- IF a release is missing, damaged, paper-only in live mode, or fails the validation gate, THEN that strategy does not trade, with a CRITICAL alert. The others do.
+- IF shared code or a setting that affects trades changed since the backtest, THEN the strategy only closes until `research.py recheck` finds the same trades, or it is promoted again. Both take effect at the next start.
+- Signals, orders and trades carry the `release_id`.
+- NEVER add a way to trade a strategy without a release, for tests either. Tests make releases in their own temporary database.

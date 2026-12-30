@@ -37,7 +37,6 @@ from __future__ import annotations
 import zoneinfo
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from unittest.mock import patch
 
 import pandas as pd
 import pytest
@@ -160,18 +159,15 @@ def test_live_download_and_normalize_pipeline(capsys: pytest.CaptureFixture[str]
         ibkr_config=config,
         storage_root=storage_root,
         metadata_db_path=metadata_db_path,
-        live_state_db_path=storage_root / "live_state.sqlite",
         request_id_dispenser=dispenser,
     )
 
-    # Patch the safety gate since we can't control market hours during tests
-    with patch("src.data.historical.download_service.check_download_safety"):
-        batch_result = service.run_batch(
-            specs=[spec],
-            bar_size=_BAR_SIZE,
-            start_date=start_date,
-            end_date=end_date,
-        )
+    batch_result = service.run_batch(
+        specs=[spec],
+        bar_size=_BAR_SIZE,
+        start_date=start_date,
+        end_date=end_date,
+    )
 
     # -- Verify download succeeded --
     assert batch_result.total_contracts == 1

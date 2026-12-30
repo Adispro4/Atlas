@@ -129,7 +129,6 @@ class DownloadIfMissingResolver:
         Raises:
             IBKRConnectionError: Only in ``"force_download"`` mode on TWS
                 failure.
-            MarketHoursError: If download needed during market hours.
             ValueError: If mode is not a valid option.
         """
         if mode not in ("local_only", "download_if_missing", "force_download"):
@@ -394,7 +393,6 @@ class DownloadIfMissingResolver:
 
         Used by ``download_if_missing`` mode. Falls back gracefully on
         IBKRConnectionError — returns whatever local data is available.
-        MarketHoursError is NOT caught here (propagated to caller).
         """
         symbol = contract_spec.symbol
         sec_type = contract_spec.sec_type

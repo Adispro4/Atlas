@@ -12,6 +12,8 @@ from unittest.mock import MagicMock, patch
 import pytest
 from live import _build_parser, _check_kill_switch, main
 
+from src.core.errors import ConfigurationError
+
 
 # -- Helpers ----------------------------------------------------------------
 
@@ -114,6 +116,7 @@ class TestMain:
             patch("live.load_and_validate_config", side_effect=_track_load),
             patch("live.configure_logging", side_effect=_track_logging),
             patch("live._check_kill_switch"),
+            patch("src.execution.account_files.AccountFiles"),
             patch("live.asyncio.run"),
         ):
             main()
@@ -130,11 +133,49 @@ class TestMain:
             patch("live.load_and_validate_config", return_value=config),
             patch("live.configure_logging"),
             patch("live._check_kill_switch"),
+            patch("src.execution.account_files.AccountFiles") as files,
             patch("live.asyncio.run") as mock_run,
         ):
+            mock_run.side_effect = lambda _: files.return_value.claim.assert_called_once_with()
             main()
 
         mock_run.assert_called_once()
+        files.return_value.release.assert_called_once_with()
+
+    def test_refuses_to_start_when_the_account_files_are_taken(self, capsys: pytest.CaptureFixture[str]) -> None:
+        with (
+            patch("sys.argv", ["live"]),
+            patch("live.resolve_config_path", return_value=Path("config.yaml")),
+            patch("live.load_and_validate_config", return_value=_make_config()),
+            patch("live.configure_logging"),
+            patch("live._check_kill_switch"),
+            patch(
+                "src.execution.account_files.AccountFiles.claim",
+                side_effect=ConfigurationError("Another process already uses paper trading"),
+            ),
+            patch("live.asyncio.run") as mock_run,
+            pytest.raises(SystemExit) as exc_info,
+        ):
+            main()
+
+        assert exc_info.value.code == 1
+        assert "already uses paper trading" in capsys.readouterr().err
+        mock_run.assert_not_called()
+
+    def test_refuses_to_start_when_the_log_is_taken(self) -> None:
+        with (
+            patch("sys.argv", ["live"]),
+            patch("live.resolve_config_path", return_value=Path("config.yaml")),
+            patch("live.load_and_validate_config", return_value=_make_config()),
+            patch("live.configure_logging", side_effect=ConfigurationError("Is Atlas already running?")) as logging_,
+            patch("live.asyncio.run") as mock_run,
+            pytest.raises(SystemExit) as exc_info,
+        ):
+            main()
+
+        assert exc_info.value.code == 1
+        assert logging_.call_args.kwargs["name"] == "live_paper"
+        mock_run.assert_not_called()
 
 
 # == Phase 4-5 Wiring Smoke Tests ==========================================

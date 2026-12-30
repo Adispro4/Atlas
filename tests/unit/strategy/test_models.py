@@ -299,10 +299,10 @@ class TestSignalOutputInvalid:
 class TestModuleAll:
     """Verify __all__ is correct and sorted."""
 
-    def test_all_contains_exactly_six_names(self):
+    def test_all_contains_exactly_seven_names(self):
         from src.strategy import models as m
 
-        assert len(m.__all__) == 6
+        assert len(m.__all__) == 7
 
     def test_all_contains_expected_names(self):
         from src.strategy import models as m
@@ -311,6 +311,7 @@ class TestModuleAll:
             "BacktestAssumptions",
             "PortfolioTarget",
             "PortfolioTargetDict",
+            "PositionView",
             "SignalDict",
             "SignalMetadata",
             "SignalOutput",

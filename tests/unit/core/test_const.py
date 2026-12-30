@@ -66,6 +66,7 @@ class TestDunderAll:
             "BAR_PERIOD_SECONDS",
             "BAR_SIZE_MINUTES",
             "DURATION_STR_MAP",
+            "EXTRA_BARS",
             "FIRST_LIVE_REQUEST_ID",
             "KILL_SWITCH_DIR",
             "MAX_DURATION_MAP",
@@ -80,6 +81,7 @@ class TestDunderAll:
             "RTH_MINUTES_PER_DAY",
             "SYMBOL_PATTERN",
             "VALID_BAR_SIZES",
+            "WORKING_ORDER_STATUSES",
         }
         assert set(const.__all__) == expected
 

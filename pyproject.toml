@@ -34,6 +34,7 @@ dev = [
 ]
 research = [
     "vectorbt>=0.26.0",
+    "exchange-calendars>=4.5",
 ]
 excel = [
     "openpyxl>=3.1.0,<4.0",
@@ -168,6 +169,7 @@ max-args = 8
 "research.py" = ["S603", "S607"]  # subprocess permitted for external tool invocation
 "src/gateway/gateway.py" = ["TID252"]  # socket error handling permitted (GW-10)
 "src/execution/state/reconciliation.py" = ["TID251"]  # ctypes lazy-imported for Windows PID check (tech_constraints §7, Req 1.7)
+"src/execution/account_files.py" = ["TID251"]  # socket used once, to see whether the API port on 127.0.0.1 is free
 "src/cli/**/*.py" = ["TID251"]  # function-scoped imports in extracted CLI code
 "src/cli/research/commands.py" = ["TID251", "PLR0912", "PLR0915"]  # pre-existing complexity: _build_parser, main
 "src/cli/research/advanced_commands.py" = ["TID251", "PLR0911", "PLR0912", "PLR0915", "PLR2004"]  # pre-existing complexity: _cmd_monte_carlo, _cmd_walk_forward, _cmd_trade_analysis

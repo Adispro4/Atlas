@@ -246,6 +246,15 @@ DO UPDATE SET
     import_filename     = excluded.import_filename;
 """
 
+_SQL_GET_PROVENANCE: str = """
+SELECT currency, source, import_source_label
+FROM   download_state
+WHERE  symbol   = ?
+AND    sec_type = ?
+AND    bar_size = ?
+ORDER BY exchange, currency;
+"""
+
 _SQL_LIST_TRACKED_CONTRACTS: str = """
 SELECT symbol, sec_type, exchange, currency, bar_size,
        first_downloaded_ts, last_downloaded_ts
@@ -787,6 +796,11 @@ class MetadataIndex:
             import_filename,
             extra={"domain": "[SYSTEM.DATA]"},
         )
+
+    def get_provenance(self, symbol: str, sec_type: str, bar_size: str) -> list[tuple[str, str, str | None]]:
+        """Currency, source and import label of each download record of these bars."""
+        rows = self._conn.execute(_SQL_GET_PROVENANCE, (symbol, sec_type, bar_size)).fetchall()
+        return [(row["currency"], row["source"], row["import_source_label"]) for row in rows]
 
     def list_tracked_contracts(self) -> list[dict[str, Any]]:
         """Return all contracts with download state records.

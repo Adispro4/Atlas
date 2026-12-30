@@ -1,0 +1,325 @@
+"""Decides whether a tested strategy may become a release, and repeats the test of a release after a change.
+
+Nothing here can be skipped by an option. The dashboard shows the same stages
+and runs the same commands.
+"""
+
+from __future__ import annotations
+
+import json
+import secrets
+import sqlite3
+from contextlib import closing
+from dataclasses import asdict, dataclass
+from pathlib import Path
+from typing import TYPE_CHECKING, Any
+
+from src.backtest.strategy_runs import repeat_run
+from src.core.const import NAME_MAX_LENGTH, NAME_PATTERN
+from src.core.errors import StrategyBacktestError
+from src.core.releases import (
+    Release,
+    ReleaseError,
+    ReleaseStore,
+    TestedForm,
+    changes_since,
+    settings_today,
+    shared_code_hash,
+    what_is_open,
+)
+from src.strategy.validation_gate import validate_strategy_source
+
+
+if TYPE_CHECKING:
+    from src.core.config import SystemConfig
+
+
+__all__: list[str] = ["Stage", "check_stages", "promote", "recheck", "retire"]
+
+_ADHOC_MARK = "Auto-generated strategy from ad-hoc backtest config"
+_SEARCH_TABLES = ("strategies", "pipeline_runs", "walk_forward_results")
+"""Tables of the older engines that show that a strategy's parameters were searched."""
+
+
+@dataclass(frozen=True)
+class Stage:
+    """One thing that a strategy must have done before it may trade on paper."""
+
+    name: str
+    passed: bool
+    value: float | str | None
+    mark: float | str | None
+    """What the value must reach."""
+    text: str
+    """What to do if it did not pass, or what it means."""
+
+
+@dataclass(frozen=True)
+class _Run:
+    """What the database knows about one strategy of a run."""
+
+    run_id: str
+    status: str
+    form: TestedForm | None
+    fingerprint: str | None
+    trades: int
+    providers: dict[str, str]
+    request: dict[str, Any]
+    versions: int
+    """Different forms of the strategy that have a finished backtest."""
+    searched: bool
+    """Whether its parameters were searched over ranges at any time."""
+
+
+def check_stages(config: SystemConfig, run_id: str, strategy: str) -> list[Stage]:
+    """The stages before paper trading, for the exact form that *run_id* tested.
+
+    ``promote()`` adds one that takes as long as the backtest: it repeats the run.
+    """
+    return _stages(config, _read_run(config, run_id, strategy))
+
+
+def promote(
+    config: SystemConfig,
+    run_id: str,
+    strategy: str,
+    *,
+    name: str | None = None,
+    primary_exchange: str = "",
+    note: str | None = None,
+) -> Release:
+    """Make the form of *strategy* that *run_id* tested the release *name*, for paper trading.
+
+    A release in use under that name is replaced, and the new one takes over
+    its position. Raises ``ReleaseError`` that says everything that is missing.
+    """
+    name = name or strategy
+    if len(name) > NAME_MAX_LENGTH or not NAME_PATTERN.match(name):
+        msg = f"{name!r} is not a valid name. Use small letters, digits and underscores"
+        raise ReleaseError(msg)
+    run = _read_run(config, run_id, strategy)
+    stages = _stages(config, run)
+    if missing := [stage.text for stage in stages if not stage.passed]:
+        raise ReleaseError("; ".join(missing))
+    assert run.form is not None
+    try:
+        difference = repeat_run(run_id, strategy, config)
+    except StrategyBacktestError as exc:
+        difference = str(exc)
+    if difference is not None:
+        msg = f"run {run_id} does not give the same result when it is repeated: {difference}"
+        raise ReleaseError(msg)
+    stages.append(Stage("repeated", passed=True, value="identical", mark="identical", text="the same result again"))
+    store = ReleaseStore(Path(config.storage.strategy_registry_db))
+    _check_takeover(config, store, name, run.form)
+    request = run.request
+    item = next(item for item in request["strategies"] if item["name"] == strategy)
+    release = Release(
+        release_id=secrets.token_hex(6),
+        name=name,
+        form=run.form,
+        run_id=run_id,
+        primary_exchange=primary_exchange,
+        stages=[asdict(stage) for stage in stages],
+        combinations_tried=max(run.versions, item.get("combinations_tried", 1)),
+        unseen_from=request.get("unseen_from"),
+        note=note,
+    )
+    store.add(release)
+    return store.get(name)
+
+
+def recheck(config: SystemConfig, name: str) -> str | None:
+    """Repeat the backtest of a release with today's code and settings, and save the result.
+
+    Returns the first difference, or ``None`` if everything is identical, and
+    then the release may open positions again. Raises ``ReleaseError`` if the
+    test cannot be repeated.
+    """
+    store = ReleaseStore(Path(config.storage.strategy_registry_db))
+    release = store.get(name)
+    form = release.form
+    settings, code_hash = settings_today(form, config), shared_code_hash(form.source)
+    try:
+        difference = repeat_run(release.run_id, form.strategy, config)
+    except StrategyBacktestError as exc:
+        msg = f"the backtest of {name} cannot be repeated: {exc}. Test and promote it again"
+        raise ReleaseError(msg) from exc
+    store.record_check(release, code_hash, settings, difference)
+    return difference
+
+
+def retire(config: SystemConfig, name: str, reason: str) -> None:
+    """Take a release out of use. Raises ``ReleaseError`` while the account holds something under its name."""
+    store = ReleaseStore(Path(config.storage.strategy_registry_db))
+    store.get_id(name)
+    positions, orders = _open_in_account(config, name)
+    if positions or orders:
+        msg = f"{name} still has {_in_words(positions, orders)}. Close them first"
+        raise ReleaseError(msg)
+    store.retire(name, reason)
+
+
+# ── Stages ───────────────────────────────────────────────────────────────────
+
+
+def _stages(config: SystemConfig, run: _Run) -> list[Stage]:
+    form = run.form
+    if run.status != "finished" or form is None:
+        text = f"run {run.run_id} is {run.status}. Only a finished backtest counts"
+        return [Stage("backtest", passed=False, value=run.status, mark="finished", text=text)]
+    changed = changes_since(form, config)
+    foreign = sorted(symbol for symbol, provider in run.providers.items() if provider != "ibkr")
+    problem = _problem_with_source(form)
+    least = config.backtest.promotion_min_trades
+    return [
+        Stage(
+            "backtest",
+            passed=form.fingerprint == run.fingerprint,
+            value=run.status,
+            mark="finished",
+            text="finished" if form.fingerprint == run.fingerprint else f"run {run.run_id} was changed in the database",
+        ),
+        Stage(
+            "current form",
+            passed=not changed,
+            value="; ".join(changed) or None,
+            mark=None,
+            text=f"since run {run.run_id}, {' and '.join(changed)}. Test the strategy again"
+            if changed
+            else "the code and the settings are those of the run",
+        ),
+        Stage(
+            "strategy",
+            passed=problem is None,
+            value=problem,
+            mark=None,
+            text=problem or "passes the checks of the strategy interface",
+        ),
+        Stage(
+            "trades",
+            passed=run.trades >= least,
+            value=run.trades,
+            mark=least,
+            text=f"the backtest closed {run.trades} trades and needs at least {least}",
+        ),
+        Stage(
+            "prices",
+            passed=not foreign,
+            value=", ".join(foreign) or None,
+            mark="ibkr",
+            text=f"the prices of {', '.join(foreign)} are not IBKR's. The last test must use the prices of trading"
+            if foreign
+            else "IBKR's prices",
+        ),
+        Stage(
+            "walk-forward",
+            passed=not run.searched,
+            value="searched" if run.searched else "no search",
+            mark=None,
+            text="its parameters were searched over ranges, so it needs a walk-forward test on the rules of live "
+            "trading, which is not built yet"
+            if run.searched
+            else "not needed, because no ranges of parameters were searched",
+        ),
+    ]
+
+
+def _problem_with_source(form: TestedForm) -> str | None:
+    """Why live trading would refuse the strategy itself."""
+    if _ADHOC_MARK in form.source:
+        return "it was generated by the ad-hoc builder, which live trading does not support"
+    result = validate_strategy_source(form.source, f"{form.strategy}.py", form.parameters)
+    if not result.is_valid:
+        errors = [violation.description for violation in result.violations if violation.severity == "ERROR"]
+        return f"the strategy breaks the rules for strategies: {'; '.join(errors)}"
+    return None
+
+
+def _read_run(config: SystemConfig, run_id: str, strategy: str) -> _Run:
+    database = Path(config.storage.strategy_registry_db)
+    if not database.exists():
+        msg = f"there is no run {run_id}: {database} does not exist"
+        raise ReleaseError(msg)
+    with closing(sqlite3.connect(database)) as connection:
+        tables = {name for (name,) in connection.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
+        run = (
+            connection.execute(
+                "SELECT status, request, release_id FROM backtest_runs WHERE run_id = ?", (run_id,)
+            ).fetchone()
+            if "backtest_runs" in tables
+            else None
+        )
+        if run is None:
+            msg = f"there is no run {run_id}"
+            raise ReleaseError(msg)
+        if run[2] is not None:
+            msg = f"run {run_id} repeats what release {run[2]} traded. Only a backtest can be promoted"
+            raise ReleaseError(msg)
+        status, request = run[0], json.loads(run[1])
+        if strategy not in {item["name"] for item in request["strategies"]}:
+            msg = f"run {run_id} did not test {strategy}"
+            raise ReleaseError(msg)
+        row = connection.execute(
+            "SELECT form, fingerprint FROM backtest_strategies WHERE run_id = ? AND strategy = ?", (run_id, strategy)
+        ).fetchone()
+        [(trades,)] = connection.execute(
+            "SELECT COUNT(*) FROM backtest_trades WHERE run_id = ? AND strategy = ?", (run_id, strategy)
+        )
+        providers = dict(
+            connection.execute("SELECT symbol, provider FROM backtest_symbols WHERE run_id = ?", (run_id,)).fetchall()
+        )
+        [(versions,)] = connection.execute(
+            "SELECT COUNT(DISTINCT fingerprint) FROM backtest_strategies WHERE strategy = ?", (strategy,)
+        )
+        searched = any(
+            connection.execute(f"SELECT 1 FROM {table} WHERE strategy_name = ? LIMIT 1", (strategy,)).fetchone()  # noqa: S608
+            for table in _SEARCH_TABLES
+            if table in tables
+        )
+    form = TestedForm.from_json(row[0]) if row else None
+    item = next(item for item in request["strategies"] if item["name"] == strategy)
+    return _Run(
+        run_id=run_id,
+        status=status,
+        form=form,
+        fingerprint=row[1] if row else None,
+        trades=trades,
+        providers={s: p for s, p in providers.items() if form and s in {*form.symbols, *form.extra_symbols}},
+        request=request,
+        versions=versions,
+        searched=searched or item.get("combinations_tried", 1) > 1,
+    )
+
+
+# ── Positions under the name ─────────────────────────────────────────────────
+
+
+def _check_takeover(config: SystemConfig, store: ReleaseStore, name: str, form: TestedForm) -> None:
+    """Refuse a release that could not look after the position of the one that it replaces."""
+    if name not in store.names():
+        return
+    try:
+        old = store.get(name).form
+    except ReleaseError:  # damaged, so nothing is known about it
+        old = None
+    if old is not None and old.kind == form.kind and set(old.symbols) <= set(form.symbols):
+        return
+    positions, orders = _open_in_account(config, name)
+    if orders or set(positions) - set(form.symbols) or (positions and (old is None or old.kind != form.kind)):
+        msg = (
+            f"{name} still has {_in_words(positions, orders)}, which the new release would not look after. "
+            "Close them first, or use another name with --as"
+        )
+        raise ReleaseError(msg)
+
+
+def _open_in_account(config: SystemConfig, name: str) -> tuple[dict[str, float], int]:
+    return what_is_open(name, Path(config.storage.live_state_db), Path(config.storage.audit_db))
+
+
+def _in_words(positions: dict[str, float], orders: int) -> str:
+    parts = [f"{quantity:g} {symbol}" for symbol, quantity in positions.items()]
+    if orders:
+        parts.append(f"{orders} working order{'s' if orders > 1 else ''}")
+    return ", ".join(parts)

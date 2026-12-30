@@ -1,0 +1,491 @@
+"""Saved runs of the strategy backtest, on a small data folder and with strategy files."""
+
+from __future__ import annotations
+
+import json
+import shutil
+import sqlite3
+from datetime import UTC, date, datetime
+from typing import TYPE_CHECKING, Any
+
+import pandas as pd
+import pytest
+import time_machine
+from pydantic import ValidationError
+
+from src.backtest.sessions import us_sessions
+from src.backtest.strategy_runs import RunEvent, RunStore, StrategyBacktestRequest, StrategyRun, run_backtest
+from src.core.config import SystemConfig
+from src.data.historical.accepted_jumps import accept_jump
+from src.data.historical.metadata import MetadataIndex
+from src.data.historical.parquet_store import ParquetStore
+
+
+if TYPE_CHECKING:
+    from collections.abc import Callable, Iterator, Sequence
+    from pathlib import Path
+
+
+TODAY = datetime(2026, 3, 16, 12, tzinfo=UTC)
+FIRST_BAR = date(2025, 11, 3)
+
+SINGLE = """
+from src.strategy.base import BaseStrategy
+
+
+class Buyer(BaseStrategy):
+    name = property(lambda self: "buyer")
+    timeframe = property(lambda self: "1 day")
+    min_warmup_bars = property(lambda self: 5)
+
+    def generate_signals(self, data):
+        price = float(data["close"].iloc[-1])
+        side = 1 if len(data) % 7 < 4 else -1
+        return {
+            "signal": side, "confidence": 1.0, "target_position_size": 10.0,
+            "metadata": {"stop_loss_price": price * (1 - 0.05 * side), "take_profit_price": price * (1 + 0.05 * side)},
+        }
+
+    def on_fill(self, fill_event):
+        pass
+"""
+
+UNIVERSE = """
+from src.strategy.base_universe import BaseUniverseStrategy
+
+
+class Pair(BaseUniverseStrategy):
+    name = property(lambda self: "pair")
+    universe_symbols = property(lambda self: ["AAA", "BBB"])
+    rebalance_frequency = property(lambda self: "weekly")
+    min_warmup_bars = property(lambda self: 3)
+
+    def generate_portfolio(self, universe_data):
+        return {"positions": {symbol: 0.4 for symbol in universe_data}, "confidence": 1.0, "metadata": {}}
+
+    def on_fill(self, fill_event):
+        pass
+"""
+
+TUNED = """
+from pydantic import BaseModel, Field
+
+from src.strategy.base import BaseStrategy
+
+
+class Tuned(BaseStrategy):
+    class Parameters(BaseModel):
+        share: float = Field(default=0.5, gt=0, le=1)
+        hold: int = 3
+
+    name = property(lambda self: "tuned")
+    timeframe = property(lambda self: "1 day")
+    min_warmup_bars = property(lambda self: 5)
+    extra_symbols = property(lambda self: ["BBB"])
+
+    def exit_reason(self, data):
+        return "held long enough" if self.position.sessions_held >= self.parameters["hold"] else None
+
+    def generate_signals(self, data):
+        assert self.other_bars["BBB"].index[-1] == data.index[-1]
+        return {
+            "signal": 1, "confidence": 1.0, "target_position_size": 1.0, "capital_share": self.parameters["share"],
+            "metadata": {"stop_loss_price": 1.0, "take_profit_price": 1000.0},
+        }
+
+    def on_fill(self, fill_event):
+        pass
+"""
+
+
+@pytest.fixture(autouse=True)
+def _today() -> Iterator[None]:
+    with time_machine.travel(TODAY, tick=False):
+        yield
+
+
+class Folder:
+    """A config, a data folder and strategy files in a temporary directory."""
+
+    def __init__(self, root: Path) -> None:
+        self.root = root
+        self.database = root / "research" / "registry.sqlite"
+        self.implementations = root / "strategies"
+        self.implementations.mkdir()
+        self.write_strategy("buyer", SINGLE)
+        self.write_strategy("pair", UNIVERSE)
+        self.write_strategy("tuned", TUNED)
+        self.store = ParquetStore(root / "historical")
+        self.events: list[RunEvent] = []
+
+    def settings(self) -> SystemConfig:
+        return SystemConfig.model_validate(
+            {
+                "storage": {
+                    "historical_data_path": str(self.root / "historical"),
+                    "strategy_registry_db": str(self.database),
+                    "log_dir": str(self.root / "logs"),
+                }
+            }
+        )
+
+    def write_strategy(self, name: str, source: str) -> None:
+        (self.implementations / f"{name}.py").write_text(source, encoding="utf-8")
+
+    def bars(
+        self, symbol: str, first: date = FIRST_BAR, last: date = date(2026, 3, 16), skip: Sequence[date] = ()
+    ) -> None:
+        days = [day for day in us_sessions(first, last) if day not in skip]
+        closes = [100 + (number % 11) - (number % 5) for number in range(len(days))]
+        frame = pd.DataFrame(
+            {
+                "open": [close - 0.5 for close in closes],
+                "high": [close + 3.0 for close in closes],
+                "low": [close - 3.0 for close in closes],
+                "close": [float(close) for close in closes],
+                "volume": 1000.0,
+            },
+            index=pd.DatetimeIndex([pd.Timestamp(day, tz="UTC") for day in days]),
+        ).astype("float64")
+        shutil.rmtree(self.root / "historical" / "STK" / symbol, ignore_errors=True)
+        self.store.write(frame, symbol, "STK", "1 day")
+
+    def rates(self) -> None:
+        days = us_sessions(date(2025, 11, 3), TODAY.date())
+        values = [1.25 + 0.001 * (number % 10) for number in range(len(days))]
+        frame = pd.DataFrame(
+            dict.fromkeys(("open", "high", "low", "close"), values) | {"volume": 0.0},
+            index=pd.DatetimeIndex([pd.Timestamp(day, tz="UTC") for day in days]),
+        ).astype("float64")
+        self.store.write(frame, "GBP.USD", "CASH", "1 day")
+
+    def run(
+        self, *strategies: StrategyRun, stop: Callable[[], bool] = lambda: False, **request: Any
+    ) -> tuple[str, str]:
+        """The ID of the run and how it ended."""
+        self.events.clear()
+        values = {"start": date(2026, 2, 2)} | request
+        run_id = run_backtest(
+            StrategyBacktestRequest(strategies=list(strategies) or [buyer()], **values),
+            self.settings(),
+            implementations=self.implementations,
+            on_event=self.events.append,
+            stop_requested=stop,
+        )
+        return run_id, self.events[-1].kind
+
+    def rows(self, sql: str, *values: object) -> list[tuple[Any, ...]]:
+        connection = sqlite3.connect(self.database)
+        try:
+            return connection.execute(sql, values).fetchall()
+        finally:
+            connection.close()
+
+    def one(self, column: str, run_id: str) -> Any:
+        return self.rows(f"SELECT {column} FROM backtest_runs WHERE run_id = ?", run_id)[0][0]  # noqa: S608
+
+    def results(self) -> dict[str, list[tuple[Any, ...]]]:
+        """All result rows without the run ID."""
+        tables = [row[0] for row in self.rows("SELECT name FROM sqlite_master WHERE name LIKE 'backtest_%'")]
+        return {
+            table: [row[1:] for row in self.rows(f"SELECT * FROM {table}")]  # noqa: S608
+            for table in tables
+            if table != "backtest_runs" and not table.startswith("sqlite_")
+        }
+
+
+def buyer(**values: Any) -> StrategyRun:
+    return StrategyRun(**{"name": "buyer", "symbol": "AAA"} | values)
+
+
+@pytest.fixture
+def folder(tmp_path: Path) -> Folder:
+    made = Folder(tmp_path)
+    made.bars("AAA")
+    made.bars("BBB")
+    made.rates()
+    return made
+
+
+def test_a_finished_run_is_saved_in_both_currencies(folder: Folder) -> None:
+    run_id, ended = folder.run(label="first")
+
+    assert ended == "finished"
+    status, label, error, first, last, progress, equity = folder.rows(
+        "SELECT status, label, error, first_day, last_day, progress_day, initial_equity FROM backtest_runs"
+    )[0]
+    assert (status, label, error) == ("finished", "first", None)
+    assert (first, last, progress) == ("2026-02-02", "2026-03-13", "2026-03-13")  # today is left out
+    assert equity == pytest.approx(100_000 / 1.25, rel=0.01)
+    assert folder.one("notices", run_id) == "[]"
+    assert set(json.loads(folder.one("settings", run_id))) == {"risk", "execution", "backtest", "data"}
+    assert json.loads(folder.one("request", run_id))["strategies"][0]["symbol"] == "AAA"
+    days = len(us_sessions(date(2026, 2, 2), date(2026, 3, 13)))
+    assert folder.rows("SELECT strategy, currency, COUNT(*) FROM backtest_equity GROUP BY 1, 2") == [
+        ("", "GBP", days),
+        ("", "USD", days),
+        ("buyer", "GBP", days),
+        ("buyer", "USD", days),
+    ]
+    assert folder.rows("SELECT COUNT(*) FROM backtest_trades")[0][0] > 0
+    assert folder.rows("SELECT COUNT(*) FROM backtest_signals")[0][0] == days
+    assert folder.rows("SELECT COUNT(*) FROM backtest_orders")[0][0] > 0
+    assert folder.rows("SELECT symbol, provider, first_bar < '2026-02-02', last_bar FROM backtest_symbols") == [
+        ("AAA", "unknown", 1, "2026-03-13")
+    ]
+    kind, symbols, schedule, source_hash = folder.rows(
+        "SELECT kind, symbols, schedule, source_hash FROM backtest_strategies"
+    )[0]
+    assert (kind, symbols, schedule, len(source_hash)) == ("single", '["AAA"]', "daily", 64)
+    assert [event.kind for event in folder.events][:2] == ["started", "progress"]
+    assert folder.events[1].share == pytest.approx(1 / days)
+
+
+@pytest.mark.parametrize("currency", ["GBP", "USD"])
+def test_equity_of_the_only_strategy_adds_up_to_the_portfolio(folder: Folder, currency: str) -> None:
+    folder.run()
+
+    rows = folder.rows(
+        "SELECT p.equity, s.equity, p.price_pnl, s.price_pnl, p.currency_pnl, p.commission "
+        "FROM backtest_equity p JOIN backtest_equity s USING (run_id, day, currency) "
+        "WHERE p.strategy = '' AND s.strategy = 'buyer' AND currency = ? ORDER BY day",
+        currency,
+    )
+    assert rows
+    start = rows[0][0] - (rows[0][2] + rows[0][4] - rows[0][5])
+    for portfolio, strategy, price, own_price, currency_pnl, commission in rows:
+        assert price == own_price
+        assert strategy == pytest.approx(portfolio)
+        assert portfolio - price - currency_pnl + commission == pytest.approx(start)
+
+
+def test_the_same_input_saves_the_same_rows(folder: Folder) -> None:
+    folder.run()
+    once = folder.results()
+    first_run = folder.rows("SELECT run_id FROM backtest_runs")[0][0]
+    connection = sqlite3.connect(folder.database)
+    with connection:
+        for table in once:
+            connection.execute(f"DELETE FROM {table} WHERE run_id = ?", (first_run,))  # noqa: S608
+    connection.close()
+
+    folder.run()
+
+    assert folder.results() == once
+
+
+def test_metrics_that_are_no_number_are_null(folder: Folder) -> None:
+    folder.write_strategy("buyer", SINGLE.replace('"signal": side', '"signal": 0'))
+
+    run_id, _ = folder.run()
+
+    metrics = json.loads(folder.one("metrics", run_id))
+    assert set(metrics) == {"GBP", "USD"}
+    assert metrics["USD"]["win_rate"] is None
+    assert "NaN" not in folder.one("metrics", run_id)
+
+
+def test_a_universe_and_a_single_strategy_together(folder: Folder) -> None:
+    _, ended = folder.run(buyer(weight=0.5), StrategyRun(name="pair", weight=0.5))
+
+    assert ended == "finished"
+    assert folder.rows("SELECT position, strategy, kind, schedule, weight FROM backtest_strategies") == [
+        (0, "buyer", "single", "daily", 0.5),
+        (1, "pair", "universe", "weekly", 0.5),
+    ]
+    assert [row[0] for row in folder.rows("SELECT symbol FROM backtest_symbols")] == ["AAA", "BBB"]
+    assert folder.rows("SELECT COUNT(*) FROM backtest_positions WHERE strategy = 'pair'")[0][0] > 0
+
+
+def test_it_starts_later_and_ends_earlier_than_asked_and_says_so(folder: Folder) -> None:
+    folder.bars("AAA", first=date(2026, 1, 20))
+
+    run_id, ended = folder.run(start=date(2026, 1, 2), end=date(2026, 6, 30))
+
+    assert ended == "finished"
+    first = folder.one("first_day", run_id)
+    assert first == us_sessions(date(2026, 1, 20), date(2026, 2, 10))[5].isoformat()
+    notices = json.loads(folder.one("notices", run_id))
+    assert notices == [event.text for event in folder.events if event.kind == "notice"]
+    assert notices[0].startswith(f"starts on {first}, not 2026-01-02")
+    assert notices[1].startswith("ends on 2026-03-13, not 2026-06-30")
+
+
+def test_a_weekend_at_either_end_is_no_notice(folder: Folder) -> None:
+    run_id, _ = folder.run(start=date(2026, 1, 31), end=date(2026, 3, 1))
+
+    assert folder.one("notices", run_id) == "[]"
+    assert folder.one("last_day", run_id) == "2026-02-27"
+
+
+def test_a_missing_bar_is_a_finding(folder: Folder) -> None:
+    folder.bars("AAA", skip=[date(2026, 2, 10)])
+
+    folder.run()
+
+    assert folder.rows("SELECT symbol, day, kind FROM backtest_findings") == [("AAA", "2026-02-10", "missing")]
+    assert folder.rows("SELECT outcome FROM backtest_signals WHERE day = '2026-02-11'") == [("missed",)]
+
+
+def test_an_accepted_jump_is_no_finding(folder: Folder) -> None:
+    bars = folder.store.read("AAA", "STK", "1 day")
+    assert bars is not None
+    bars.loc[bars.index >= "2026-02-10", ["open", "high", "low", "close"]] *= 2
+    folder.store.write(bars, "AAA", "STK", "1 day")
+    accept_jump(folder.database, "AAA", date(2026, 2, 10))
+
+    folder.run()
+
+    assert folder.rows("SELECT * FROM backtest_findings") == []
+
+
+def test_the_provider_comes_from_the_download_records(folder: Folder) -> None:
+    metadata = MetadataIndex(folder.root.resolve() / "historical" / "metadata.sqlite")
+    when = datetime(2026, 3, 1, tzinfo=UTC)
+    metadata.update_last_downloaded("AAA", "STK", "SMART", "USD", "1 day", when)
+    metadata.upsert_import_metadata("BBB", "STK", "SMART", "USD", "1 day", when, when, "user_import", "yahoo", "b.csv")
+    metadata.close()
+
+    folder.run(buyer(weight=0.5), StrategyRun(name="pair", weight=0.5))
+
+    assert folder.rows("SELECT symbol, provider FROM backtest_symbols") == [("AAA", "ibkr"), ("BBB", "yahoo")]
+
+
+def test_a_given_initial_equity_is_used(folder: Folder) -> None:
+    run_id, _ = folder.run(initial_equity=5000)
+
+    assert folder.one("initial_equity", run_id) == 5000
+
+
+@pytest.mark.parametrize(
+    ("strategy", "text"),
+    [
+        (StrategyRun(name="nobody", symbol="AAA"), "unknown strategy nobody"),
+        (StrategyRun(name="buyer"), "needs a symbol"),
+        (StrategyRun(name="pair", symbol="AAA"), "names its symbols and schedule itself"),
+        (StrategyRun(name="buyer", symbol="ZZZ"), "research.py download --symbols ZZZ"),
+        (StrategyRun(name="buyer", symbol="AAA", parameters={"length": 5}), "no Parameters model"),
+        (StrategyRun(name="tuned", symbol="AAA", parameters={"share": 2}), "share: Input should be less than"),
+        (StrategyRun(name="tuned", symbol="AAA", parameters={"shares": 1}), "unknown parameters of Tuned: shares"),
+    ],
+)
+def test_a_run_that_cannot_start_is_saved_as_failed(folder: Folder, strategy: StrategyRun, text: str) -> None:
+    run_id, ended = folder.run(strategy)
+
+    assert ended == "failed"
+    assert folder.one("status", run_id) == "failed"
+    assert text in folder.one("error", run_id)
+    assert not any(folder.results().values())
+
+
+def test_parameters_other_symbols_and_closing_reasons_are_saved(folder: Folder) -> None:
+    run_id, ended = folder.run(StrategyRun(name="tuned", symbol="AAA", parameters={"share": 0.05}))
+
+    assert ended == "finished"
+    [(parameters, extra)] = folder.rows("SELECT parameters, extra_symbols FROM backtest_strategies")
+    assert (json.loads(parameters), json.loads(extra)) == ({"share": 0.05, "hold": 3}, ["BBB"])
+    assert folder.rows("SELECT DISTINCT exit_reason FROM backtest_trades") == [("held long enough",)]
+    assert set(folder.rows("SELECT action, exit_reason FROM backtest_orders")) == {
+        ("BUY", None),
+        ("SELL", "held long enough"),
+    }
+    shares = folder.rows("SELECT MAX(quantity) FROM backtest_trades")[0][0]
+    assert shares == pytest.approx(0.05 * folder.one("initial_equity", run_id) * 1.25 / 100, rel=0.1)
+
+
+def test_a_missing_other_symbol_names_the_command(folder: Folder) -> None:
+    shutil.rmtree(folder.root / "historical" / "STK" / "BBB")
+    run_id, ended = folder.run(StrategyRun(name="tuned", symbol="AAA"))
+
+    assert ended == "failed"
+    assert "research.py download --symbols BBB" in folder.one("error", run_id)
+
+
+def test_too_little_data_for_the_warm_up_fails(folder: Folder) -> None:
+    folder.bars("AAA", first=date(2026, 3, 11))
+    run_id, ended = folder.run()
+
+    assert ended == "failed"
+    assert "warm-up" in folder.one("error", run_id)
+
+
+def test_missing_rates_name_the_command(folder: Folder) -> None:
+    (next((folder.root / "historical" / "CASH").rglob("*.parquet"))).unlink()
+
+    run_id, ended = folder.run()
+
+    assert ended == "failed"
+    assert "research.py rates" in folder.one("error", run_id)
+
+
+def test_a_failing_strategy_fails_the_run(folder: Folder) -> None:
+    folder.write_strategy("buyer", SINGLE.replace('price = float(data["close"].iloc[-1])', "price = 1 / 0"))
+
+    run_id, ended = folder.run()
+
+    assert ended == "failed"
+    assert "ZeroDivisionError" in folder.one("error", run_id)
+
+
+def test_an_unexpected_error_fails_the_run(folder: Folder) -> None:
+    folder.write_strategy("buyer", "this is not python")
+
+    run_id, ended = folder.run()
+
+    assert ended == "failed"
+    assert folder.one("error", run_id).startswith("ImportError: ")
+
+
+def test_an_error_while_saving_leaves_no_results(folder: Folder) -> None:
+    RunStore(folder.database)
+    connection = sqlite3.connect(folder.database)
+    with connection:
+        connection.execute(
+            "CREATE TRIGGER broken BEFORE INSERT ON backtest_signals BEGIN SELECT RAISE(ABORT, 'disk on fire'); END"
+        )
+    connection.close()
+
+    run_id, ended = folder.run()
+
+    assert ended == "failed"
+    assert folder.one("status", run_id) == "failed"
+    assert "disk on fire" in folder.one("error", run_id)
+    assert not any(folder.results().values())
+
+
+@pytest.mark.parametrize("calls_before_stop", [0, 3])
+def test_a_stopped_run_keeps_only_its_row(folder: Folder, calls_before_stop: int) -> None:
+    calls = iter(range(calls_before_stop))
+
+    run_id, ended = folder.run(stop=lambda: next(calls, None) is None)
+
+    assert ended == "stopped"
+    assert folder.one("status", run_id) == "stopped"
+    assert folder.one("finished_at", run_id) is not None
+    assert (folder.one("progress_day", run_id) is None) == (calls_before_stop == 0)
+    assert not any(folder.results().values())
+
+
+@pytest.mark.parametrize(
+    "request_values",
+    [
+        {"strategies": [], "start": "2026-01-02"},
+        {"strategies": [{"name": "../buyer"}], "start": "2026-01-02"},
+        {"strategies": [{"name": "buyer", "symbol": "a/b"}], "start": "2026-01-02"},
+        {"strategies": [{"name": "buyer", "weight": 1.5}], "start": "2026-01-02"},
+        {"strategies": [{"name": "buyer", "params": {}}], "start": "2026-01-02"},
+        {"strategies": [{"name": "buyer"}], "start": "2026-01-02", "end": "2026-01-01"},
+        {"strategies": [{"name": "buyer"}], "start": "2026-01-02", "initial_equity": 0},
+    ],
+)
+def test_invalid_requests_are_refused(request_values: dict[str, Any]) -> None:
+    with pytest.raises(ValidationError):
+        StrategyBacktestRequest.model_validate(request_values)
+
+
+def test_the_class_must_have_the_name_of_its_file(folder: Folder) -> None:
+    folder.write_strategy("other", SINGLE)
+    run_id, ended = folder.run(StrategyRun(name="other", symbol="AAA"))
+
+    assert ended == "failed"
+    assert "calls itself buyer, not other" in folder.one("error", run_id)

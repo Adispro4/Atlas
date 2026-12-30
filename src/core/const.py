@@ -13,6 +13,7 @@ __all__: list[str] = [
     "BAR_PERIOD_SECONDS",
     "BAR_SIZE_MINUTES",
     "DURATION_STR_MAP",
+    "EXTRA_BARS",
     "FIRST_LIVE_REQUEST_ID",
     "KILL_SWITCH_DIR",
     "MAX_DURATION_MAP",
@@ -27,6 +28,7 @@ __all__: list[str] = [
     "RTH_MINUTES_PER_DAY",
     "SYMBOL_PATTERN",
     "VALID_BAR_SIZES",
+    "WORKING_ORDER_STATUSES",
 ]
 
 MIN_SUPPORTED_SERVER_VERSION: Final[int] = 176
@@ -63,6 +65,9 @@ alphanumeric or underscore characters.  Length enforcement is via
 
 Source: contracts.md §2 — ``[a-z][a-z0-9_]*``, 1-64 chars.
 """
+
+EXTRA_BARS: Final[int] = 50
+"""Daily bars given to a strategy beyond its warm-up, live and in the strategy backtest."""
 
 NAME_MAX_LENGTH: Final[int] = 64
 """Maximum character length for a strategy name (contracts.md §2)."""
@@ -308,3 +313,6 @@ IBKR reports errors with one number that is either a request ID or an order
 ID. Order IDs stay below this value, so an error can always be matched to the
 right one. IBKR's IDs are signed 32-bit, so there is room for a billion more.
 """
+
+WORKING_ORDER_STATUSES: Final[tuple[str, ...]] = ("PENDING_SUBMIT", "SUBMITTED", "PARTIAL_FILL", "PENDING_CANCEL")
+"""Order statuses in ``order_audit`` that can still lead to a fill."""

@@ -24,6 +24,7 @@ ibkr:
   client_id_live: 1
   client_id_paper: 2
   client_id_dry_run: 3
+  client_id_research: 4
   heartbeat_timeout_sec: 10
   outbound_msg_rate_limit: 50
   trading_mode: "paper"  # "live" | "paper" | "dry_run"
@@ -103,18 +104,18 @@ shutdown:
 execution:
   lifecycle_policy: "market_close"  # market_close | indefinite | time_bound
   time_bound_default_seconds: 30
-  strategies: []  # names of files in src/strategy; each needs an entry in instruments and in capital.strategy_weights
-  instruments: {}  # my_strategy: {symbol: AAPL, primary_exchange: NASDAQ, schedule: daily}  # daily | weekly
+  strategies: []  # names of releases (research.py promote); each needs a weight in capital.strategy_weights
   daily_wake_time_et: "09:00"  # when daily, weekly and monthly strategies run
   order_submission_deadline_et: "09:20"  # at most 09:25
   weekly_rebalance_day: 0  # 0 = Monday
-  universe_strategies: []
   min_fresh_data_pct: 90.0  # universe strategies: symbols that must have the last close
   eod_refresh_enabled: true  # download universe bars after the close, to save time in the morning
 
 data:
   base_bar_interval: "5 mins"
   aggregation_targets: ["5 mins", "15 mins", "1 hour", "4 hours", "1 day"]
+  max_daily_move_pct: 25  # A daily bar further than this from the close before stops the strategies that use it
+  max_daily_move_pct_by_symbol: {}  # For example {TSLA: 40}
 
 stress_test:
   scenarios: []  # list of {name, start, end, fail_action} scenario objects
@@ -169,7 +170,7 @@ ranking:
 Exception: CLI display functions in `src/cli/` and entry point pre-logging bootstrap messages are exempt from the `print()` prohibition.
 
 ### Dual Storage
-- Rotating JSON text files (`logs/system.jsonl`): 90-day rolling, structured JSON lines.
+- Rotating JSON text files, one for each process (`logs/live_{mode}.jsonl`, `logs/research.jsonl`): 90-day rolling, structured JSON lines.
 - SQLite audit table (`audit.sqlite`): indefinite retention, queryable signal/order history.
 
 ### Domain Tags (exhaustive)

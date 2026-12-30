@@ -53,10 +53,11 @@ from src.cli.research.analysis_commands import (
 )
 from src.cli.research.data_commands import (
     _PARQUET_SEC_TYPE_PRIORITY,
-    _auto_repair_stale_cycles,
+    _cmd_accept_jump,
     _cmd_download,
     _cmd_ingest,
     _cmd_normalize,
+    _cmd_rates,
     _cmd_reconcile_metadata,
     _cmd_update,
     _load_and_filter_tracked_contracts,
@@ -65,10 +66,16 @@ from src.cli.research.data_commands import (
     _warn_metadata_orphans,
 )
 from src.cli.research.registry_commands import (
-    _cmd_execution_report,
     _cmd_set_timing,
-    _finalize_execution_report,
-    _print_execution_summary,
+)
+from src.cli.research.release_commands import (
+    _cmd_promote,
+    _cmd_recheck,
+    _cmd_retire,
+)
+from src.cli.research.strategy_backtest_commands import (
+    _cmd_replay,
+    _cmd_strategy_backtest,
 )
 from src.cli.research.sweep_commands import (
     _auto_download_for_sweep,
@@ -92,22 +99,27 @@ logger = logging.getLogger(__name__)
 __all__: list[str] = [
     "_PARQUET_SEC_TYPE_PRIORITY",
     "_auto_download_for_sweep",
-    "_auto_repair_stale_cycles",
     "_build_correlation_equity_curve",
+    "_cmd_accept_jump",
     "_cmd_backtest",
     "_cmd_correlation",
     "_cmd_download",
     "_cmd_evaluate",
-    "_cmd_execution_report",
     "_cmd_ingest",
     "_cmd_monte_carlo",
     "_cmd_normalize",
     "_cmd_pipeline",
+    "_cmd_promote",
+    "_cmd_rates",
+    "_cmd_recheck",
     "_cmd_reconcile_metadata",
+    "_cmd_replay",
     "_cmd_report",
+    "_cmd_retire",
     "_cmd_sensitivity",
     "_cmd_set_timing",
     "_cmd_simulate",
+    "_cmd_strategy_backtest",
     "_cmd_stress_test",
     "_cmd_sweep",
     "_cmd_trade_analysis",
@@ -115,7 +127,6 @@ __all__: list[str] = [
     "_cmd_update",
     "_cmd_walk_forward",
     "_execute_correlation_analysis",
-    "_finalize_execution_report",
     "_fmt_float",
     "_fmt_int",
     "_fmt_pct",
@@ -128,7 +139,6 @@ __all__: list[str] = [
     "_print_batch_summary",
     "_print_benchmark_summary",
     "_print_comparison_table",
-    "_print_execution_summary",
     "_print_single_result",
     "_print_strategy_summary",
     "_print_stress_test_summary",
@@ -172,6 +182,19 @@ def _build_parser() -> argparse.ArgumentParser:
     dl.add_argument("--sec-type", default="STK", choices=["STK", "OPT", "FUT"], help="Security type (default: STK)")
     dl.add_argument("--exchange", default="SMART", type=str, help="Exchange (default: SMART)")
     dl.add_argument("--currency", default="USD", type=str, help="Currency (default: USD)")
+
+    # --- rates subcommand ---
+    rates = subparsers.add_parser("rates", help="Download daily exchange rates from IBKR and keep them up to date")
+    rates.add_argument("--pair", default="GBP.USD", type=str, help="Currency pair as IBKR names it (default: GBP.USD)")
+    rates.add_argument("--start", default="20100101", type=str, help="Start date (YYYYMMDD, default: 20100101)")
+
+    # --- accept-jump subcommand ---
+    jump = subparsers.add_parser(
+        "accept-jump", help="Mark a large price move as real, so that strategies no longer skip the day after it"
+    )
+    jump.add_argument("symbol", type=str.upper, help="Symbol as it is traded")
+    jump.add_argument("day", type=str, help="Day of the move (YYYYMMDD)")
+    jump.add_argument("--withdraw", action="store_true", help="Take the mark back")
 
     # --- update subcommand ---
     up = subparsers.add_parser("update", help="Update all previously downloaded symbols to today")
@@ -402,14 +425,47 @@ def _build_parser() -> argparse.ArgumentParser:
     ub.add_argument("--rebalance-cost", default=0.0, type=float, help="Fixed cost per rebalance (default: 0.0)")
     ub.add_argument("--register", action="store_true", default=False, help="Persist results to Strategy Registry")
 
-    # --- execution-report subcommand ---
-    er = subparsers.add_parser("execution-report", help="Execution quality report for rebalance cycles")
-    er.add_argument("--strategy", default=None, type=str, help="Filter by strategy name")
-    er.add_argument("--start", default=None, type=str, help="Start date (YYYYMMDD)")
-    er.add_argument("--end", default=None, type=str, help="End date (YYYYMMDD)")
-    er.add_argument("--summary", action="store_true", default=False, help="Show aggregate summary statistics")
-    er.add_argument("--finalize", action="store_true", default=False, help="Finalize pending cycles with EOD prices")
-    er.add_argument("--date", default=None, type=str, help="Date for finalization YYYYMMDD (required with --finalize)")
+    # --- strategy-backtest subcommand ---
+    sb = subparsers.add_parser("strategy-backtest", help="Backtest strategy classes by the rules of live trading")
+    sb_what = sb.add_mutually_exclusive_group(required=True)
+    sb_what.add_argument("--strategy", type=str, help="Strategy name (file in src/strategy/implementations/)")
+    sb_what.add_argument("--request", type=str, help="JSON file with the request, for several strategies")
+    sb.add_argument("--symbol", type=str.upper, help="Symbol of a single-symbol strategy")
+    sb.add_argument("--schedule", choices=["daily", "weekly"], help="When a single-symbol strategy runs")
+    sb.add_argument(
+        "--params", metavar="JSON", help="Parameters as a JSON object, or a file with one. The rest have their defaults"
+    )
+    sb.add_argument("--start", type=str, help="First day to trade (YYYYMMDD)")
+    sb.add_argument("--end", type=str, help="Last day (YYYYMMDD, default: newest stored bar)")
+    sb.add_argument("--initial-equity", type=float, help="In GBP (default: risk.initial_equity_usd converted)")
+    sb.add_argument("--label", type=str, help="Name of the run")
+    sb.add_argument("--json", action="store_true", help="Write each event as one JSON object per line")
+    sb.add_argument("--config", type=str, default=argparse.SUPPRESS, help="Path to config.yaml")
+
+    # --- promote, recheck, replay and retire subcommands ---
+    pr = subparsers.add_parser("promote", help="Let exactly what a strategy backtest tested trade on paper")
+    pr.add_argument("--run", required=True, help="ID of the finished run")
+    pr.add_argument("--strategy", required=True, help="Strategy of that run")
+    pr.add_argument("--as", dest="release_name", help="Name under which it trades (default: the strategy's)")
+    pr.add_argument("--primary-exchange", default="", help="Listing exchange, if IBKR finds several contracts")
+    pr.add_argument("--note", help="Kept with the release")
+    rc = subparsers.add_parser("recheck", help="Repeat the backtests of releases after a change of code or settings")
+    rc.add_argument("names", nargs="*", metavar="NAME", help="Releases (default: all in use)")
+    rc.add_argument("--dry-run", action="store_true", help="Only list which would open no positions, and why")
+    rp = subparsers.add_parser("replay", help="Run a release over the days that it traded, to compare the two")
+    rp.add_argument("name", metavar="NAME")
+    rp.add_argument(
+        "--start",
+        default=None,
+        metavar="YYYYMMDD",
+        help="Begin later than its first day, with the position it had then",
+    )
+    rt = subparsers.add_parser("retire", help="Take a release out of use")
+    rt.add_argument("name", metavar="NAME")
+    rt.add_argument("--reason", default="retired by the operator")
+    for command in (pr, rc, rp, rt):
+        command.add_argument("--json", action="store_true", help="Write one JSON object per line")
+        command.add_argument("--config", type=str, default=argparse.SUPPRESS, help="Path to config.yaml")
 
     # --- monte-carlo subcommand ---
     mc = subparsers.add_parser("monte-carlo", help="Run Monte Carlo simulation on backtest trade data")
@@ -567,10 +623,16 @@ def main() -> None:
         level=config.logging.level,
         max_mb=config.logging.rotate_max_mb,
         retention_days=config.logging.retention_days,
+        name="research",
+        shared_name=True,
     )
 
     if args.command == "download":
         sys.exit(_cmd_download(args, config))
+    elif args.command == "accept-jump":
+        sys.exit(_cmd_accept_jump(args, config))
+    elif args.command == "rates":
+        sys.exit(_cmd_rates(args, config))
     elif args.command == "update":
         sys.exit(_cmd_update(args, config))
     elif args.command == "normalize":
@@ -605,8 +667,16 @@ def main() -> None:
         sys.exit(_cmd_correlation(args, config))
     elif args.command == "universe-backtest":
         sys.exit(_cmd_universe_backtest(args, config))
-    elif args.command == "execution-report":
-        sys.exit(_cmd_execution_report(args, config))
+    elif args.command == "strategy-backtest":
+        sys.exit(_cmd_strategy_backtest(args, config))
+    elif args.command == "promote":
+        sys.exit(_cmd_promote(args, config))
+    elif args.command == "recheck":
+        sys.exit(_cmd_recheck(args, config))
+    elif args.command == "replay":
+        sys.exit(_cmd_replay(args, config))
+    elif args.command == "retire":
+        sys.exit(_cmd_retire(args, config))
     elif args.command == "monte-carlo":
         sys.exit(_cmd_monte_carlo(args, config))
     elif args.command == "walk-forward":

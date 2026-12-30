@@ -44,6 +44,7 @@ from ibapi.wrapper import EWrapper
 from src.core.config import IBKRConfig
 from src.core.errors import IBKR_ERROR_CLASSIFICATION, IBKRConnectionError, IBKRError
 from src.core.request_ids import RequestIdDispenser
+from src.core.run_window import wait_for_trading_runs
 
 
 __all__: list[str] = ["ResearchClient"]
@@ -233,8 +234,8 @@ class ResearchClient(EWrapper, EClient):  # type: ignore[misc]
     def connect(self) -> None:
         """Connect to TWS/IB Gateway.  Blocks until handshake completes.
 
-        Selects ``client_id_paper`` or ``client_id_live`` based on
-        ``config.trading_mode``.
+        Uses ``client_id_research``, so that research can run beside a
+        trading process on the same TWS.
 
         Raises
         ------
@@ -242,9 +243,7 @@ class ResearchClient(EWrapper, EClient):  # type: ignore[misc]
             On socket failure, handshake timeout (10 s), or message-loop
             thread creation failure.
         """
-        client_id = (
-            self._config.client_id_paper if self._config.trading_mode == "paper" else self._config.client_id_live
-        )
+        client_id = self._config.client_id_research
 
         logger.info(
             "[SYSTEM.DATA] Connecting to %s:%d (client_id=%d, mode=%s)",
@@ -449,6 +448,7 @@ class ResearchClient(EWrapper, EClient):  # type: ignore[misc]
                 extra=_DOMAIN,
             )
 
+            wait_for_trading_runs()
             self.reqHistoricalData(
                 reqId=req_id,
                 contract=contract,
@@ -656,6 +656,7 @@ class ResearchClient(EWrapper, EClient):  # type: ignore[misc]
             extra=_DOMAIN,
         )
 
+        wait_for_trading_runs()
         self.reqContractDetails(req_id, contract)
 
         details: list[ContractDetails] = []

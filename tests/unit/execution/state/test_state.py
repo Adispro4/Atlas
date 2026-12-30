@@ -3435,44 +3435,12 @@ class TestSecTypePersistence:
 
 
 # ══════════════════════════════════════════════════════════════════════════════
-# Feature 8.4 — Theoretical Performance Monitor: rebalance_cycles DDL
+# Tables of live_state.sqlite and the index of order_audit
 # ══════════════════════════════════════════════════════════════════════════════
 
 
-class TestRebalanceCyclesDDL:
-    """Tests for rebalance_cycles table DDL and indexes (Feature 8.4, Layer 1)."""
-
-    _EXPECTED_COLUMNS: tuple[str, ...] = (
-        "rebalance_id",
-        "strategy_name",
-        "strategy_type",
-        "timestamp",
-        "target_portfolio_json",
-        "submitted_orders_json",
-        "actual_fills_json",
-        "end_prices_json",
-        "theoretical_pnl",
-        "actual_pnl",
-        "slippage_bps",
-        "price_source",
-        "first_stale_at",
-        "status",
-    )
-
-    def test_aenter_creates_rebalance_cycles_table(self, tmp_path: Path) -> None:
-        """__aenter__() creates rebalance_cycles with all 14 columns."""
-        context = _make_context(tmp_path)
-        ledger = VirtualLedger()
-        sp = StatePersistence(context, ledger)
-        asyncio.run(_open_sp(sp))
-        try:
-            assert sp._conn is not None
-            rows = sp._conn.execute("PRAGMA table_info(rebalance_cycles)").fetchall()
-            column_names = tuple(row[1] for row in rows)
-            assert len(column_names) == 14
-            assert column_names == self._EXPECTED_COLUMNS
-        finally:
-            asyncio.run(_close_sp(sp))
+class TestTablesAndIndexes:
+    """Creating the tables again changes nothing, and orders can be found by their rebalance."""
 
     def test_idempotent_creation(self, tmp_path: Path) -> None:
         """Calling _create_tables() twice does not raise."""
@@ -3486,59 +3454,13 @@ class TestRebalanceCyclesDDL:
         finally:
             asyncio.run(_close_sp(sp))
 
-    def test_rebalance_id_is_primary_key(self, tmp_path: Path) -> None:
-        """rebalance_id column has pk=1 in PRAGMA table_info."""
-        context = _make_context(tmp_path)
-        ledger = VirtualLedger()
-        sp = StatePersistence(context, ledger)
-        asyncio.run(_open_sp(sp))
-        try:
-            assert sp._conn is not None
-            rows = sp._conn.execute("PRAGMA table_info(rebalance_cycles)").fetchall()
-            # PRAGMA table_info columns: (cid, name, type, notnull, dflt_value, pk)
-            pk_columns = [row[1] for row in rows if row[5] == 1]
-            assert pk_columns == ["rebalance_id"]
-        finally:
-            asyncio.run(_close_sp(sp))
-
-    def test_status_defaults_to_pending(self, tmp_path: Path) -> None:
-        """INSERT without explicit status yields status='pending'."""
-        context = _make_context(tmp_path)
-        ledger = VirtualLedger()
-        sp = StatePersistence(context, ledger)
-        asyncio.run(_open_sp(sp))
-        try:
-            assert sp._conn is not None
-            sp._conn.execute(
-                "INSERT INTO rebalance_cycles "
-                "(rebalance_id, strategy_name, strategy_type, timestamp) "
-                "VALUES (?, ?, ?, ?)",
-                ("rc-001", "test_strat", "universe", "2026-09-10T10:00:00+00:00"),
-            )
-            sp._conn.commit()
-            row = sp._conn.execute(
-                "SELECT status FROM rebalance_cycles WHERE rebalance_id = ?",
-                ("rc-001",),
-            ).fetchone()
-            assert row is not None
-            assert row[0] == "pending"
-        finally:
-            asyncio.run(_close_sp(sp))
-
     def test_indexes_exist_after_init(self, tmp_path: Path) -> None:
-        """idx_rebalance_cycles_status exists on rebalance_cycles; idx_order_audit_rebalance_id exists on order_audit in audit DB."""
+        """idx_order_audit_rebalance_id exists on order_audit in audit DB."""
         context = _make_context(tmp_path)
         ledger = VirtualLedger()
         sp = StatePersistence(context, ledger)
         asyncio.run(_open_sp(sp))
         try:
-            assert sp._conn is not None
-
-            # Verify idx_rebalance_cycles_status on live_state.sqlite
-            indexes = sp._conn.execute("PRAGMA index_list(rebalance_cycles)").fetchall()
-            index_names = {row[1] for row in indexes}
-            assert "idx_rebalance_cycles_status" in index_names
-
             # Verify idx_order_audit_rebalance_id on audit.sqlite.
             # order_audit must exist in audit DB for the index to be created,
             # so we create it first, then re-run _init_audit_db() to pick up the index.

@@ -169,12 +169,6 @@ def metadata_db_path(tmp_path: Path) -> Path:
 
 
 @pytest.fixture
-def live_state_db_path(tmp_path: Path) -> Path:
-    """Absolute path to live_state SQLite DB (for market hours gate)."""
-    return tmp_path / "live_state.sqlite"
-
-
-@pytest.fixture
 def request_id_dispenser() -> RequestIdDispenser:
     """Fresh request ID dispenser."""
     return RequestIdDispenser(start_id=5000)
@@ -213,10 +207,6 @@ def _patch_research_client(mock_client: Any):
     """
     with (
         patch("src.data.research_client.ResearchClient", _MockResearchClient),
-        patch(
-            "src.data.historical.download_service.check_download_safety",
-            return_value=None,
-        ),
         patch("src.data.historical.downloader.time.sleep", return_value=None),
     ):
         yield
@@ -237,7 +227,6 @@ class TestDownloadServiceE2E:
         ibkr_config: IBKRConfig,
         storage_root: Path,
         metadata_db_path: Path,
-        live_state_db_path: Path,
         request_id_dispenser: RequestIdDispenser,
         mock_client: Any,
     ) -> None:
@@ -248,7 +237,6 @@ class TestDownloadServiceE2E:
             ibkr_config=ibkr_config,
             storage_root=storage_root,
             metadata_db_path=metadata_db_path,
-            live_state_db_path=live_state_db_path,
             request_id_dispenser=request_id_dispenser,
             progress_callback=progress_events.append,
         )
@@ -305,7 +293,6 @@ class TestDownloadServiceE2E:
         ibkr_config: IBKRConfig,
         storage_root: Path,
         metadata_db_path: Path,
-        live_state_db_path: Path,
         request_id_dispenser: RequestIdDispenser,
         mock_client: Any,
     ) -> None:
@@ -316,7 +303,6 @@ class TestDownloadServiceE2E:
             ibkr_config=ibkr_config,
             storage_root=storage_root,
             metadata_db_path=metadata_db_path,
-            live_state_db_path=live_state_db_path,
             request_id_dispenser=request_id_dispenser,
             progress_callback=progress_events.append,
         )
@@ -376,7 +362,6 @@ class TestDownloadServiceE2E:
         ibkr_config: IBKRConfig,
         storage_root: Path,
         metadata_db_path: Path,
-        live_state_db_path: Path,
         request_id_dispenser: RequestIdDispenser,
         mock_client: Any,
     ) -> None:
@@ -387,7 +372,6 @@ class TestDownloadServiceE2E:
             ibkr_config=ibkr_config,
             storage_root=storage_root,
             metadata_db_path=metadata_db_path,
-            live_state_db_path=live_state_db_path,
             request_id_dispenser=request_id_dispenser,
             progress_callback=progress_events.append,
         )
@@ -439,7 +423,6 @@ class TestDownloadServiceE2E:
         ibkr_config: IBKRConfig,
         storage_root: Path,
         metadata_db_path: Path,
-        live_state_db_path: Path,
         request_id_dispenser: RequestIdDispenser,
         mock_client: Any,
     ) -> None:
@@ -448,7 +431,6 @@ class TestDownloadServiceE2E:
             ibkr_config=ibkr_config,
             storage_root=storage_root,
             metadata_db_path=metadata_db_path,
-            live_state_db_path=live_state_db_path,
             request_id_dispenser=request_id_dispenser,
         )
 
@@ -485,7 +467,6 @@ class TestDownloadServiceE2E:
         ibkr_config: IBKRConfig,
         storage_root: Path,
         metadata_db_path: Path,
-        live_state_db_path: Path,
         request_id_dispenser: RequestIdDispenser,
         mock_client: Any,
     ) -> None:
@@ -494,7 +475,6 @@ class TestDownloadServiceE2E:
             ibkr_config=ibkr_config,
             storage_root=storage_root,
             metadata_db_path=metadata_db_path,
-            live_state_db_path=live_state_db_path,
             request_id_dispenser=request_id_dispenser,
         )
 
@@ -525,7 +505,6 @@ class TestDownloadServiceE2E:
         ibkr_config: IBKRConfig,
         storage_root: Path,
         metadata_db_path: Path,
-        live_state_db_path: Path,
         request_id_dispenser: RequestIdDispenser,
         mock_client: Any,
     ) -> None:
@@ -542,7 +521,6 @@ class TestDownloadServiceE2E:
             ibkr_config=ibkr_config,
             storage_root=storage_root,
             metadata_db_path=metadata_db_path,
-            live_state_db_path=live_state_db_path,
             request_id_dispenser=request_id_dispenser,
         )
 
@@ -577,7 +555,6 @@ class TestDownloadServiceE2E:
         ibkr_config: IBKRConfig,
         storage_root: Path,
         metadata_db_path: Path,
-        live_state_db_path: Path,
         request_id_dispenser: RequestIdDispenser,
         mock_client: Any,
     ) -> None:
@@ -595,7 +572,6 @@ class TestDownloadServiceE2E:
             ibkr_config=ibkr_config,
             storage_root=storage_root,
             metadata_db_path=metadata_db_path,
-            live_state_db_path=live_state_db_path,
             request_id_dispenser=request_id_dispenser,
             progress_callback=progress_events.append,
         )
@@ -657,7 +633,6 @@ class TestDownloadServiceE2E:
         ibkr_config: IBKRConfig,
         storage_root: Path,
         metadata_db_path: Path,
-        live_state_db_path: Path,
         request_id_dispenser: RequestIdDispenser,
         mock_client: Any,
     ) -> None:
@@ -679,7 +654,6 @@ class TestDownloadServiceE2E:
             ibkr_config=ibkr_config,
             storage_root=storage_root,
             metadata_db_path=metadata_db_path,
-            live_state_db_path=live_state_db_path,
             request_id_dispenser=request_id_dispenser,
             progress_callback=progress_events.append,
         )
@@ -816,7 +790,6 @@ class TestTerminalProgressBar:
         ibkr_config: IBKRConfig,
         storage_root: Path,
         metadata_db_path: Path,
-        live_state_db_path: Path,
         request_id_dispenser: RequestIdDispenser,
         mock_client: Any,
     ) -> None:
@@ -845,7 +818,6 @@ class TestTerminalProgressBar:
             ibkr_config=ibkr_config,
             storage_root=storage_root,
             metadata_db_path=metadata_db_path,
-            live_state_db_path=live_state_db_path,
             request_id_dispenser=request_id_dispenser,
             # Render a live bar for every event; only symbol_complete events
             # advance the visible percentage step, but chunk_complete events

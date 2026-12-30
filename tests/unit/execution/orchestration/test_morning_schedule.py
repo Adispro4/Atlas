@@ -24,6 +24,7 @@ class _Calendar:
     def __init__(self, *holidays: date) -> None:
         self.holidays = holidays
         self.failures = 0
+        self.asked_since: list[date] = []
 
     def _opens(self, day: date) -> bool:
         return day.weekday() < 5 and day not in self.holidays
@@ -38,6 +39,9 @@ class _Calendar:
         return [{"liquidHours": ";".join(parts), "timeZoneId": "US/Eastern"}]
 
     async def past_sessions(self, _contract: Any, since: date) -> set[date]:
+        self.asked_since.append(since)
+        if since < date(2025, 1, 1):
+            raise TimeoutError
         today = datetime.now(ET).date()
         days = (since + timedelta(days=n) for n in range((today - since).days + 1))
         return {day for day in days if self._opens(day)}
@@ -94,6 +98,22 @@ def test_last_session_skips_the_weekend_and_a_holiday() -> None:
     assert schedule.last_session == date(2026, 12, 24)
 
 
+@pytest.mark.parametrize(
+    ("day", "frequency", "first", "count"),
+    [
+        ("2026-12-28", "daily", date(2026, 12, 24), 1),
+        ("2026-12-28", "weekly", date(2026, 12, 21), 4),
+        ("2026-12-01", "monthly", date(2026, 11, 2), 21),
+    ],
+)
+def test_new_sessions_are_those_since_the_last_run(day: str, frequency: str, first: date, count: int) -> None:
+    schedule = _schedule(date(2026, 12, 25))
+    with time_machine.travel(f"{day}T14:00:00Z", tick=False):
+        asyncio.run(schedule.refresh())
+    sessions = schedule.new_sessions(frequency, date.fromisoformat(day))
+    assert (sessions[0], len(sessions)) == (first, count)
+
+
 @pytest.mark.parametrize(("day", "hour"), [(date(2026, 12, 29), 14), (date(2026, 7, 1), 13)])
 def test_deadline_follows_new_york_clock_changes(day: date, hour: int) -> None:
     assert _schedule().deadline(day) == datetime(day.year, day.month, day.day, hour, 20, tzinfo=UTC)
@@ -139,3 +159,33 @@ def test_refresh_fails_without_hours_for_today() -> None:
     schedule._requests.contract_details = nothing  # type: ignore[method-assign]
     with time_machine.travel("2026-12-29T14:00:00Z", tick=False), pytest.raises(IBKRError, match="no trading hours"):
         asyncio.run(schedule.refresh())
+
+
+def test_sessions_of_an_old_position_are_asked_for_once() -> None:
+    calendar = _Calendar(date(2026, 12, 25))
+    schedule = MorningSchedule(calendar, TradingHours(), ExecutionConfig())  # type: ignore[arg-type]
+
+    async def held(entry: date) -> int:
+        return await schedule.sessions_held(entry)
+
+    with time_machine.travel("2026-12-28T14:00:00Z", tick=False):
+        assert asyncio.run(held(date(2026, 12, 24))) == 1
+        assert asyncio.run(held(date(2026, 12, 28))) == 0
+        assert len(calendar.asked_since) == 1
+        assert asyncio.run(held(date(2026, 6, 1))) == 149  # 30 weeks less a holiday
+        assert asyncio.run(held(date(2026, 7, 1))) == 127
+        assert calendar.asked_since[1:] == [date(2026, 6, 1)]
+    with time_machine.travel("2026-12-29T14:00:00Z", tick=False):
+        assert asyncio.run(held(date(2026, 6, 1))) == 150
+        assert schedule.last_session == date(2026, 12, 28)
+    assert len(calendar.asked_since) == 3  # the usual 40 days of the new morning
+
+
+def test_an_unknown_age_does_not_disturb_the_calendar() -> None:
+    schedule = _schedule()
+    with time_machine.travel("2026-12-29T14:00:00Z", tick=False):
+        with pytest.raises(TimeoutError):
+            asyncio.run(schedule.sessions_held(date(2024, 6, 3)))
+        asyncio.run(schedule.refresh())
+        assert schedule.last_session == date(2026, 12, 28)
+        assert asyncio.run(schedule.sessions_held(date(2026, 12, 28))) == 1

@@ -5,16 +5,13 @@ Manages the persistence layer beneath the in-memory ``VirtualLedger``
 
 Module layout (Feature 4.5):
   - ``StatePersistence`` — async context manager owning a persistent
-    ``sqlite3.Connection`` to ``live_state.sqlite``.  Creates 6 tables
+    ``sqlite3.Connection`` to ``live_state.sqlite``.  Creates 5 tables
     (``strategy_positions``, ``strategy_trades``, ``strategy_state``,
-    ``risk_events``, ``session_state``, ``rebalance_cycles``) plus
-    ``strategy_transitions`` in ``audit.sqlite``.
+    ``risk_events``, ``session_state``) plus ``strategy_transitions`` in
+    ``audit.sqlite``.
   - Schema version tracking (C-26): ``schema_version`` table in both
     ``live_state.sqlite`` and ``audit.sqlite``.  Sequential migrations
     bring each database up to ``CURRENT_SCHEMA_VERSION`` on startup.
-  - Monitor persistence methods (C-28): thin ``monitor_*`` methods
-    delegate ``TheoreticalPerformanceMonitor`` DB operations through
-    the shared connection, eliminating dual-writer SQLITE_BUSY risk.
 
 Dependency constraints:
   - No imports from ``src/backtest/`` (enforced by import-linter).
@@ -30,10 +27,12 @@ import asyncio
 import contextlib
 import json
 import logging
+import math
 import os
 import shutil
 import sqlite3
 import sys
+from collections import deque
 from contextlib import closing
 from dataclasses import dataclass
 from datetime import UTC, date, datetime
@@ -47,12 +46,13 @@ from src.execution.state.history import HISTORY_DDLS, HistoryStore
 
 
 if TYPE_CHECKING:
-    from collections.abc import Iterator
+    from collections.abc import Callable, Iterator, Mapping
     from types import TracebackType
 
     from src.core.context import LiveContext
     from src.core.types import NotifierProtocol
     from src.execution.orders.execution import VirtualLedger, VirtualPosition
+    from src.execution.state.history import TradingTerms
 
 
 logger = logging.getLogger(__name__)
@@ -60,6 +60,7 @@ logger = logging.getLogger(__name__)
 __all__: list[str] = [
     "CURRENT_AUDIT_SCHEMA_VERSION",
     "CURRENT_SCHEMA_VERSION",
+    "RUNNING_STATES",
     "VALID_TRANSITIONS",
     "DailySession",
     "StatePersistence",
@@ -79,7 +80,7 @@ VALID_TRANSITIONS: dict[str, set[str]] = {
     "backtested": {"promoted"},
     "promoted": {"active"},
     "active": {"paused", "isolated", "disabled", "flattened"},
-    "paused": {"active", "disabled"},
+    "paused": {"active", "isolated", "disabled"},
     "isolated": {"active", "disabled"},
     "flattened": {"disabled"},
     "disabled": set(),
@@ -87,6 +88,9 @@ VALID_TRANSITIONS: dict[str, set[str]] = {
 """Allowed (from_state → to_state) pairs for strategy lifecycle transitions."""
 
 _STATES_BEFORE_ACTIVE: tuple[str, ...] = ("discovered", "validated", "backtested", "promoted")
+
+RUNNING_STATES: frozenset[str] = frozenset({"active", "paused"})
+"""In these states a strategy is asked what it wants. If it is paused, the risk gate refuses its entries."""
 
 SHUTDOWN_PAUSE_REASON: str = "graceful_shutdown"
 """Transition reason of strategies that a normal shutdown pauses. A restart activates them again."""
@@ -234,29 +238,6 @@ CREATE TABLE IF NOT EXISTS shutdown_snapshots (
 );
 """
 
-_DDL_REBALANCE_CYCLES: str = """
-CREATE TABLE IF NOT EXISTS rebalance_cycles (
-    rebalance_id TEXT PRIMARY KEY,
-    strategy_name TEXT NOT NULL,
-    strategy_type TEXT NOT NULL,
-    timestamp TEXT NOT NULL,
-    target_portfolio_json TEXT,
-    submitted_orders_json TEXT,
-    actual_fills_json TEXT,
-    end_prices_json TEXT,
-    theoretical_pnl REAL,
-    actual_pnl REAL,
-    slippage_bps REAL,
-    price_source TEXT,
-    first_stale_at TEXT,
-    status TEXT NOT NULL DEFAULT 'pending'
-)
-"""
-
-_DDL_IDX_REBALANCE_CYCLES_STATUS: str = (
-    "CREATE INDEX IF NOT EXISTS idx_rebalance_cycles_status ON rebalance_cycles(status)"
-)
-
 _DDL_IDX_ORDER_AUDIT_REBALANCE_ID: str = (
     "CREATE INDEX IF NOT EXISTS idx_order_audit_rebalance_id ON order_audit(rebalance_id)"
 )
@@ -268,18 +249,18 @@ _STATE_DB_DDLS: tuple[str, ...] = (
     _DDL_STRATEGY_STATE,
     _DDL_RISK_EVENTS,
     _DDL_SESSION_STATE,
-    _DDL_REBALANCE_CYCLES,
 )
 
 # ── Schema versioning (C-26) ─────────────────────────────────────────────────
 
-CURRENT_SCHEMA_VERSION: int = 2
+CURRENT_SCHEMA_VERSION: int = 3
 """Current schema version for ``live_state.sqlite``.
 
 Version 1 represents the full schema including all tables, columns,
 and indexes as of the C-26 introduction.  Version 2 adds execution IDs
-to trades and the daily halt to the session.  Future features that modify
-the schema increment this and add a migration function to
+to trades and the daily halt to the session.  Version 3 adds the exit
+reason and the release to trades, and removes the table of rebalance
+cycles, which nothing filled.  Future features that modify the schema increment this and add a migration function to
 ``_STATE_DB_MIGRATIONS``.
 """
 
@@ -302,9 +283,6 @@ def _migrate_v0_to_v1(conn: sqlite3.Connection) -> None:
     # Core tables
     for ddl in _STATE_DB_DDLS:
         conn.execute(ddl)
-
-    # Indexes
-    conn.execute(_DDL_IDX_REBALANCE_CYCLES_STATUS)
 
     # Column migrations (idempotent — check before ALTER)
     _idempotent_add_column(conn, "session_state", "phase", "TEXT NOT NULL DEFAULT 'stopped'")
@@ -353,17 +331,29 @@ def _migrate_v1_to_v2(conn: sqlite3.Connection) -> None:
         )
 
 
+def _migrate_v2_to_v3(conn: sqlite3.Connection) -> None:
+    """Add the reason why a fill reduced or closed a position, and the release behind it. Drop an unused table."""
+    _idempotent_add_column(conn, "strategy_trades", "exit_reason", "TEXT")
+    _idempotent_add_column(conn, "strategy_trades", "release_id", "TEXT")
+    conn.execute("DROP TABLE IF EXISTS rebalance_cycles")
+
+
 # Migration registry: version_number → migration function
 _STATE_DB_MIGRATIONS: dict[int, object] = {
     1: _migrate_v0_to_v1,
     2: _migrate_v1_to_v2,
+    3: _migrate_v2_to_v3,
 }
 
 
 # ── Audit DB schema version (C-26) ──────────────────────────────────────────
 
-CURRENT_AUDIT_SCHEMA_VERSION: int = 2
-"""Current schema version for ``audit.sqlite``. Version 2 adds the signal and equity history."""
+CURRENT_AUDIT_SCHEMA_VERSION: int = 3
+"""Current schema version for ``audit.sqlite``.
+
+Version 2 adds the signal and equity history, version 3 the release, capital, equity
+and entry block to signals.
+"""
 
 
 def _migrate_audit_v0_to_v1(conn: sqlite3.Connection) -> None:
@@ -384,9 +374,21 @@ def _migrate_audit_v1_to_v2(conn: sqlite3.Connection) -> None:
         conn.execute(ddl)
 
 
+def _migrate_audit_v2_to_v3(conn: sqlite3.Connection) -> None:
+    """Add the release of the strategy to its signals, and what it could work with."""
+    for column, kind in (
+        ("release_id", "TEXT"),
+        ("capital", "REAL"),
+        ("account_equity", "REAL"),
+        ("entry_block", "TEXT"),
+    ):
+        _idempotent_add_column(conn, "strategy_signals", column, kind)
+
+
 _AUDIT_DB_MIGRATIONS: dict[int, object] = {
     1: _migrate_audit_v0_to_v1,
     2: _migrate_audit_v1_to_v2,
+    3: _migrate_audit_v2_to_v3,
 }
 
 
@@ -452,7 +454,9 @@ class StatePersistence:
         The in-memory position tracker to persist from / rehydrate into.
     """
 
-    def __init__(self, context: LiveContext, ledger: VirtualLedger) -> None:
+    def __init__(
+        self, context: LiveContext, ledger: VirtualLedger, *, release_ids: Mapping[str, str] | None = None
+    ) -> None:
         config = context.config
 
         # Validate state_db_path is set (fail-fast before any I/O)
@@ -462,6 +466,9 @@ class StatePersistence:
         self._state_db_path: Path = context.state_db_path
         self._ledger: VirtualLedger = ledger
         self._config = config
+        self._release_ids = release_ids or {}
+        self.terms_of: Callable[[str], TradingTerms] | None = None
+        """Gives the capital of a strategy, for the record of its signals. Set once the capital is known."""
         self._trading_mode: str = config.ibkr.trading_mode
 
         # Audit DB (optional — skip audit writes if not configured)
@@ -491,7 +498,7 @@ class StatePersistence:
     @property
     def history(self) -> HistoryStore:
         """Where signals and equity are recorded for later. Does nothing if the audit DB is off."""
-        return HistoryStore(self._audit_db_path if self._audit_enabled else None)
+        return HistoryStore(self._audit_db_path if self._audit_enabled else None, self._release_ids, self.terms_of)
 
     def _check_conn(self) -> sqlite3.Connection:
         """Return the active connection or raise if used after close / before __aenter__."""
@@ -508,7 +515,7 @@ class StatePersistence:
           3. Set ``PRAGMA journal_mode=WAL`` and ``PRAGMA synchronous=NORMAL``.
           4. Run ``PRAGMA integrity_check``.  If corrupt, raise
              ``StateCorruptionError`` (corruption recovery in Layer 8).
-          5. Create all 6 tables via ``CREATE TABLE IF NOT EXISTS``.
+          5. Create all tables via ``CREATE TABLE IF NOT EXISTS``.
           6. Create ``strategy_transitions`` table in audit DB if enabled.
           7. Keep the last session's row for crash detection, then start a new
              session in it with ``session_dirty=1``.
@@ -765,12 +772,10 @@ class StatePersistence:
         )
 
     def _create_tables(self) -> None:
-        """Create all 6 state DB tables."""
+        """Create all state DB tables."""
         conn = self._check_conn()
         for ddl in _STATE_DB_DDLS:
             conn.execute(ddl)
-        conn.commit()
-        conn.execute(_DDL_IDX_REBALANCE_CYCLES_STATUS)
         conn.commit()
 
     # ── Schema migration framework (C-26) ─────────────────────────────
@@ -1633,7 +1638,7 @@ class StatePersistence:
 
             # A closed position is restored too, because its realised profit
             # is part of the account's equity.
-            ledger.restore_position(position)
+            ledger.restore_position(position, self._open_lots(position))
             if quantity != Decimal("0"):
                 loaded += 1
                 strategies_seen.add(strategy_name)
@@ -1645,6 +1650,36 @@ class StatePersistence:
             extra=_DOMAIN,
         )
         return loaded
+
+    def _open_lots(self, position: VirtualPosition) -> list[tuple[Decimal, Decimal]] | None:
+        """Price and size of each entry that *position* still consists of, worked out from its trades.
+
+        ``None`` if the trades do not add up to the position, for example
+        because it was changed outside Atlas. Its average price then counts.
+        """
+        if not position.quantity:
+            return None
+        rows = self._check_conn().execute(
+            "SELECT side, quantity, fill_price FROM strategy_trades WHERE strategy_name = ? AND symbol = ? ORDER BY id",
+            (position.strategy_name, position.symbol),
+        )
+        lots: deque[tuple[Decimal, Decimal]] = deque()
+        sign = 0
+        for side, quantity, price in rows:
+            left, trade_sign = to_execution_decimal(quantity), 1 if side == "BUY" else -1
+            while left and lots and trade_sign != sign:
+                lot_price, size = lots.popleft()
+                if size > left:
+                    lots.appendleft((lot_price, size - left))
+                left = max(left - size, Decimal(0))
+            if left:
+                lots.append((to_execution_decimal(price), left))
+                sign = trade_sign
+        size = sum((size for _price, size in lots), Decimal(0))
+        cost = sum((price * size for price, size in lots), Decimal(0))
+        if sign * size != position.quantity:
+            return None
+        return list(lots) if math.isclose(cost / size, position.avg_entry_price, rel_tol=1e-9) else None
 
     # ── Query interface (Layer 4) ─────────────────────────────────────
 
@@ -2005,7 +2040,8 @@ class StatePersistence:
 
         New strategies and those paused by a normal shutdown become active.
         One that was paused, isolated or disabled for any other reason
-        stays so until the operator resumes it. Returns whether it is active.
+        stays so until the operator resumes it. Returns whether it runs: a
+        paused one does, but only to close what it holds.
         """
         self.register_strategy(strategy_name, "promoted")
         row = (
@@ -2020,7 +2056,15 @@ class StatePersistence:
             for next_state in _STATES_BEFORE_ACTIVE[_STATES_BEFORE_ACTIVE.index(state) + 1 :]:
                 self.transition_state(strategy_name, next_state, reason="listed in config")
         elif state == "paused" and reason != SHUTDOWN_PAUSE_REASON:
-            state = f"paused ({reason})"
+            logger.critical(
+                "Strategy '%s' opens no positions: it is paused (%s). Its closing rule goes on. "
+                "After checking why, use: python live.py resume --strategy %s",
+                strategy_name,
+                reason,
+                strategy_name,
+                extra=_STRATEGY_DOMAIN,
+            )
+            return True
         if state == "active":  # left by a crash
             return True
         if state in _STATES_BEFORE_ACTIVE or state == "paused":
@@ -2731,6 +2775,8 @@ class StatePersistence:
         commission: Decimal = Decimal("0"),
         realized_pnl_delta: Decimal = Decimal("0"),
         exec_id: str | None = None,
+        exit_reason: str | None = None,
+        release_id: str | None = None,
     ) -> None:
         """Atomically persist a position update and trade record.
 
@@ -2771,8 +2817,8 @@ class StatePersistence:
             conn.execute(
                 "INSERT INTO strategy_trades "
                 "(strategy_name, symbol, trade_time, side, quantity, fill_price, "
-                "perm_id, commission, realized_pnl_delta, exec_id) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                "perm_id, commission, realized_pnl_delta, exec_id, exit_reason, release_id) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (
                     position.strategy_name,
                     position.symbol,
@@ -2784,6 +2830,8 @@ class StatePersistence:
                     float(commission),
                     float(realized_pnl_delta),
                     exec_id,
+                    exit_reason,
+                    release_id,
                 ),
             )
             conn.execute("COMMIT")
@@ -2802,203 +2850,9 @@ class StatePersistence:
 
         self.create_backup()
 
-    # ── Rebalance cycle persistence (C-28: monitor delegation) ─────────
-    #
-    # Thin methods used by TheoreticalPerformanceMonitor.  Each wraps
-    # a single SQL operation with "log and swallow on failure" semantics
-    # — monitor DB errors must never crash the live trading loop.
-
     def get_connection(self) -> sqlite3.Connection:
-        """Return the active database connection.
-
-        Used by ``TheoreticalPerformanceMonitor`` when it needs the
-        shared connection for read operations (C-28 consolidation).
-        """
+        """Return the active database connection."""
         return self._check_conn()
-
-    def monitor_insert_cycle(
-        self,
-        rebalance_id: str,
-        strategy_name: str,
-        strategy_type: str,
-        timestamp: str,
-        target_json: str,
-    ) -> bool:
-        """INSERT a new pending row into ``rebalance_cycles``.
-
-        Returns ``True`` on success, ``False`` on duplicate or error.
-        """
-        try:
-            conn = self._check_conn()
-            try:
-                conn.execute(
-                    "INSERT INTO rebalance_cycles "
-                    "(rebalance_id, strategy_name, strategy_type, timestamp, "
-                    "target_portfolio_json, status) "
-                    "VALUES (?, ?, ?, ?, ?, 'pending')",
-                    (rebalance_id, strategy_name, strategy_type, timestamp, target_json),
-                )
-                conn.commit()
-                return True
-            except sqlite3.IntegrityError:
-                logger.warning(
-                    "Duplicate rebalance_id=%s — ignoring re-registration",
-                    rebalance_id,
-                    extra=_DOMAIN,
-                )
-                return False
-        except sqlite3.DatabaseError:
-            logger.warning(
-                "monitor_insert_cycle failed for rebalance_id=%s",
-                rebalance_id,
-                exc_info=True,
-                extra=_DOMAIN,
-            )
-            return False
-
-    def monitor_query_cycle(
-        self,
-        rebalance_id: str,
-        columns: tuple[str, ...],
-    ) -> tuple[object, ...] | None:
-        """SELECT specified columns from ``rebalance_cycles`` by PK.
-
-        Returns the row tuple, or ``None`` on error / not found.
-        """
-        try:
-            conn = self._check_conn()
-            col_str = ", ".join(columns)
-            return conn.execute(
-                f"SELECT {col_str} FROM rebalance_cycles WHERE rebalance_id = ?",  # noqa: S608
-                (rebalance_id,),
-            ).fetchone()
-        except sqlite3.DatabaseError:
-            logger.warning(
-                "monitor_query_cycle failed for rebalance_id=%s",
-                rebalance_id,
-                exc_info=True,
-                extra=_DOMAIN,
-            )
-            return None
-
-    def monitor_update_cycle(
-        self,
-        rebalance_id: str,
-        updates: dict[str, object],
-    ) -> bool:
-        """UPDATE ``rebalance_cycles`` columns. Returns ``True`` on success.
-
-        *updates* maps column names to values.
-        """
-        try:
-            conn = self._check_conn()
-            set_parts = [f"{col} = ?" for col in updates]
-            set_clause = ", ".join(set_parts)
-            values = list(updates.values())
-            values.append(rebalance_id)
-            conn.execute(
-                f"UPDATE rebalance_cycles SET {set_clause} WHERE rebalance_id = ?",  # noqa: S608
-                values,
-            )
-            conn.commit()
-            return True
-        except sqlite3.DatabaseError:
-            logger.warning(
-                "monitor_update_cycle failed for rebalance_id=%s",
-                rebalance_id,
-                exc_info=True,
-                extra=_DOMAIN,
-            )
-            return False
-
-    def monitor_query_order_audit(
-        self,
-        rebalance_id: str,
-        columns: tuple[str, ...],
-        *,
-        entry_only: bool = False,
-    ) -> list[tuple[object, ...]]:
-        """SELECT from ``order_audit`` for a rebalance cycle.
-
-        When *entry_only* is ``True``, restricts to entry orders
-        (no parent, stored as 0 or NULL).  Returns ``[]`` on error.
-        """
-        try:
-            col_str = ", ".join(columns)
-            sql = f"SELECT {col_str} FROM order_audit WHERE rebalance_id = ?"  # noqa: S608
-            if entry_only:
-                sql += " AND COALESCE(parent_id, 0) = 0"
-            with self._order_audit() as conn:
-                return conn.execute(sql, (rebalance_id,)).fetchall()
-        except (sqlite3.DatabaseError, StateError):
-            logger.warning(
-                "monitor_query_order_audit failed for rebalance_id=%s",
-                rebalance_id,
-                exc_info=True,
-                extra=_DOMAIN,
-            )
-            return []
-
-    def monitor_get_pending_cycle_ids(self) -> list[str]:
-        """Return ``rebalance_id`` values of all pending cycles."""
-        try:
-            conn = self._check_conn()
-            rows = conn.execute(
-                "SELECT rebalance_id FROM rebalance_cycles WHERE status = 'pending'",
-            ).fetchall()
-            return [r[0] for r in rows]
-        except sqlite3.DatabaseError:
-            logger.warning("monitor_get_pending_cycle_ids failed", exc_info=True, extra=_DOMAIN)
-            return []
-
-    def monitor_get_unfinalized_cycle_ids(self, trading_date: str) -> list[str]:
-        """Return ``rebalance_id`` values whose PnL is un-finalized for *trading_date*."""
-        try:
-            conn = self._check_conn()
-            rows = conn.execute(
-                "SELECT rebalance_id FROM rebalance_cycles WHERE timestamp LIKE ? AND theoretical_pnl IS NULL",
-                (trading_date + "%",),
-            ).fetchall()
-            return [r[0] for r in rows]
-        except sqlite3.DatabaseError:
-            logger.warning(
-                "monitor_get_unfinalized_cycle_ids failed for %s",
-                trading_date,
-                exc_info=True,
-                extra=_DOMAIN,
-            )
-            return []
-
-    def monitor_get_stale_cycles(self) -> list[dict[str, object]]:
-        """Return cycles with ``price_source='parquet_stale'``."""
-        try:
-            conn = self._check_conn()
-            rows = conn.execute(
-                "SELECT rebalance_id, strategy_name, timestamp, "
-                "submitted_orders_json, first_stale_at "
-                "FROM rebalance_cycles WHERE price_source = 'parquet_stale'",
-            ).fetchall()
-            return [
-                {
-                    "rebalance_id": row[0],
-                    "strategy_name": row[1],
-                    "timestamp": row[2],
-                    "submitted_orders_json": row[3],
-                    "first_stale_at": row[4],
-                }
-                for row in rows
-            ]
-        except sqlite3.DatabaseError:
-            logger.warning("monitor_get_stale_cycles failed", exc_info=True, extra=_DOMAIN)
-            return []
-
-    def monitor_commit(self) -> None:
-        """Commit the current transaction. Best-effort."""
-        try:
-            conn = self._check_conn()
-            conn.commit()
-        except sqlite3.DatabaseError:
-            logger.warning("monitor_commit failed", exc_info=True, extra=_DOMAIN)
 
     # ── Incident journal ─────────────────────────────────────────────────
 

@@ -9,6 +9,7 @@ import live
 import pytest
 
 from src.core.config import load_and_validate_config
+from tests.e2e.harness import signal
 
 
 if TYPE_CHECKING:
@@ -54,17 +55,13 @@ def test_each_strategy_gets_the_bars_of_its_own_symbol(harness: Harness) -> None
     [
         ({"timeframe": "5 mins"}, "intraday trading"),
         ({"symbol": "NOSUCH"}, "No security definition"),
-        ({"instrument": None}, "no entry"),
     ],
 )
 def test_strategy_that_cannot_trade_is_not_activated(
     harness: Harness, caplog: pytest.LogCaptureFixture, change: dict[str, Any], reason: str
 ) -> None:
     harness.broker.unknown_symbols.add("NOSUCH")
-    missing = "instrument" in change and change.pop("instrument") is None
     harness.add_strategy("trend", lambda _data: pytest.fail("it ran"), **change)
-    if missing:
-        harness.config["execution"]["instruments"] = {}
 
     async def script(atlas: Atlas) -> None:
         await atlas.started()
@@ -78,7 +75,7 @@ def test_strategy_that_cannot_trade_is_not_activated(
 @pytest.mark.parametrize("when", ["2026-12-29T17:00:00", "2026-12-25T11:00:00", "2026-12-26T11:00:00"])
 def test_no_order_outside_trading_hours(harness: Harness, when: str) -> None:
     harness.broker.holidays.add(date(2026, 12, 25))
-    harness.config["capital"]["strategy_weights"] = {"trend": 1.0}
+    harness.allow_orders()
 
     async def script(atlas: Atlas) -> None:
         await atlas.started()
@@ -91,7 +88,7 @@ def test_no_order_outside_trading_hours(harness: Harness, when: str) -> None:
 
 
 def test_exit_outside_trading_hours_leaves_the_stop_alone(harness: Harness) -> None:
-    harness.config["capital"]["strategy_weights"] = {"trend": 1.0}
+    harness.allow_orders()
     harness.set_time("2026-12-29T15:00:00")
 
     async def script(atlas: Atlas) -> None:
@@ -110,12 +107,14 @@ def test_exit_outside_trading_hours_leaves_the_stop_alone(harness: Harness) -> N
 
 
 @pytest.mark.parametrize("reason", ["graceful_shutdown", "external_close_detected"])
-def test_restart_only_resumes_what_shutdown_paused(harness: Harness, reason: str) -> None:
+def test_restart_only_resumes_what_shutdown_paused(  # a paused strategy still runs, to close what it holds
+    harness: Harness, reason: str
+) -> None:
     runs: list[int] = []
 
     def plan(data: Any) -> dict[str, Any]:
         runs.append(len(data))
-        return FLAT
+        return FLAT if len(runs) == 1 else signal(10, stop=90, goal=120)
 
     harness.add_strategy("trend", plan)
     harness.broker.add_history("AAPL", [100.0] * 60, date(2026, 12, 28))
@@ -136,9 +135,13 @@ def test_restart_only_resumes_what_shutdown_paused(harness: Harness, reason: str
 
     assert harness.run(first) == 0
     assert harness.run(second) == 0
-    assert len(runs) == (2 if reason == "graceful_shutdown" else 1)
-
-    if reason != "graceful_shutdown":
+    assert len(runs) == 2
+    query = "SELECT outcome, reason FROM strategy_signals ORDER BY id DESC LIMIT 1"
+    if reason == "graceful_shutdown":
+        assert harness.rows("audit", query) == [("submitted", None)]
+    else:
+        assert harness.rows("audit", query) == [("rejected", "the strategy is paused")]
+        assert harness.broker.sent == []
         assert live._resume_strategy(load_and_validate_config(harness.folder / "config.yaml"), "trend") == 0
         assert harness.run(second) == 0
-        assert len(runs) == 2
+        assert harness.rows("audit", query) == [("submitted", None)]

@@ -14,6 +14,7 @@ from zoneinfo import ZoneInfo
 
 from src.core.contracts import EquityContract
 from src.core.errors import IBKRError
+from src.core.order_rules import is_due, new_sessions, sessions_held
 from src.core.waiting import sleep_or_stop, sleep_until
 from src.execution.orders.trading_hours import MARKET_SYMBOL
 
@@ -52,6 +53,9 @@ class MorningSchedule:
         self._weekly_day = config.weekly_rebalance_day
         self._past_sessions: set[date] = set()
         self._sessions_read_on: date | None = None
+        self._known_sessions: set[date] = set()
+        self._known_since: date | None = None
+        """First day from which ``_known_sessions`` has every session until now."""
         self._refreshing = asyncio.Lock()
 
     # ── Calendar ─────────────────────────────────────────────────────────
@@ -65,16 +69,20 @@ class MorningSchedule:
             today = _today()
             if self._sessions_read_on == today and self._hours.knows(MARKET_SYMBOL, today):
                 return
-            contract: Any = EquityContract(symbol=MARKET_SYMBOL, primary_exchange="ARCA").to_ibapi_contract()
+            contract = _market_contract()
             details = await self._requests.contract_details(contract)
             if details:
                 self._hours.update(MARKET_SYMBOL, details[0]["liquidHours"], details[0]["timeZoneId"])
             if not self._hours.knows(MARKET_SYMBOL, today):
                 raise IBKRError(0, "transient", f"IBKR sent no trading hours of {MARKET_SYMBOL} for {today}")
-            sessions = await self._requests.past_sessions(contract, today - timedelta(days=_CALENDAR_DAYS))
+            since = today - timedelta(days=_CALENDAR_DAYS)
+            sessions = await self._requests.past_sessions(contract, since)
             self._past_sessions = {day for day in sessions if day < today}
             if not self._past_sessions:
                 raise IBKRError(0, "transient", f"IBKR sent no past sessions of {MARKET_SYMBOL}")
+            if self._known_since is None or self._sessions_read_on is None or self._sessions_read_on < since:
+                self._known_sessions, self._known_since = set(), since
+            self._known_sessions |= self._past_sessions
             self._sessions_read_on = today
 
     def is_trading_day(self, day: date) -> bool:
@@ -86,17 +94,26 @@ class MorningSchedule:
         """The last completed session, whose daily bar strategies run on."""
         return max(self._past_sessions)
 
-    def is_due(self, frequency: str, day: date) -> bool:
-        """Whether strategies with this frequency run on *day*, which is a trading day.
+    async def sessions_held(self, entry_day: date) -> int:
+        """Completed sessions of a position that was opened on *entry_day*, counting that day.
 
-        Weekly means the first session on or after ``weekly_rebalance_day``
-        of that week. Monthly means the first session of the month.
+        Raises ``IBKRError`` or ``TimeoutError`` if the entry is older than
+        the known sessions and IBKR does not provide the rest.
         """
-        if frequency == "daily":
-            return True
-        weekly_first = day - timedelta(days=day.weekday() - self._weekly_day)
-        first = weekly_first if frequency == "weekly" else day.replace(day=1)
-        return first <= day and not any(first <= session < day for session in self._past_sessions)
+        await self.refresh()
+        if self._known_since is None or entry_day < self._known_since:
+            older = await self._requests.past_sessions(_market_contract(), entry_day)
+            self._known_sessions |= {day for day in older if day < _today()}
+            self._known_since = entry_day
+        return sessions_held(entry_day, self._known_sessions)
+
+    def is_due(self, frequency: str, day: date) -> bool:
+        """Whether strategies with this frequency run on *day*, which is a trading day."""
+        return is_due(frequency, day, weekly_day=self._weekly_day, past_sessions=self._past_sessions)
+
+    def new_sessions(self, frequency: str, day: date) -> list[date]:
+        """Sessions whose bars strategies with this frequency see for the first time on *day*."""
+        return new_sessions(frequency, day, weekly_day=self._weekly_day, past_sessions=self._past_sessions)
 
     # ── Times ────────────────────────────────────────────────────────────
 
@@ -160,6 +177,10 @@ class MorningSchedule:
             self._deadline.strftime("%H:%M"),
             extra=_DOMAIN,
         )
+
+
+def _market_contract() -> Any:
+    return EquityContract(symbol=MARKET_SYMBOL, primary_exchange="ARCA").to_ibapi_contract()
 
 
 def _today() -> date:

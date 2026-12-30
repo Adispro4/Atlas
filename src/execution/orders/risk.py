@@ -29,6 +29,7 @@ from typing import TYPE_CHECKING, Any, Protocol
 from zoneinfo import ZoneInfo
 
 from src.core.const import KILL_SWITCH_DIR
+from src.core.order_rules import concentration_problem, largest_size, price_is_acceptable
 from src.core.precision import to_execution_decimal
 
 
@@ -1522,6 +1523,7 @@ class RiskGate:
         price_provider: SymbolPriceProvider | None = None,
         equity_provider: Callable[[], Decimal | None] | None = None,
         halt_checker: Callable[[], bool] | None = None,
+        entry_block: Callable[[str], str | None] | None = None,
     ) -> None:
         from src.core.config import SystemConfig
 
@@ -1538,6 +1540,8 @@ class RiskGate:
         self._price_provider: SymbolPriceProvider | None = price_provider
         self._equity_provider = equity_provider
         self._halt_checker = halt_checker
+        self._entry_block = entry_block
+        """Why a strategy may not open positions now, by its name. ``None`` if it may."""
 
         # Pre-extract risk config values as Decimal for gate computations
         self._per_strategy_max_notional: Decimal = to_execution_decimal(config.risk.per_strategy_max_notional_usd)
@@ -1603,7 +1607,7 @@ class RiskGate:
             TP price from signal metadata.  ``None`` if not provided.
         is_exit_order
             ``True`` for orders that only reduce or close a position.
-            They skip the daily halt and Gates 3, 5, 6, 7, 8 and 9.
+            They skip the daily halt, the entry block and Gates 3, 5, 6, 7, 8 and 9.
         allow_outside_rth
             ``True`` to bypass Gate 2 (RTH check).
         virtual_ledger
@@ -1660,6 +1664,14 @@ class RiskGate:
                 gate_number=1,
                 rejection_reason="daily_halt_active",
             )
+
+        # Beside Gate 1: a strategy that is paused, or no longer the one that was tested, only closes
+        blocked = None if is_exit_order or self._entry_block is None else self._entry_block(strategy_name)
+        if blocked is not None:
+            logger.warning(
+                "Gate 1 REJECT: %s opens no positions: %s — symbol=%s", strategy_name, blocked, symbol, extra=_DOMAIN
+            )
+            return GateResult(outcome="rejected", gate_number=1, rejection_reason=blocked)
 
         # ── Gate 2: RTH check ───────────────────────────────────────
         if (
@@ -1738,15 +1750,11 @@ class RiskGate:
         # ── Gate 5: Static size cap ─────────────────────────────────
         notional = current_qty * last_price
 
-        # Per-strategy notional cap
-        max_by_notional = self._per_strategy_max_notional / last_price if last_price > _ZERO else current_qty
-        # Per-strategy contract cap
-        max_by_contracts = self._per_strategy_max_contracts
-        # Global cap
-        max_by_global = self._max_position_size / last_price if last_price > _ZERO else current_qty
-
-        # Most restrictive ceiling
-        ceiling = min(max_by_notional, max_by_contracts, max_by_global)
+        ceiling = largest_size(
+            last_price,
+            max_shares=self._per_strategy_max_contracts,
+            max_amounts=(self._per_strategy_max_notional, self._max_position_size),
+        )
 
         if not is_exit_order and current_qty > ceiling:
             current_qty = ceiling
@@ -1784,12 +1792,7 @@ class RiskGate:
                 for strat_positions in virtual_ledger.get_all_positions().values():
                     if symbol in strat_positions:
                         exposure += abs(strat_positions[symbol].quantity) * last_price
-            if equity is None or equity <= _ZERO:
-                reason = "equity_unknown"
-            elif exposure > equity * self._concentration_limit_pct / Decimal("100"):
-                reason = "concentration_limit"
-            else:
-                reason = None
+            reason = concentration_problem(exposure, equity, self._concentration_limit_pct)
             if reason is not None:
                 logger.warning(
                     "Gate 6 REJECT: %s — strategy=%s symbol=%s exposure=%s equity=%s limit=%s%%",
@@ -1823,23 +1826,15 @@ class RiskGate:
 
         # ── Gate 8: Price cap ───────────────────────────────────────
         if limit_price is not None and not is_exit_order:
-            if for_todays_open:
-                # Only a worse price than the last close is limited (docs/design-notes.md #30).
-                deviation = limit_price - last_price if action == "BUY" else last_price - limit_price
-                max_deviation = last_price * self._entry_collar_ratio
-            else:
-                deviation = abs(limit_price - last_price)
-                max_deviation = last_price * self._price_cap_ratio
-            if deviation > max_deviation:
+            max_ratio = self._entry_collar_ratio if for_todays_open else self._price_cap_ratio
+            if not price_is_acceptable(action, limit_price, last_price, max_ratio, at_the_open=for_todays_open):
                 logger.warning(
-                    "Gate 8 REJECT: price cap exceeded — strategy=%s symbol=%s "
-                    "limit_price=%s last_price=%s deviation=%s max=%s",
+                    "Gate 8 REJECT: price cap exceeded — strategy=%s symbol=%s limit_price=%s last_price=%s max=%s",
                     strategy_name,
                     symbol,
                     limit_price,
                     last_price,
-                    deviation,
-                    max_deviation,
+                    last_price * max_ratio,
                     extra=_DOMAIN,
                 )
                 return GateResult(

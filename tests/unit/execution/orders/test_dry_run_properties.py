@@ -35,9 +35,9 @@ from src.gateway.gateway import _ORDER_MUTATING_METHODS, ConnectionState, IBKRGa
 class TestProperty_1_ClientIdPairwiseUniqueness:
     """# Feature: dry-run-mode, Property 1: Client ID pairwise uniqueness
 
-    For any triple of non-negative integers (client_id_live, client_id_paper,
-    client_id_dry_run), IBKRConfig validation succeeds if and only if all
-    three values are pairwise distinct.
+    For any four non-negative integers (client_id_live, client_id_paper,
+    client_id_dry_run, client_id_research), IBKRConfig validation succeeds if and
+    only if all four values are pairwise distinct.
 
     Validates: Requirements 1.4, 2.6
     """
@@ -46,18 +46,25 @@ class TestProperty_1_ClientIdPairwiseUniqueness:
         live=st.integers(min_value=0, max_value=100),
         paper=st.integers(min_value=0, max_value=100),
         dry_run=st.integers(min_value=0, max_value=100),
+        research=st.integers(min_value=0, max_value=100),
     )
     @settings(max_examples=200)
-    def test_validation_matches_pairwise_distinctness(self, live: int, paper: int, dry_run: int) -> None:
-        all_distinct = len({live, paper, dry_run}) == 3
-        if all_distinct:
-            config = IBKRConfig(client_id_live=live, client_id_paper=paper, client_id_dry_run=dry_run)
+    def test_validation_matches_pairwise_distinctness(self, live: int, paper: int, dry_run: int, research: int) -> None:
+        ids = {
+            "client_id_live": live,
+            "client_id_paper": paper,
+            "client_id_dry_run": dry_run,
+            "client_id_research": research,
+        }
+        if len(set(ids.values())) == len(ids):
+            config = IBKRConfig(**ids)
             assert config.client_id_live == live
             assert config.client_id_paper == paper
             assert config.client_id_dry_run == dry_run
+            assert config.client_id_research == research
         else:
             with pytest.raises(ValidationError, match="must differ"):
-                IBKRConfig(client_id_live=live, client_id_paper=paper, client_id_dry_run=dry_run)
+                IBKRConfig(**ids)
 
 
 # ══════════════════════════════════════════════════════════════════════════════
@@ -92,6 +99,7 @@ class TestProperty_2_ActiveClientIdRouting:
                 client_id_live=live,
                 client_id_paper=paper,
                 client_id_dry_run=dry_run,
+                client_id_research=200,
             )
             assert config.active_client_id == expected_field
 

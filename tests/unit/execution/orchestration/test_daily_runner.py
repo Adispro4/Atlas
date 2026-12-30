@@ -4,21 +4,26 @@ from __future__ import annotations
 
 import asyncio
 from datetime import UTC, date, datetime, timedelta
+from decimal import Decimal
 from types import SimpleNamespace
 from typing import Any
-from unittest.mock import MagicMock
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 import time_machine
 from hypothesis import given
 from hypothesis import strategies as st
 
-from src.core.config import InstrumentConfig
+from src.core.bar_checks import BarChecker
+from src.core.config import DataConfig, InstrumentConfig
+from src.core.const import EXTRA_BARS
 from src.core.contracts import EquityContract
 from src.core.errors import IBKRError
 from src.execution.orchestration import daily_runner, schedule
 from src.execution.orchestration.daily_runner import DailyRunner
 from src.execution.orchestration.instruments import Instrument
+from src.execution.orders.execution import VirtualLedger
+from src.strategy.models import PositionView
 
 
 TODAY = date(2026, 12, 29)
@@ -54,11 +59,21 @@ def _strategy(name: str = "trend", symbol: str = "AAPL", warmup: int = 5) -> Any
     return SimpleNamespace(name=name, instrument=instrument, min_warmup_bars=warmup, bars_delivered=0)
 
 
-def _run(requests: _Requests, *strategies: Any, tries: int = 3) -> tuple[list[Any], MagicMock]:
+async def _sessions_held(entry_day: date) -> int:
+    if entry_day.year < TODAY.year:
+        raise TimeoutError
+    return (TODAY - entry_day).days
+
+
+def _run(
+    requests: _Requests, *strategies: Any, tries: int = 3, notifier: Any = None, ledger: VirtualLedger | None = None
+) -> tuple[list[Any], MagicMock]:
     """Run one morning. Returns the calls to the strategies, and the state database."""
     morning = MagicMock(last_session=LAST_SESSION)
     morning.is_past_deadline.return_value = False
+    morning.new_sessions.return_value = [LAST_SESSION]
     morning.can_retry.side_effect = [True] * (tries - 1) + [False]
+    morning.sessions_held = AsyncMock(side_effect=_sessions_held)
     state = MagicMock()
     runner = DailyRunner(
         schedule=morning,
@@ -66,12 +81,15 @@ def _run(requests: _Requests, *strategies: Any, tries: int = 3) -> tuple[list[An
         hours=MagicMock(),
         prices=MagicMock(),
         state_persistence=state,
+        ledger=ledger or VirtualLedger(),
         instruments={},
+        checker=BarChecker(DataConfig(), frozenset),
+        notifier=notifier,
     )
     calls: list[Any] = []
 
-    async def dispatch(strategy: Any, when: datetime, frame: Any, price: float) -> None:
-        calls.append((strategy.name, when, frame, price))
+    async def dispatch(strategy: Any, when: datetime, frame: Any, price: float, position: Any) -> None:
+        calls.append((strategy.name, when, frame, price, position))
 
     asyncio.run(runner._run_morning(TODAY, list(strategies), dispatch, asyncio.Event()))
     return calls, state
@@ -86,10 +104,10 @@ def _no_waiting(monkeypatch: pytest.MonkeyPatch) -> None:
 def test_strategy_runs_on_the_last_close() -> None:
     calls, state = _run(_Requests([*_bars(100), _bar(TODAY, 999.0)]), _strategy())
 
-    ((name, when, frame, price),) = calls
-    assert (name, when.date(), price) == ("trend", LAST_SESSION, 100.0)
+    ((name, when, frame, price, position),) = calls
+    assert (name, when.date(), price, position) == ("trend", LAST_SESSION, 100.0, None)
     assert frame.index[-1].date() == LAST_SESSION
-    assert len(frame) == 5 + daily_runner._EXTRA_BARS
+    assert len(frame) == 5 + EXTRA_BARS
     state.record_run.assert_called_once_with("trend", TODAY)
 
 
@@ -123,6 +141,57 @@ def test_strategy_without_the_last_close_sends_nothing(caplog: pytest.LogCapture
     assert calls == []
     state.record_run.assert_not_called()
     assert any(r.levelname == "CRITICAL" and "sends no order" in r.getMessage() for r in caplog.records)
+
+
+def test_strategy_skips_the_day_after_a_jump_and_reports_it() -> None:
+    bars = [*_bars(100, newest=LAST_SESSION - timedelta(days=1)), _bar(LAST_SESSION, 50.0)]
+    notifier = MagicMock(send_alert=AsyncMock())
+    calls, state = _run(_Requests(bars), _strategy(), notifier=notifier)
+    assert calls == []
+    state.record_run.assert_not_called()
+    reason = "daily bars to check: AAPL moved by -50% on 2026-12-28, and more than 25% may be wrong data"
+    state.history.record_signal.assert_called_once_with("trend", "missed", reason=reason, symbol="AAPL")
+    severity, event, message, strategy = notifier.send_alert.await_args.args
+    assert (severity, event, strategy) == ("CRITICAL", "strategy_skipped", "trend")
+    assert message.endswith(reason)
+
+
+@pytest.mark.parametrize(
+    ("shares", "entered", "expected"),
+    [
+        (10, "2026-12-22T14:30:01+00:00", PositionView("long", 10.0, 95.5, 7)),
+        (-4, "2026-12-23T01:00:00+00:00", PositionView("short", 4.0, 95.5, 7)),  # still the 22nd in New York
+    ],
+)
+def test_strategy_is_told_about_its_position(shares: int, entered: str, expected: PositionView) -> None:
+    calls, _state = _run(_Requests(_bars(100)), _strategy(), ledger=_ledger(shares, entered))
+    assert calls[0][4] == expected
+
+
+def test_strategy_does_not_run_if_the_age_of_its_position_is_unknown(caplog: pytest.LogCaptureFixture) -> None:
+    ledger = _ledger(10, "2025-12-22T14:30:01+00:00")
+    calls, _state = _run(_Requests(_bars(100)), _strategy("old"), _strategy("trend"), ledger=ledger)
+    assert [call[0] for call in calls] == ["old"]  # which holds nothing
+    assert "did not say how many sessions its position is old" in caplog.text
+
+
+def _ledger(shares: int, entered: str) -> VirtualLedger:
+    ledger = VirtualLedger()
+    ledger.on_fill(
+        strategy_name="trend",
+        symbol="AAPL",
+        fill_qty=Decimal(shares),
+        fill_price=Decimal("95.5"),
+        perm_id=1,
+        timestamp=datetime.fromisoformat(entered),
+    )
+    return ledger
+
+
+def test_an_older_jump_does_not_stop_a_strategy() -> None:
+    halved = [_bar(bar["timestamp"].date(), 50.0) for bar in _bars(100)[:-5]]
+    bars = [*halved, *_bars(5)]
+    assert len(_run(_Requests(bars), _strategy())[0]) == 1
 
 
 def test_strategies_on_one_symbol_share_one_download() -> None:
@@ -172,7 +241,9 @@ def test_find_instrument(answers: list[Any], found: bool) -> None:
         hours=hours,
         prices=MagicMock(),
         state_persistence=MagicMock(),
+        ledger=VirtualLedger(),
         instruments={"trend": InstrumentConfig(symbol="AAPL")},
+        checker=MagicMock(),
     )
     with time_machine.travel("2026-12-29T14:00:00Z", tick=False):
         instrument = asyncio.run(runner.find_instrument("trend", asyncio.Event()))

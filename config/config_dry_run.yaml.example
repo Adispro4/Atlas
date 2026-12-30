@@ -18,6 +18,7 @@ ibkr:
   client_id_live: 1
   client_id_paper: 2
   client_id_dry_run: 3              # Distinct from live/paper — pairwise uniqueness required
+  client_id_research: 4             # Downloads by research.py
   heartbeat_timeout_sec: 10
   outbound_msg_rate_limit: 50       # IBKR hard limit: 50 msgs/sec
   # dry_run runs the full pipeline but never transmits orders to IBKR.
@@ -140,6 +141,10 @@ shutdown:
 execution:
   lifecycle_policy: "market_close"
   time_bound_default_seconds: 30
+
+# Operator API of this trading process, on 127.0.0.1 only
+monitoring:
+  api_port: 8423                    # A port of its own for each trading process
 
 # Data ingestion layer
 data:

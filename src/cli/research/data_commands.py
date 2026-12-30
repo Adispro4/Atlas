@@ -18,7 +18,8 @@ from src.cli.shared import (
     _validate_bar_size,
     _validate_sec_type,
 )
-from src.core.errors import IBKRConnectionError, MarketHoursError
+from src.core.errors import IBKRConnectionError, IBKRError
+from src.core.releases import ReleaseError, ReleaseStore
 from src.core.request_ids import RequestIdDispenser
 from src.data.historical.metadata import MetadataIndex
 from src.data.historical.models import ContractSpec, EquitySpec
@@ -41,10 +42,9 @@ _PARQUET_SEC_TYPE_PRIORITY: tuple[str, ...] = ("STK", "FUT", "OPT", "CASH")
 def _resolve_universe_symbols(universe_arg: str, config: SystemConfig) -> list[str]:
     """Resolve ticker symbols from universe strategy class(es).
 
-    When *universe_arg* is ``"all"``, iterate every strategy name in
-    ``config.execution.universe_strategies``, load the class, instantiate,
-    and collect the union of ``universe_symbols``.  When *universe_arg* is
-    a specific strategy name, resolve symbols from that single strategy.
+    ``"all"`` means the universe strategies that trade: the releases that
+    ``execution.strategies`` names. Any other value is the name of a file
+    in the strategy directory, released or not.
 
     Parameters
     ----------
@@ -56,62 +56,37 @@ def _resolve_universe_symbols(universe_arg: str, config: SystemConfig) -> list[s
     Returns
     -------
     list[str]
-        Sorted, deduplicated symbol list.  May be empty when ``"all"``
-        is requested but ``config.execution.universe_strategies`` is empty.
+        Sorted, deduplicated symbol list.  Empty for ``"all"`` if
+        no universe strategy trades.
 
     Raises
     ------
     SystemExit
-        On any error loading or validating a named strategy (exit code 1).
+        If a strategy or release cannot be read (exit code 1).
     """
-    implementations_dir = Path("src/strategy/implementations")
-
     if universe_arg == "all":
-        strategy_names = config.execution.universe_strategies
-        if not strategy_names:
-            logger.info(
-                "No universe strategies configured in execution.universe_strategies",
-                extra=_DOMAIN,
-            )
+        store = ReleaseStore(Path(config.storage.strategy_registry_db))
+        try:
+            forms = [store.get(name).form for name in config.execution.strategies]
+        except ReleaseError as exc:
+            logger.error("Cannot read the strategies that trade: %s", exc, extra=_DOMAIN)
+            sys.exit(1)
+        universes = [form for form in forms if form.kind == "universe"]
+        if not universes:
+            logger.info("No universe strategies configured in execution.strategies", extra=_DOMAIN)
             return []
 
-        all_symbols: set[str] = set()
-        loaded_count = 0
-        for name in strategy_names:
-            module_path = implementations_dir / f"{name}.py"
-            try:
-                cls = load_strategy_class(module_path)
-            except (FileNotFoundError, ImportError, TypeError) as exc:
-                logger.error(
-                    "Failed to load universe strategy '%s': %s",
-                    name,
-                    exc,
-                    extra=_DOMAIN,
-                )
-                sys.exit(1)
-
-            if not issubclass(cls, BaseUniverseStrategy):
-                logger.error(
-                    "Strategy '%s' is not a BaseUniverseStrategy subclass",
-                    name,
-                    extra=_DOMAIN,
-                )
-                sys.exit(1)
-
-            instance = cls()
-            all_symbols.update(instance.universe_symbols)
-            loaded_count += 1
-
+        all_symbols = {symbol for form in universes for symbol in form.symbols}
         logger.info(
             "Resolved %d unique symbols from %d universe strategies",
             len(all_symbols),
-            loaded_count,
+            len(universes),
             extra=_DOMAIN,
         )
         return sorted(all_symbols)
 
     # ── Single named strategy ─────────────────────────────────────────
-    module_path = implementations_dir / f"{universe_arg}.py"
+    module_path = Path("src/strategy/implementations") / f"{universe_arg}.py"
     try:
         cls = load_strategy_class(module_path)
     except (FileNotFoundError, ImportError, TypeError) as exc:
@@ -238,7 +213,6 @@ def _cmd_download(args: argparse.Namespace, config: SystemConfig) -> int:
     # Resolve storage paths
     storage_root = Path(config.storage.historical_data_path).resolve()
     metadata_db_path = storage_root / "metadata.sqlite"
-    live_state_db_path = Path(config.storage.live_state_db).resolve()
 
     # Construct service
     request_id_dispenser = RequestIdDispenser(start_id=1000)
@@ -247,7 +221,6 @@ def _cmd_download(args: argparse.Namespace, config: SystemConfig) -> int:
             ibkr_config=config.ibkr,
             storage_root=storage_root,
             metadata_db_path=metadata_db_path,
-            live_state_db_path=live_state_db_path,
             request_id_dispenser=request_id_dispenser,
             progress_callback=_progress_callback,
         )
@@ -263,13 +236,6 @@ def _cmd_download(args: argparse.Namespace, config: SystemConfig) -> int:
             start_date=start_date,
             end_date=end_date,
         )
-    except MarketHoursError as exc:
-        logger.error(
-            "Download blocked by market hours safety gate: %s",
-            exc.message,
-            extra=_DOMAIN,
-        )
-        return 1
     except IBKRConnectionError as exc:
         logger.error(
             "TWS connection failed: %s",
@@ -302,6 +268,51 @@ def _cmd_download(args: argparse.Namespace, config: SystemConfig) -> int:
                 extra=_DOMAIN,
             )
 
+    return 0
+
+
+def _cmd_rates(args: argparse.Namespace, config: SystemConfig) -> int:
+    """Download the daily exchange rates that are not stored yet. Returns the exit code."""
+    from pydantic import ValidationError
+
+    from src.data.historical.exchange_rates import download_rates
+    from src.data.research_client import ResearchClient
+
+    start = _parse_date(args.start, "--start").date()
+    base, _, quote = args.pair.upper().partition(".")
+    store = ParquetStore(Path(config.storage.historical_data_path).resolve())
+    try:
+        with ResearchClient(config=config.ibkr, request_id_dispenser=RequestIdDispenser(start_id=1000)) as client:
+            download_rates(client, store, (base, quote), start)
+    except ValidationError:
+        logger.error("'%s' is not a currency pair like GBP.USD", args.pair, extra=_DOMAIN)
+        return 1
+    except IBKRError as exc:
+        logger.error("Exchange rates not downloaded: %s", exc, extra=_DOMAIN)
+        return 1
+    return 0
+
+
+def _cmd_accept_jump(args: argparse.Namespace, config: SystemConfig) -> int:
+    """Mark a price jump as real, or take the mark back. Returns the exit code."""
+    import sqlite3
+
+    from src.data.historical.accepted_jumps import accept_jump, withdraw_jump
+
+    day = _parse_date(args.day, "day").date()
+    database = Path(config.storage.strategy_registry_db)
+    try:
+        if args.withdraw:
+            if not withdraw_jump(database, args.symbol, day):
+                logger.error("No jump of %s on %s was marked as real", args.symbol, day, extra=_DOMAIN)
+                return 1
+            logger.info("The jump of %s on %s is no longer marked as real", args.symbol, day, extra=_DOMAIN)
+        else:
+            accept_jump(database, args.symbol, day)
+            logger.info("The jump of %s on %s is marked as real", args.symbol, day, extra=_DOMAIN)
+    except (sqlite3.Error, OSError) as exc:
+        logger.error("Cannot save the mark in %s: %s", database, exc, extra=_DOMAIN)
+        return 1
     return 0
 
 
@@ -377,7 +388,6 @@ def _cmd_update(args: argparse.Namespace, config: SystemConfig) -> int:
     )
 
     total_failures = 0
-    live_state_db_path = Path(config.storage.live_state_db).resolve()
 
     for (sec_type, exchange, currency, bar_size), contracts in groups.items():
         group_result = _update_contract_group(
@@ -389,7 +399,6 @@ def _cmd_update(args: argparse.Namespace, config: SystemConfig) -> int:
             contracts=contracts,
             storage_root=storage_root,
             metadata_db_path=metadata_db_path,
-            live_state_db_path=live_state_db_path,
             end_date=now_midnight,
         )
         if group_result < 0:
@@ -397,7 +406,6 @@ def _cmd_update(args: argparse.Namespace, config: SystemConfig) -> int:
         total_failures += group_result
 
     logger.info("update: complete — %d failure(s)", total_failures, extra=_DOMAIN)
-    _auto_repair_stale_cycles(config)
     return 1 if total_failures > 0 else 0
 
 
@@ -453,7 +461,6 @@ def _update_contract_group(
     contracts: list[dict[str, Any]],
     storage_root: Path,
     metadata_db_path: Path,
-    live_state_db_path: Path,
     end_date: datetime,
 ) -> int:
     """Update a single group of contracts sharing the same key fields.
@@ -515,7 +522,6 @@ def _update_contract_group(
             ibkr_config=config.ibkr,
             storage_root=storage_root,
             metadata_db_path=metadata_db_path,
-            live_state_db_path=live_state_db_path,
             request_id_dispenser=request_id_dispenser,
             progress_callback=_progress_callback,
         )
@@ -530,9 +536,6 @@ def _update_contract_group(
         result = service.run_batch_tuples(
             tuples=batch_tuples,
         )
-    except MarketHoursError as exc:
-        logger.error("Download blocked by market hours safety gate: %s", exc.message, extra=_DOMAIN)
-        return -1
     except IBKRConnectionError as exc:
         logger.error("TWS connection failed: %s", exc.message, extra=_DOMAIN)
         return -1
@@ -757,92 +760,6 @@ def _warn_metadata_orphans(config: SystemConfig) -> set[tuple[str, str]]:
         )
 
     return {(o["symbol"], o["bar_size"]) for o in orphans}
-
-
-def _auto_repair_stale_cycles(config: SystemConfig) -> None:
-    """Re-finalize stale cycles using fresh ParquetStore data.
-
-    Called automatically after ``_cmd_update`` completes. Queries cycles
-    with ``price_source='parquet_stale'`` and re-runs PnL finalization
-    with the latest available Parquet close prices.  ``first_stale_at``
-    is preserved by design — ``finalize_cycle_pnl()`` does not touch it.
-
-    Parameters
-    ----------
-    config:
-        Validated system configuration.
-    """
-    import json
-
-    # Architectural exception: auto-repair imports TheoreticalPerformanceMonitor
-    # from the execution package to call finalize_cycle_pnl().
-    from src.execution.theoretical_monitor import TheoreticalPerformanceMonitor
-
-    state_db_path = Path(config.storage.live_state_db).resolve()
-    if not state_db_path.exists():
-        return
-
-    monitor = TheoreticalPerformanceMonitor.from_db_path(state_db_path)
-    try:
-        stale = monitor.get_stale_cycles()
-        if not stale:
-            return
-
-        store = ParquetStore(Path(config.storage.historical_data_path).resolve())
-
-        for cycle in stale:
-            rebalance_id = str(cycle["rebalance_id"])
-            timestamp_str = str(cycle["timestamp"]) if cycle["timestamp"] else ""
-            cycle_date = timestamp_str[:10]  # YYYY-MM-DD
-            orders_json = cycle.get("submitted_orders_json")
-
-            # Extract unique entry-order symbols
-            entry_symbols: set[str] = set()
-            if orders_json:
-                try:
-                    orders = json.loads(str(orders_json))
-                    for order in orders:
-                        if isinstance(order, dict) and order.get("parent_id") is None:
-                            sym = order.get("symbol")
-                            if sym:
-                                entry_symbols.add(sym)
-                except (json.JSONDecodeError, TypeError):
-                    pass
-
-            if not entry_symbols:
-                continue
-
-            # Build close prices from ParquetStore
-            close_prices: dict[str, float] = {}
-            for sym in sorted(entry_symbols):
-                df = None
-                for sec_type in _PARQUET_SEC_TYPE_PRIORITY:
-                    df = store.read(sym, sec_type, "1 day")
-                    if df is not None and not df.empty:
-                        break
-                else:
-                    df = None
-                if df is None or df.empty:
-                    continue
-                # Get latest close where bar date <= cycle date
-                if cycle_date:
-                    mask = df.index <= cycle_date
-                    filtered = df.loc[mask]
-                    if filtered.empty:
-                        continue
-                    close_prices[sym] = float(filtered["close"].iloc[-1])
-                else:
-                    close_prices[sym] = float(df["close"].iloc[-1])
-
-            if close_prices:
-                monitor.finalize_cycle_pnl(rebalance_id, close_prices, "parquet")
-                logger.info(
-                    "Auto-repaired stale cycle %s with ParquetStore prices",
-                    rebalance_id,
-                    extra=_DOMAIN,
-                )
-    finally:
-        monitor.close()
 
 
 def _cmd_ingest(args: argparse.Namespace, config: SystemConfig) -> int:

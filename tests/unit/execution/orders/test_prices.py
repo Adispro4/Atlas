@@ -36,6 +36,17 @@ def test_older_and_unusable_prices_are_ignored() -> None:
     assert prices.get_last_price("AAPL") == Decimal("100")
 
 
+def test_the_close_replaces_prices_of_its_session_and_gives_way_to_later_ones() -> None:
+    prices = PriceBook(gateway=MagicMock())
+    midnight = NOW.replace(hour=0)  # daily bars are stamped with the start of their day
+    prices.update("AAPL", 97.0, NOW)
+    prices.update_close("AAPL", 100.0, midnight)
+    assert prices.get_last_price("AAPL") == Decimal(100)
+    prices.update("AAPL", 101.0, NOW + timedelta(days=1))
+    prices.update_close("AAPL", 100.0, midnight)
+    assert prices.get_last_price("AAPL") == Decimal(101)
+
+
 def test_short_position_loses_when_the_price_rises() -> None:
     ledger, prices = VirtualLedger(), PriceBook(gateway=MagicMock())
     _fill(ledger, -10, 100)
