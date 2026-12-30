@@ -332,7 +332,7 @@ The contract is in `.claude/rules/contracts.md`, sections 2, 4 and 6. Choices ma
 - [x] 7b. `[opus]` Run a release over the days it has traded. R42. Design: section 5e
 - [x] 8. `[opus]` `ReleaseStore`, fingerprints, tables, commands `promote`, `recheck`, `retire`. R23, R28, R30, R32, R39, R47
 - [x] 9. `[opus]` Live side: load releases only, refuse the rest, release ID in the records. R29, R31, R33 to R36. Design: section 5d
-- [ ] 10. `[opus]` End to end: backtest, promote, trade on the simulated broker, then one share on paper TWS. Full offline suite, rules, roadmap, review
+- [x] 10. `[opus]` End to end: backtest, promote, trade on the simulated broker, then one share on paper TWS. Full offline suite, rules, roadmap, review
 
 Tasks 2 to 4 go to Opus although they are research code, because their purpose is to match live trading. The dashboard's research pages can start on the tables of section 5 once task 5 is done.
 

@@ -18,7 +18,7 @@ Also required by the rules but not built: named pipe or socket kill switch trigg
 
 The live path repair (`docs/specs/live-path-wiring/spec.md`) is done. Adam approved the plans for steps 1 to 4 on 29 and 30 December 2026. Each is on its own branch until it is built.
 
-1. Strategy backtest: research runs the rules that trade, and only released strategies may trade. Built on `claude/strategy-backtest`, except one share on paper TWS.
+1. Strategy backtest: research runs the rules that trade, and only released strategies may trade. Built on `claude/strategy-backtest`.
 2. London-listed ETFs, currencies, and GBP as the base currency. Branch `claude/london-etfs`.
 3. 9.10 stop entries for breakout strategies, and the simulator faults. Branch `claude/stop-entries`.
 4. 6.2 dashboard. Its research pages are built alongside step 1. Branch `claude/dashboard-plan`.
