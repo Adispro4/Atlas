@@ -859,12 +859,24 @@ wheels = [
 ]
 
 [[package]]
+name = "ibapi"
+version = "10.48.1"
+source = { directory = "pythonclient" }
+dependencies = [
+    { name = "protobuf" },
+]
+
+[package.metadata]
+requires-dist = [{ name = "protobuf", specifier = "==5.29.5" }]
+
+[[package]]
 name = "ibkr-strategy-factory"
 version = "0.1.0"
 source = { editable = "." }
 dependencies = [
     { name = "fastapi" },
     { name = "fastparquet" },
+    { name = "ibapi" },
     { name = "janus" },
     { name = "numpy" },
     { name = "pandas" },
@@ -903,6 +915,7 @@ requires-dist = [
     { name = "fastparquet", specifier = ">=2026.11.0" },
     { name = "httpx", marker = "extra == 'dev'", specifier = "==0.28.1" },
     { name = "hypothesis", marker = "extra == 'dev'", specifier = "==6.131.15" },
+    { name = "ibapi", directory = "pythonclient" },
     { name = "import-linter", marker = "extra == 'dev'", specifier = "==2.1" },
     { name = "janus", specifier = "==2.0.0" },
     { name = "mypy", marker = "extra == 'dev'", specifier = "==1.14.1" },

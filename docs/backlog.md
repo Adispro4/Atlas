@@ -103,7 +103,7 @@ From running the live tests that place no orders on paper TWS: 47 of 65 passed.
   2. Create project venv: `uv venv .venv --python 3.12` (uses the project's `requires-python = ">=3.12"` from `pyproject.toml`).
   3. Activate: `.venv\Scripts\activate` (Windows) or `source .venv/bin/activate` (Linux).
   4. Sync dependencies: `uv pip install -e ".[dev]"` to install all production + dev dependencies from `pyproject.toml` into the venv.
-  5. Install vendored ibapi: `uv pip install ./pythonclient` (or the local wheel path — ibapi is NOT from PyPI per `tech_constraints.md` §4).
+  5. The vendored ibapi installs with `uv sync` (`[tool.uv.sources]` in `pyproject.toml` points at `pythonclient/`; ibapi is NOT from PyPI per `tech-constraints.md`).
   6. Generate lockfile: `uv lock` to produce `uv.lock` with pinned hashes.
   7. Verify: `python -m pytest tests/ -x --tb=short` — full suite should pass with the same results as the Anaconda environment.
   8. Update IDE interpreter path to `.venv\Scripts\python.exe`.

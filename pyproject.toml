@@ -4,6 +4,7 @@ version = "0.1.0"
 description = "AI-Driven Strategy Factory & Quant Pipeline for Interactive Brokers"
 requires-python = ">=3.12"
 dependencies = [
+    "ibapi==10.48.1",  # the copy in pythonclient/, never PyPI
     "pydantic==2.11.3",
     "pyarrow==18.1.0",
     "pyyaml==6.0.2",
@@ -41,6 +42,9 @@ excel = [
 [build-system]
 requires = ["hatchling"]
 build-backend = "hatchling.build"
+
+[tool.uv.sources]
+ibapi = { path = "pythonclient" }
 
 [tool.hatch.build.targets.wheel]
 packages = ["src"]

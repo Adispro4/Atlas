@@ -113,7 +113,7 @@ EReader thread → ibapi queue.Queue → EClient.run thread → janus sync_q →
 ## 4. Dependency Management
 
 - `uv` with locked hashes (`uv.lock`). Pin exact versions for ALL production dependencies.
-- NEVER use `ibapi` from PyPI — use version bundled with TWS (local wheel/source).
+- NEVER use `ibapi` from PyPI — use version bundled with TWS (local wheel/source). `uv sync` installs it from `pythonclient/`; update the pin in `pyproject.toml` with the copy.
 - Pin `ibapi` to exact version matching installed TWS/Gateway build.
 - Document TWS build number in `pyproject.toml` metadata.
 - Audit new dependencies against vulnerability databases before adding.
