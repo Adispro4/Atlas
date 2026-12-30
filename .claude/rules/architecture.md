@@ -305,7 +305,9 @@ Decomposed into 5 cohesive subpackages plus 2 cross-cutting root modules. The ro
 | `research_client.py` | Synchronous ibapi connection for research.py |
 | `mock_generator.py` | Synthetic OHLCV data for testing (TV-05) — planned, not yet built; current synthetic data generation is in `src/strategy/validation_gate.py:_generate_synthetic_ohlcv()` |
 
-### `src/dashboard/` (Feature 6.2 — only `position_routes.py` exists: flatten/reduce API)
+### `src/dashboard/` (Feature 6.2)
+
+`dashboard.py` runs `app.py` as a process of its own. `security.py` checks every request, `store.py` is the only reader of trading databases (read-only), `actions.py` the only door for changes, and `own_db.py` keeps `data/dashboard.sqlite`. A route module adds its pages to the navigation by `PAGES`. `position_routes.py` is the flatten and reduce API inside `live.py`.
 
 - FastAPI + HTMX, bound exclusively to `127.0.0.1`.
 - No imports from `src/backtest/`.
@@ -366,6 +368,7 @@ src/notifications/ ← imported by execution, dashboard
 | `strategy_registry.sqlite` | `./research/` | `research.py`, `src/backtest/`. Live trading only reads the accepted jumps | Strategy lineage, backtest metrics, accepted price jumps |
 | `live_state.sqlite` | `./data/` | `live.py`, `src/execution/` | Positions, orders, PnL, PermIds |
 | `audit.sqlite` | `./data/` | `live.py`, `src/execution/` | Signal history, fills, risk events |
+| `dashboard.sqlite` | `./data/` | `dashboard.py` | Display settings and the record of actions. Nothing that trades reads it |
 
 - NEVER access `live_state.sqlite` or `audit.sqlite` from backtest code.
 - NEVER share SQLite connections across threads. A transaction belongs to the connection, so a second thread commits or rolls back the first one's writes. Every write to `live_state.sqlite` happens on the event loop, heartbeat and backup included.

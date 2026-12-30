@@ -1,0 +1,60 @@
+<!DOCTYPE html>
+<html lang="en"{% if theme != "system" %} data-theme="{{ theme }}"{% endif %}>
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <meta name="htmx-config" content='{"allowEval": false, "includeIndicatorStyles": false, "selfRequestsOnly": true, "historyCacheSize": 0, "timeout": 4000}'>
+  {% if not bare %}<meta name="atlas-token" content="{{ token }}">{% endif %}
+  <title>{% block title %}{% endblock %} - Atlas</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="/static/atlas.css?v={{ asset_version }}">
+  {% if not bare %}
+  <script src="/static/vendor/htmx-2.0.11.min.js?v={{ asset_version }}" defer></script>
+  <script src="/static/atlas.js?v={{ asset_version }}" defer></script>
+  {% endif %}
+</head>
+<body{% if not bare %} data-instance="{{ instance }}"{% endif %}>
+  <a class="skip" href="#main">Skip to the page</a>
+  <header class="topbar">
+    <a class="brand" href="/">Atlas</a>
+    {% if not bare %}
+    <div id="status" class="status" hx-get="/parts/status" hx-trigger="every 5s" hx-swap="innerHTML">
+      {% include "parts/status.html" %}
+    </div>
+    <div class="switches">
+      <div class="switch" role="group" aria-label="Currency">
+        {% for choice in ("GBP", "USD") %}
+        <button type="button" hx-post="/settings/currency" hx-vals='{"value": "{{ choice }}"}' hx-swap="none"
+                aria-pressed="{{ 'true' if currency == choice else 'false' }}">{{ choice }}</button>
+        {% endfor %}
+      </div>
+      <div class="switch" role="group" aria-label="Theme">
+        {% for choice, label in (("system", "Auto"), ("light", "Light"), ("dark", "Dark")) %}
+        <button type="button" hx-post="/settings/theme" hx-vals='{"value": "{{ choice }}"}' hx-swap="none"
+                aria-pressed="{{ 'true' if theme == choice else 'false' }}">{{ label }}</button>
+        {% endfor %}
+      </div>
+    </div>
+    {% endif %}
+  </header>
+  <div class="frame">
+    <nav class="nav" aria-label="Pages">
+      {% for section, pages in sections %}
+      <div class="nav-section">
+        <p class="nav-title">{{ section }}</p>
+        <ul>
+          {% for page in pages %}
+          <li><a href="{{ page.path }}"{% if page.path == path %} aria-current="page"{% endif %}>{{ page.title }}</a></li>
+          {% endfor %}
+        </ul>
+      </div>
+      {% endfor %}
+    </nav>
+    <main id="main">
+      <div id="notice-area" role="alert"></div>
+      {% block content %}{% endblock %}
+    </main>
+  </div>
+</body>
+</html>

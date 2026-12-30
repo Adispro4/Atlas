@@ -1,0 +1,114 @@
+"""The dashboard application: its pages, its static files and its error pages."""
+
+from __future__ import annotations
+
+import mimetypes
+import secrets
+import shutil
+import subprocess  # noqa: TID251 - asks git which version runs
+from importlib.util import find_spec
+from pathlib import Path
+from typing import TYPE_CHECKING
+
+from fastapi import FastAPI
+from fastapi.exceptions import RequestValidationError
+from starlette.exceptions import HTTPException
+from starlette.responses import FileResponse
+from starlette.staticfiles import StaticFiles
+
+from src.core.errors import ConfigurationError
+from src.dashboard import system_routes, trading_routes
+from src.dashboard.actions import ActionRunner
+from src.dashboard.navigation import Navigation
+from src.dashboard.own_db import OwnDatabase
+from src.dashboard.rendering import Dashboard
+from src.dashboard.security import SecurityMiddleware, error_response
+
+
+if TYPE_CHECKING:
+    from starlette.requests import Request
+    from starlette.responses import Response
+
+    from src.dashboard.settings import Settings
+
+
+__all__: list[str] = ["create_app"]
+
+_PACKAGE = Path(__file__).resolve().parent
+_ROOT = _PACKAGE.parent.parent
+
+_ERRORS: dict[int, tuple[str, str]] = {
+    400: ("Invalid request", "The dashboard did not understand the request."),
+    404: ("Page not found", "There is no page at this address."),
+    405: ("Not possible", "This address cannot be used in that way."),
+}
+
+
+def create_app(settings: Settings) -> FastAPI:
+    """Build the application for *settings*. Its database is created if it is not there."""
+    # Windows takes these from the registry, where .js can be plain text, which nosniff would block.
+    mimetypes.add_type("text/javascript", ".js")
+    mimetypes.add_type("text/css", ".css")
+
+    database = OwnDatabase(settings.own_database)
+    dashboard = Dashboard(
+        settings=settings,
+        database=database,
+        actions=ActionRunner(database),
+        navigation=Navigation(),
+        token=secrets.token_urlsafe(32),
+        instance=secrets.token_hex(8),
+        version=_git_version(),
+    )
+
+    app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
+    app.state.dashboard = dashboard
+    for module in (trading_routes, system_routes):
+        app.include_router(module.router)
+        dashboard.navigation.add(*module.PAGES)
+
+    plotly_script = _plotly_script()
+
+    def plotly() -> FileResponse:
+        return FileResponse(plotly_script, media_type="text/javascript")
+
+    # Before the static folder, which would otherwise answer for this address.
+    app.add_api_route("/static/vendor/plotly.min.js", plotly, methods=["GET"])
+    app.mount("/static", StaticFiles(directory=_PACKAGE / "static"), name="static")
+
+    def http_error(request: Request, exc: Exception) -> Response:
+        status_code = exc.status_code if isinstance(exc, HTTPException) else 400
+        title, message = _ERRORS.get(status_code, _ERRORS[400])
+        return error_response(dashboard, request.headers, status_code, title, message)
+
+    app.add_exception_handler(HTTPException, http_error)
+    app.add_exception_handler(RequestValidationError, http_error)
+    app.add_middleware(SecurityMiddleware, dashboard=dashboard)
+    return app
+
+
+def _plotly_script() -> Path:
+    """The script that comes with the installed ``plotly`` package, found without importing it."""
+    spec = find_spec("plotly")
+    if spec is None or spec.origin is None:
+        msg = "The plotly package is not installed. Run: uv sync --extra dev --extra research"
+        raise ConfigurationError(msg)
+    script = Path(spec.origin).parent / "package_data" / "plotly.min.js"
+    if not script.is_file():
+        msg = f"The plotly package has no script at {script}"
+        raise ConfigurationError(msg)
+    return script
+
+
+def _git_version() -> str | None:
+    """The short git commit of Atlas, or ``None`` without git or outside a repository."""
+    git = shutil.which("git")
+    if git is None or not (_ROOT / ".git").exists():
+        return None
+    try:
+        done = subprocess.run(  # noqa: S603
+            [git, "rev-parse", "--short", "HEAD"], cwd=_ROOT, capture_output=True, text=True, check=True, timeout=5
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return done.stdout.strip() or None

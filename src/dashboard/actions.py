@@ -1,0 +1,153 @@
+"""The single door for every change that is asked for in the dashboard (R43).
+
+An action is recorded before it runs and again when it has ended. A later login
+only has to change ``current_user`` and check what ``ActionRunner.run`` is given.
+"""
+
+from __future__ import annotations
+
+import logging
+import secrets
+from dataclasses import dataclass
+from typing import TYPE_CHECKING
+
+
+if TYPE_CHECKING:
+    from collections.abc import Callable, Mapping
+
+    from starlette.requests import Request
+
+    from src.dashboard.own_db import OwnDatabase
+
+
+__all__: list[str] = [
+    "ACTIONS",
+    "Action",
+    "ActionOutcome",
+    "ActionRefused",
+    "ActionRunner",
+    "RequestInfo",
+    "current_user",
+    "request_info",
+    "set_currency",
+    "set_theme",
+]
+
+logger = logging.getLogger(__name__)
+_DOMAIN: dict[str, str] = {"domain": "[SYSTEM.CORE]"}
+
+CURRENCIES: tuple[str, ...] = ("GBP", "USD")
+THEMES: tuple[str, ...] = ("system", "light", "dark")
+
+
+@dataclass(frozen=True)
+class Action:
+    """What the dashboard can be asked to do."""
+
+    name: str
+    description: str
+    needs_confirmation: bool
+
+
+ACTIONS: dict[str, Action] = {
+    action.name: action
+    for action in (
+        Action("display.currency", "Show money in GBP or USD.", needs_confirmation=False),
+        Action("display.theme", "Show the pages light, dark, or as the computer is set.", needs_confirmation=False),
+    )
+}
+
+
+class ActionRefused(Exception):  # noqa: N818 - it is an answer, not an error of the program
+    """The action is not carried out. The message says why, in plain English."""
+
+
+@dataclass(frozen=True)
+class RequestInfo:
+    """Who asks, and from where."""
+
+    who: str
+    from_address: str
+
+
+@dataclass(frozen=True)
+class ActionOutcome:
+    """How an action ended. ``status`` is ``done``, ``failed`` or ``refused``."""
+
+    action_id: int
+    status: str
+    result: str
+
+
+def current_user(request: Request) -> str:  # noqa: ARG001 - a login will read it from the request
+    """Who makes the request. There is no login yet, and only this PC can reach the dashboard."""
+    return "operator"
+
+
+def request_info(request: Request) -> RequestInfo:
+    """Who asks and from where, for the record."""
+    address = request.client.host if request.client is not None else "unknown"
+    return RequestInfo(who=current_user(request), from_address=address)
+
+
+class ActionRunner:
+    """Runs actions and records each one."""
+
+    def __init__(self, database: OwnDatabase, registry: Mapping[str, Action] = ACTIONS) -> None:
+        self._database = database
+        self._registry = registry
+
+    def run(
+        self,
+        who: RequestInfo,
+        name: str,
+        target: str,
+        details: Mapping[str, object],
+        function: Callable[[], str],
+        *,
+        confirmed: bool = False,
+    ) -> ActionOutcome:
+        """Record the action, run *function*, and record how it ended.
+
+        *function* returns a sentence about the result, and raises ``ActionRefused``
+        if it must not be done. If the action cannot be recorded, it is not run.
+        """
+        action_id = self._database.start_action(
+            who=who.who, from_address=who.from_address, action=name, target=target, details=details
+        )
+        status, result = self._carry_out(name, function, confirmed=confirmed)
+        self._database.finish_action(action_id, status, result)
+        return ActionOutcome(action_id, status, result)
+
+    def _carry_out(self, name: str, function: Callable[[], str], *, confirmed: bool) -> tuple[str, str]:
+        action = self._registry.get(name)
+        if action is None:
+            return "refused", f"There is no action '{name}'."
+        if action.needs_confirmation and not confirmed:
+            return "refused", "This action needs to be confirmed."
+        try:
+            return "done", function()
+        except ActionRefused as exc:
+            return "refused", str(exc)
+        except Exception:
+            reference = secrets.token_hex(4)
+            logger.exception("Action %s failed (reference %s)", name, reference, extra=_DOMAIN)
+            return "failed", f"Something went wrong (reference {reference}). The log has the details."
+
+
+def set_currency(database: OwnDatabase, value: str) -> str:
+    """Change the currency of the display. Stored amounts, limits and sizes stay as they are."""
+    if value not in CURRENCIES:
+        msg = "The currency is GBP or USD."
+        raise ActionRefused(msg)
+    database.set_setting("currency", value)
+    return f"Money is shown in {value}."
+
+
+def set_theme(database: OwnDatabase, value: str) -> str:
+    """Change between the light and the dark look."""
+    if value not in THEMES:
+        msg = "The theme is system, light or dark."
+        raise ActionRefused(msg)
+    database.set_setting("theme", value)
+    return f"The theme is {value}."

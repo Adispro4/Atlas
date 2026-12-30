@@ -1,0 +1,6 @@
+{% import "macros.html" as ui %}
+<ul class="status-list" data-instance="{{ instance }}">
+  {% for entry in statuses %}
+  <li>{{ ui.account_badge(entry.account) }} {{ ui.state_dot(entry.status.state) }}</li>
+  {% endfor %}
+</ul>

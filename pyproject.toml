@@ -18,6 +18,9 @@ dependencies = [
     "fastparquet>=2026.11.0",
     "scipy>=1.18.1",
     "plotly>=7.1.0",
+    "jinja2==3.1.6",
+    "python-multipart==0.0.37",
+    "httpx==0.28.1",
 ]
 
 [project.optional-dependencies]
@@ -29,7 +32,6 @@ dev = [
     "import-linter==2.1",
     "mypy==1.14.1",
     "pandas-ta==0.4.71b0",
-    "httpx==0.28.1",
     "time-machine==3.6.0",
 ]
 research = [
@@ -256,6 +258,16 @@ name = "dashboard must not import backtest"
 type = "forbidden"
 source_modules = ["src.dashboard"]
 forbidden_modules = ["src.backtest"]
+
+[[tool.importlinter.contracts]]
+name = "dashboard must not import gateway or execution"
+type = "forbidden"
+source_modules = ["src.dashboard"]
+forbidden_modules = ["src.gateway", "src.execution"]
+ignore_imports = [
+    # The API inside live.py, typed against the handler that live.py gives it.
+    "src.dashboard.position_routes -> src.execution.positions.position_commands",
+]
 
 [[tool.importlinter.contracts]]
 name = "cli research must not import gateway"

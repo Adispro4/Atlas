@@ -1,0 +1,48 @@
+{% import "macros.html" as ui %}
+{% for card in cards %}
+{% set account = card.entry.account %}
+{% set status = card.entry.status %}
+{% set equity = card.snapshot.equity %}
+{% call ui.card(account.label.capitalize() ~ " account", account.label, account.mode) %}
+  <p class="card-state">{{ ui.state_dot(status.state) }}</p>
+
+  {% if status.state.name == "HALTED" %}
+  {% call ui.notice("bad") %}
+    <p><strong>The kill switch has halted this account.</strong>
+      {% if status.process_running %}The trading process still runs.{% else %}The trading process does not run.{% endif %}</p>
+    <p>Its file is:</p>
+    <p class="path">{{ account.kill_switch_file }}</p>
+    <p>Atlas never deletes this file. Check the positions and orders of the account at IBKR, then delete it by hand.</p>
+  {% endcall %}
+  {% elif status.state.name == "UNKNOWN" %}
+  {% call ui.notice() %}<p>The files that tell whether this account trades cannot be read.</p>{% endcall %}
+  {% endif %}
+
+  {% for problem in card.snapshot.problems %}
+  {% call ui.notice() %}<p>{{ problem }}</p>{% endcall %}
+  {% endfor %}
+
+  <dl class="figures">
+    {% if equity %}
+      {% set note = "For " ~ equity.session_date.strftime("%d %b %Y").lstrip("0") ~ ", "
+         ~ ("recorded " if card.current else "as of ") ~ (equity.as_of | age) %}
+      {{ ui.figure("Equity" if card.current else "Last recorded equity", equity.equity | money("USD"), note) }}
+    {% else %}
+      {{ ui.figure("Equity", none | money("USD"), "Nothing recorded yet") }}
+    {% endif %}
+    {% if card.snapshot.open_positions is not none %}
+      {% if card.current %}
+        {% set note = "Recorded " ~ (card.snapshot.last_heartbeat | age) %}
+      {% else %}
+        {% set note = "As of " ~ (card.snapshot.last_heartbeat | age) %}
+      {% endif %}
+      {{ ui.figure("Open positions", card.snapshot.open_positions, note if card.snapshot.last_heartbeat else "Time unknown") }}
+    {% else %}
+      {{ ui.figure("Open positions", none | money(""), "Nothing recorded yet") }}
+    {% endif %}
+  </dl>
+
+  {% if equity %}<p class="muted">Recorded at {{ equity.as_of | local_time }}{% if currency == "GBP" %}. Atlas does not store GBP values yet, so this amount is in USD{% endif %}.</p>{% endif %}
+  <p class="muted">Config: <span class="path">{{ account.config_path }}</span></p>
+{% endcall %}
+{% endfor %}

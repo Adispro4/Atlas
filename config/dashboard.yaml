@@ -1,0 +1,18 @@
+# The dashboard (python dashboard.py). It listens on 127.0.0.1 only.
+# Paths are relative to the folder that the dashboard is started in.
+
+port: 8420
+time_zone: Europe/London                  # Pages show times in this zone, the exchange's time on hover
+
+# The config of research: its logging section and log folder are used for the dashboard's own log
+research_config: config/config.yaml
+
+# One config file for each account that the dashboard shows. Accounts must not share
+# a trading mode, a database or an API port.
+accounts:
+  - config/config.yaml
+  # - config/config_live.yaml
+
+# Stays false until you enable it by hand: the dashboard may then start an account in live mode.
+# Stored for a later version, which has a start button. Nothing uses it yet.
+allow_live_start: false

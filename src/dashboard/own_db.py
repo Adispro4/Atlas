@@ -1,0 +1,138 @@
+"""``data/dashboard.sqlite``: what the dashboard itself keeps. Nothing that trades reads it.
+
+Every call opens a connection of its own, because pages are served from several threads.
+"""
+
+from __future__ import annotations
+
+import json
+import sqlite3
+from contextlib import closing
+from dataclasses import dataclass
+from datetime import UTC, datetime
+from typing import TYPE_CHECKING
+
+from src.core.errors import ConfigurationError
+
+
+if TYPE_CHECKING:
+    from collections.abc import Mapping
+    from pathlib import Path
+
+
+__all__: list[str] = ["ActionRecord", "OwnDatabase"]
+
+SCHEMA_VERSION = 1
+_TIMEOUT_SECONDS = 5.0
+
+_DDL: tuple[str, ...] = (
+    "CREATE TABLE IF NOT EXISTS schema_version (version INTEGER NOT NULL)",
+    "CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL)",
+    """
+    CREATE TABLE IF NOT EXISTS actions (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        at TEXT NOT NULL,
+        who TEXT NOT NULL,
+        from_address TEXT NOT NULL,
+        action TEXT NOT NULL,
+        target TEXT NOT NULL,
+        details TEXT NOT NULL,
+        status TEXT NOT NULL CHECK (status IN ('started', 'done', 'failed', 'refused')),
+        result TEXT,
+        finished_at TEXT
+    )
+    """,
+)
+
+
+@dataclass(frozen=True)
+class ActionRecord:
+    """One change that was asked for, and what became of it."""
+
+    id: int
+    at: str
+    who: str
+    from_address: str
+    action: str
+    target: str
+    details: str
+    status: str
+    result: str | None
+    finished_at: str | None
+
+
+class OwnDatabase:
+    """Settings of the display, and the record of every action."""
+
+    def __init__(self, path: Path) -> None:
+        self.path = path
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            self._create()
+        except (sqlite3.Error, OSError) as exc:
+            msg = f"Cannot open the dashboard database {path}: {exc}"
+            raise ConfigurationError(msg) from exc
+
+    def _connect(self) -> sqlite3.Connection:
+        return sqlite3.connect(self.path, timeout=_TIMEOUT_SECONDS)
+
+    def _create(self) -> None:
+        with closing(self._connect()) as connection:
+            connection.execute("PRAGMA journal_mode=WAL")
+            with connection:
+                for ddl in _DDL:
+                    connection.execute(ddl)
+                row = connection.execute("SELECT version FROM schema_version").fetchone()
+                if row is None:
+                    connection.execute("INSERT INTO schema_version (version) VALUES (?)", (SCHEMA_VERSION,))
+                elif row[0] != SCHEMA_VERSION:
+                    msg = f"{self.path} has schema version {row[0]}, and this Atlas knows version {SCHEMA_VERSION}"
+                    raise ConfigurationError(msg)
+
+    def get_setting(self, key: str) -> str | None:
+        """The stored value, or ``None`` if it was never set."""
+        with closing(self._connect()) as connection:
+            row = connection.execute("SELECT value FROM settings WHERE key = ?", (key,)).fetchone()
+        return None if row is None else str(row[0])
+
+    def set_setting(self, key: str, value: str) -> None:
+        """Store *value* under *key*, replacing what was there."""
+        with closing(self._connect()) as connection, connection:
+            connection.execute("INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)", (key, value))
+
+    def start_action(
+        self, *, who: str, from_address: str, action: str, target: str, details: Mapping[str, object]
+    ) -> int:
+        """Record an action as started and return its number."""
+        with closing(self._connect()) as connection, connection:
+            cursor = connection.execute(
+                "INSERT INTO actions (at, who, from_address, action, target, details, status) "
+                "VALUES (?, ?, ?, ?, ?, ?, 'started')",
+                (_now(), who, from_address, action, target, json.dumps(dict(details), default=str)),
+            )
+        if cursor.lastrowid is None:
+            msg = "The action was not recorded"
+            raise sqlite3.DatabaseError(msg)
+        return cursor.lastrowid
+
+    def finish_action(self, action_id: int, status: str, result: str) -> None:
+        """Record what became of an action."""
+        with closing(self._connect()) as connection, connection:
+            connection.execute(
+                "UPDATE actions SET status = ?, result = ?, finished_at = ? WHERE id = ?",
+                (status, result, _now(), action_id),
+            )
+
+    def recent_actions(self, limit: int = 50) -> list[ActionRecord]:
+        """The newest actions first."""
+        with closing(self._connect()) as connection:
+            rows = connection.execute(
+                "SELECT id, at, who, from_address, action, target, details, status, result, finished_at "
+                "FROM actions ORDER BY id DESC LIMIT ?",
+                (limit,),
+            ).fetchall()
+        return [ActionRecord(*row) for row in rows]
+
+
+def _now() -> str:
+    return datetime.now(UTC).isoformat()

@@ -1,0 +1,54 @@
+{% extends "layout.html" %}
+{% import "macros.html" as ui %}
+{% block title %}System{% endblock %}
+
+{% macro file_table(caption, files) %}
+  {% set rows = [] %}
+  {% for file in files %}
+    {% set path %}<span class="path">{{ file.path }}</span>{% endset %}
+    {% set _ = rows.append([
+         file.name,
+         path,
+         file.size | file_size if file.size is not none else "Not there yet",
+         file.modified | local_time,
+       ]) %}
+  {% endfor %}
+  {{ ui.data_table(caption, ["File", "Path", "Size", "Last change"], rows, "No files") }}
+{% endmacro %}
+
+{% block content %}
+<h1>System</h1>
+<div class="stack">
+  {% call ui.card("This dashboard") %}
+    <dl class="figures">
+      {{ ui.figure("Started", started_at | local_time, started_at | age) }}
+      {{ ui.figure("Version", version or "Unknown", "Git commit") }}
+      {{ ui.figure("Address", url, "This computer only") }}
+    </dl>
+    {{ file_table("Files of the dashboard", own_files) }}
+  {% endcall %}
+
+  {% for account, files in accounts %}
+    {% call ui.card("Files of the " ~ account.label.lower() ~ " account", account.label, account.mode) %}
+      {{ file_table("Files of the " ~ account.label.lower() ~ " account", files) }}
+      <p class="muted">API port {{ account.api_port }}</p>
+    {% endcall %}
+  {% endfor %}
+
+  {% call ui.card("Last 50 actions") %}
+    {% set rows = [] %}
+    {% for action, details in actions %}
+      {% set _ = rows.append([
+           action.at | local_time,
+           descriptions.get(action.action, action.action),
+           details,
+           action.status.capitalize(),
+           action.result or "",
+           action.who ~ " from " ~ action.from_address,
+         ]) %}
+    {% endfor %}
+    {{ ui.data_table("Last 50 actions", ["Time", "Action", "Details", "Status", "Result", "Who"], rows,
+                     "No actions recorded yet.") }}
+  {% endcall %}
+</div>
+{% endblock %}
