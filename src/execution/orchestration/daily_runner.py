@@ -75,7 +75,25 @@ class DailyRunner:
         """Run the strategies that are due every trading morning, until a *stop* event is set."""
         async with asyncio.TaskGroup() as markets:
             for schedule in self._schedules.values():
-                markets.create_task(self._run_market(schedule, strategies, dispatch, *stop))
+                markets.create_task(self._run_alone(schedule, strategies, dispatch, *stop))
+
+    async def _run_alone(
+        self,
+        schedule: MorningSchedule,
+        strategies: Mapping[str, _ActiveStrategy],
+        dispatch: Dispatch,
+        *stop: asyncio.Event,
+    ) -> None:
+        """Run one market. A fault there must not stop the others."""
+        try:
+            await self._run_market(schedule, strategies, dispatch, *stop)
+        except Exception:
+            logger.critical(
+                "Strategies in %s no longer run until the next start. Their stops and targets stay at IBKR.",
+                schedule.market.city,
+                exc_info=True,
+                extra=_DOMAIN,
+            )
 
     async def _run_market(
         self,

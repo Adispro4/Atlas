@@ -19,10 +19,12 @@ from src.core.config import DataConfig, ExecutionConfig, InstrumentConfig
 from src.core.const import EXTRA_BARS
 from src.core.contracts import EquityContract
 from src.core.errors import IBKRError
-from src.execution.orchestration import daily_runner, schedule
+from src.core.markets import US
+from src.execution.orchestration import instruments, schedule
 from src.execution.orchestration.daily_runner import DailyRunner
-from src.execution.orchestration.instruments import Instrument
+from src.execution.orchestration.instruments import Instrument, InstrumentFinder
 from src.execution.orders.execution import VirtualLedger
+from src.execution.orders.price_steps import PriceRules
 from src.strategy.models import PositionView
 
 
@@ -55,7 +57,7 @@ class _Requests:
 
 
 def _strategy(name: str = "trend", symbol: str = "AAPL", warmup: int = 5) -> Any:
-    instrument = Instrument(EquityContract(symbol=symbol), "daily")
+    instrument = Instrument(EquityContract(symbol=symbol), "daily", US)
     return SimpleNamespace(name=name, instrument=instrument, min_warmup_bars=warmup, bars_delivered=0)
 
 
@@ -69,20 +71,19 @@ def _run(
     requests: _Requests, *strategies: Any, tries: int = 3, notifier: Any = None, ledger: VirtualLedger | None = None
 ) -> tuple[list[Any], MagicMock]:
     """Run one morning. Returns the calls to the strategies, and the state database."""
-    morning = MagicMock(last_session=LAST_SESSION)
+    morning = MagicMock(last_session=LAST_SESSION, market=US)
     morning.is_past_deadline.return_value = False
     morning.new_sessions.return_value = [LAST_SESSION]
     morning.can_retry.side_effect = [True] * (tries - 1) + [False]
     morning.sessions_held = AsyncMock(side_effect=_sessions_held)
     state = MagicMock()
     runner = DailyRunner(
-        schedule=morning,
+        schedules={"US": morning},
         requests=requests,  # type: ignore[arg-type]
-        hours=MagicMock(),
+        finder=MagicMock(),
         prices=MagicMock(),
         state_persistence=state,
         ledger=ledger or VirtualLedger(),
-        execution=ExecutionConfig(),
         checker=BarChecker(DataConfig(), frozenset),
         notifier=notifier,
     )
@@ -91,14 +92,14 @@ def _run(
     async def dispatch(strategy: Any, when: datetime, frame: Any, price: float, position: Any) -> None:
         calls.append((strategy.name, when, frame, price, position))
 
-    asyncio.run(runner._run_morning(TODAY, list(strategies), dispatch, asyncio.Event()))
+    asyncio.run(runner._run_morning(morning, TODAY, list(strategies), dispatch, asyncio.Event()))
     return calls, state
 
 
 @pytest.fixture(autouse=True)
 def _no_waiting(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(schedule, "RETRY_SECONDS", 0.0)
-    monkeypatch.setattr(daily_runner, "_RESOLVE_RETRY_SECONDS", 0.0)
+    monkeypatch.setattr(instruments, "_RETRY_SECONDS", 0.0)
 
 
 def test_strategy_runs_on_the_last_close() -> None:
@@ -226,6 +227,9 @@ def test_find_instrument(answers: list[Any], found: bool) -> None:
         "primaryExchange": "NASDAQ",
         "liquidHours": "20261229:0930-20261229:1600",
         "timeZoneId": "US/Eastern",
+        "priceMagnifier": 1,
+        "validExchanges": "SMART,NASDAQ",
+        "marketRuleIds": "26,26",
     }
 
     async def contract_details(_contract: Any) -> list[dict[str, Any]]:
@@ -235,14 +239,15 @@ def test_find_instrument(answers: list[Any], found: bool) -> None:
         return [usual | details for details in answer]
 
     hours = MagicMock()
+    execution = ExecutionConfig(instruments={"trend": InstrumentConfig(symbol="AAPL")})
+    requests = SimpleNamespace(contract_details=contract_details)
     runner = DailyRunner(
-        schedule=MagicMock(),
-        requests=SimpleNamespace(contract_details=contract_details),  # type: ignore[arg-type]
-        hours=hours,
+        schedules={},
+        requests=requests,  # type: ignore[arg-type]
+        finder=InstrumentFinder(execution, requests, hours, PriceRules(execution.listing)),  # type: ignore[arg-type]
         prices=MagicMock(),
         state_persistence=MagicMock(),
         ledger=VirtualLedger(),
-        execution=ExecutionConfig(instruments={"trend": InstrumentConfig(symbol="AAPL")}),
         checker=MagicMock(),
     )
     with time_machine.travel("2026-12-29T14:00:00Z", tick=False):

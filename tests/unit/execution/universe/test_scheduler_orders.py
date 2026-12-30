@@ -13,6 +13,7 @@ from decimal import Decimal
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock
 
+from src.core.markets import US
 from src.execution.universe.universe_scheduler import (
     UniverseRebalanceScheduler,
     _ActiveUniverseStrategy,
@@ -28,14 +29,12 @@ from tests.unit.execution.universe.doubles import morning_inputs, unlimited_capi
 
 def _make_scheduler(
     *,
-    deadline_et: str = "15:55",
     signal_ranker: Any = None,
 ) -> UniverseRebalanceScheduler:
     ctx = MagicMock()
     ctx.config.execution.universe_strategies = []
     ctx.config.execution.universe_bracket_overrides = {}
-    ctx.config.execution.daily_wake_time_et = "15:30"
-    ctx.config.execution.order_submission_deadline_et = deadline_et
+    ctx.config.execution.market_of.return_value = US
     ctx.config.execution.min_fresh_data_pct = 90.0
     ctx.config.backtest.universe_computation_timeout_sec = 10
 

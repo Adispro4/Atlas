@@ -15,6 +15,7 @@ import shutil
 import sqlite3
 import subprocess  # noqa: TID251 - asks git for the code version of a research run
 import time
+from bisect import bisect_left, bisect_right
 from collections import defaultdict
 from contextlib import closing
 from dataclasses import dataclass, replace
@@ -28,8 +29,8 @@ import pandas as pd
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from src.backtest.metrics import MetricsCalculator
-from src.backtest.sessions import us_sessions
-from src.backtest.strategy_backtest import StrategyBacktester, TradedStrategy
+from src.backtest.sessions import all_days, sessions_of
+from src.backtest.strategy_backtest import StrategyBacktester, TradedStrategy, market_of_strategy
 from src.core.bar_checks import usable_bars
 from src.core.config import ExecutionConfig, SystemConfig
 from src.core.const import EXTRA_BARS, NAME_MAX_LENGTH, NAME_PATTERN, RTH_MINUTES_PER_DAY, SYMBOL_PATTERN
@@ -208,14 +209,19 @@ class RunPlan:
     forms: list[TestedForm]
     """The exact form of each strategy, in the same order."""
     symbols: dict[str, _Symbol]
-    sessions: list[date]
-    """From the first day of the bars to the last day of the run."""
+    sessions: dict[str, list[date]]
+    """Of each market in use, by name, from the first day of its bars to the last day of the run."""
     first_day: date
     initial_equity: Decimal
     """In the base currency."""
     notices: list[str]
     past: TradedPast | None = None
     """What the account did on the same days, if the run goes over the days that a release traded."""
+
+    @property
+    def days(self) -> list[date]:
+        """Every day on which one of the markets was open."""
+        return all_days(self.sessions)
 
 
 class RunStore:
@@ -252,7 +258,7 @@ class RunStore:
     def finish(self, run_id: str, plan: RunPlan, result: StrategyBacktestResult) -> None:
         """Save the results and mark the run as finished, all or nothing."""
         tables, metrics = _result_rows(plan, result)
-        last_day = plan.sessions[-1].isoformat()
+        last_day = plan.days[-1].isoformat()
         with closing(self._connect()) as connection, connection:
             for table, rows in tables.items():
                 _insert(connection, table, [{"run_id": run_id} | row for row in rows])
@@ -414,7 +420,7 @@ def _run(
         store.close(run_id, "stopped")
         return False
 
-    days = [day for day in plan.sessions if day >= plan.first_day]
+    days = [day for day in plan.days if day >= plan.first_day]
     numbers = {day: number for number, day in enumerate(days, start=1)}
     reported = -math.inf
 
@@ -498,7 +504,7 @@ def repeat_run(run_id: str, strategy: str, config: SystemConfig) -> str | None:
     rates = load_rates(parquet, [("GBP", "USD")])
     plan = _plan(request, then, lambda name: forms[name].source, parquet)
     changed = [symbol for symbol, data in plan.symbols.items() if _data_hash(data) != data_hashes.get(symbol)]
-    if changed or plan.first_day != request.start or plan.sessions[-1] != request.end:
+    if changed or plan.first_day != request.start or plan.days[-1] != request.end:
         msg = f"the stored prices{' of ' + ', '.join(changed) if changed else ''} have changed since run {run_id}"
         raise StrategyBacktestError(msg)
     tables, _metrics_of_run = _result_rows(plan, _trade(plan, then, rates))
@@ -597,18 +603,22 @@ def _plan(
 
     newest_allowed = today - timedelta(days=1)
     wanted_end = min(request.end or newest_allowed, newest_allowed)
-    sessions = us_sessions(min(request.start, *(days[0] for days in bar_days.values())), wanted_end)
-    have_bars = {day for days in bar_days.values() for day in days}
-    last = next((i for i in range(len(sessions) - 1, -1, -1) if sessions[i] in have_bars), -1)
-    sessions, after = sessions[: last + 1], sessions[last + 1 :]
+    oldest = min(request.start, *(days[0] for days in bar_days.values()))
+    markets = {market_of_strategy(item, config.execution) for item in strategies}
+    sessions: dict[str, list[date]] = {market.name: sessions_of(market, oldest, wanted_end) for market in markets}
+    days = all_days(sessions)
+    have_bars = {day for of_symbol in bar_days.values() for day in of_symbol}
+    last = next((i for i in range(len(days) - 1, -1, -1) if days[i] in have_bars), -1)
+    days, after = days[: last + 1], days[last + 1 :]
+    sessions = {name: own[: bisect_right(own, days[-1])] if days else [] for name, own in sessions.items()}
 
     warmup = max(item.strategy.min_warmup_bars for item in strategies) + EXTRA_BARS
-    requested = next((i for i, day in enumerate(sessions) if day >= request.start), len(sessions))
+    requested = bisect_left(days, request.start)
     first = next(
         (
             i
-            for i in range(max(requested, 1), len(sessions))
-            if _warmed_up(strategies, bar_days, sessions[max(i - warmup, 0)], sessions[i], config)
+            for i in range(max(requested, 1), len(days))
+            if _warmed_up(strategies, bar_days, sessions, warmup, days[i], config)
         ),
         None,
     )
@@ -621,17 +631,16 @@ def _plan(
 
     notices = []
     if first > requested:
-        notices.append(f"starts on {sessions[first]}, not {sessions[requested]}: not enough daily bars before")
+        notices.append(f"starts on {days[first]}, not {days[requested]}: not enough daily bars before")
     if request.end is not None and (after or request.end > newest_allowed):
-        notices.append(f"ends on {sessions[-1]}, not {request.end}: there are no later daily bars of finished days")
+        notices.append(f"ends on {days[-1]}, not {request.end}: there are no later daily bars of finished days")
 
-    window = sessions[max(first - warmup, 0)], sessions[-1]
-    symbols = {
-        symbol: _Symbol(
-            data.bars[[window[0] <= day <= window[1] for day in _days(data.bars)]], data.provider, data.currency
-        )
-        for symbol, data in stored.items()
-    }
+    sessions = {name: own[max(bisect_left(own, days[first]) - warmup, 0) :] for name, own in sessions.items()}
+    symbols = {}
+    for symbol, data in stored.items():
+        begin = sessions[config.execution.market_of(symbol).name][0]
+        kept = data.bars[[begin <= day <= days[-1] for day in _days(data.bars)]]
+        symbols[symbol] = _Symbol(kept, data.provider, data.currency)
 
     if request.initial_equity is not None:
         initial_equity = to_execution_decimal(request.initial_equity)
@@ -641,8 +650,8 @@ def _plan(
         strategies=strategies,
         forms=forms,
         symbols=symbols,
-        sessions=sessions[max(first - warmup, 0) :],
-        first_day=sessions[first],
+        sessions=sessions,
+        first_day=days[first],
         initial_equity=initial_equity,
         notices=notices,
     )
@@ -734,12 +743,16 @@ def _days(bars: pd.DataFrame) -> list[date]:
 def _warmed_up(
     strategies: Sequence[TradedStrategy],
     bar_days: dict[str, list[date]],
-    oldest: date,
+    sessions: dict[str, list[date]],
+    warmup: int,
     day: date,
     config: SystemConfig,
 ) -> bool:
-    """Whether every strategy has its warm-up in the bars from *oldest* to before *day*."""
+    """Whether every strategy has its warm-up in the bars of the last *warmup* sessions of its market before *day*."""
     for item in strategies:
+        own = sessions[market_of_strategy(item, config.execution).name]
+        index = bisect_left(own, day)
+        oldest = own[max(index - warmup, 0)] if index else day
         ready = [
             sum(oldest <= bar < day for bar in bar_days[symbol]) >= item.strategy.min_warmup_bars
             for symbol in [*item.symbols, *item.extra_symbols]

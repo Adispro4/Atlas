@@ -17,8 +17,9 @@ from typing import TYPE_CHECKING, Any
 import pandas as pd
 import pytest
 
-from src.backtest.sessions import us_sessions
+from src.backtest.sessions import sessions_of
 from src.cli.research import commands
+from src.core.markets import US
 from src.data.historical.metadata import MetadataIndex
 from src.data.historical.parquet_store import ParquetStore
 
@@ -70,7 +71,7 @@ def _prices() -> pd.DataFrame:
     """Prices that never reach a stop-loss or target. The strategy wants to buy on the paused day and the day off."""
     dice = random.Random(536)  # noqa: S311 — not a secret
     close, rows = 100.0, []
-    days = us_sessions(_FIRST_BAR, _LAST_DAY)
+    days = sessions_of(US, _FIRST_BAR, _LAST_DAY)
     for _day in days:
         open_ = round(close * dice.uniform(0.993, 1.007), 2)
         close = round(open_ * dice.uniform(0.992, 1.008), 2)
@@ -114,7 +115,7 @@ def _trade(harness: Harness, prices: pd.DataFrame) -> None:
     broker = harness.broker
     broker.holidays.add(_LABOR_DAY)
     broker.pound_in_dollars = _RATE
-    for day in us_sessions(_FIRST_DAY, _LAST_DAY):
+    for day in sessions_of(US, _FIRST_DAY, _LAST_DAY):
         past = prices[prices.index < pd.Timestamp(day, tz="UTC")]
         today = prices.loc[pd.Timestamp(day, tz="UTC")]
         broker.close_market()

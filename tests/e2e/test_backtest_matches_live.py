@@ -390,10 +390,10 @@ def _trade_backtest(
         columns = ["open", "high", "low", "close", "volume"]
         frames[symbol] = pd.DataFrame([row[1:] for row in rows], columns=columns, index=index)
     if past is None:
-        result = tester.run(items, frames, market.days, market.days[HISTORY])
+        result = tester.run(items, frames, {"US": market.days}, market.days[HISTORY])
     else:
         items = [item for item in items if item.name == name]
-        result = tester.run(items, frames, market.days, past.start, past=past)
+        result = tester.run(items, frames, {"US": market.days}, past.start, past=past)
 
     for record in result.signals:
         wanted = float(record.wanted or 0)

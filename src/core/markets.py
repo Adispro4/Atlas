@@ -78,7 +78,6 @@ MARKETS: dict[str, Market] = {market.name: market for market in (US, LONDON)}
 
 
 def first_to_open(names: Iterable[str]) -> Market:
-    """The market whose day begins first. The US if there are none."""
-    return min(
-        (MARKETS[name] for name in names), key=lambda market: market.at(market.today(), market.opens), default=US
-    )
+    """The market that opens first on the same date. The US if there are none."""
+    day = datetime.now(UTC).date()
+    return min((MARKETS[name] for name in names), key=lambda market: market.at(day, market.opens), default=US)

@@ -20,6 +20,7 @@ from zoneinfo import ZoneInfo
 
 import pandas as pd
 
+from src.core.markets import US
 from src.execution.universe.universe_scheduler import EODRefreshTask
 
 
@@ -42,6 +43,7 @@ def _make_config(
     """Build a mock SystemConfig with ExecutionConfig."""
     cfg = MagicMock()
     cfg.execution.universe_strategies = universe_strategies or []
+    cfg.execution.market_of.return_value = US
     cfg.execution.eod_refresh_enabled = eod_refresh_enabled
     cfg.execution.eod_refresh_time_et = eod_refresh_time_et
     cfg.execution.eod_refresh_retry_enabled = eod_refresh_retry_enabled

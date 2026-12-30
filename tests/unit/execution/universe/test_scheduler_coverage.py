@@ -19,6 +19,7 @@ from typing import Any
 from unittest.mock import AsyncMock, MagicMock
 from zoneinfo import ZoneInfo
 
+from src.core.markets import US
 from src.execution.orders.execution import VirtualPosition
 from src.execution.universe.universe_scheduler import (
     EODRefreshTask,
@@ -89,8 +90,6 @@ def _make_strat(
 
 def _make_scheduler(
     *,
-    deadline_et: str = "15:55",
-    daily_wake_time_et: str = "15:30",
     weekly_rebalance_day: int = 0,
     signal_ranker: Any = None,
     notifier: Any = None,
@@ -99,8 +98,7 @@ def _make_scheduler(
     ctx = MagicMock()
     ctx.config.execution.universe_strategies = []
     ctx.config.execution.universe_bracket_overrides = {}
-    ctx.config.execution.daily_wake_time_et = daily_wake_time_et
-    ctx.config.execution.order_submission_deadline_et = deadline_et
+    ctx.config.execution.market_of.return_value = US
     ctx.config.execution.min_fresh_data_pct = 90.0
     ctx.config.execution.weekly_rebalance_day = weekly_rebalance_day
     ctx.config.backtest.universe_computation_timeout_sec = 10

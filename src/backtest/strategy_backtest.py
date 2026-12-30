@@ -21,11 +21,13 @@ import pandas as pd
 from pydantic import ValidationError
 
 from src.backtest.daily_fills import CommissionRule, DayBar, FillRule
+from src.backtest.sessions import all_days
 from src.backtest.simulated_account import Bracket, SimulatedAccount
 from src.core.bar_checks import BarChecker, describe, usable_bars
 from src.core.config import TransactionCostConfig
 from src.core.const import EXTRA_BARS, NAME_MAX_LENGTH, NAME_PATTERN
 from src.core.errors import StrategyBacktestError
+from src.core.markets import MARKETS, first_to_open
 from src.core.order_rules import (
     affordable_shares,
     brackets_fit,
@@ -59,8 +61,9 @@ if TYPE_CHECKING:
 
     from src.backtest.simulated_account import ClosedTrade, Position, StrategyDay
     from src.core.bar_checks import AcceptedJumps, BarFinding
-    from src.core.config import SystemConfig
+    from src.core.config import ExecutionConfig, SystemConfig
     from src.core.currency import ExchangeRates
+    from src.core.markets import Market
     from src.core.rebalance import DeltaOrder
     from src.core.traded_past import DayTerms, TradedPast
 
@@ -72,6 +75,7 @@ __all__: list[str] = [
     "StrategyBacktestResult",
     "StrategyBacktester",
     "TradedStrategy",
+    "market_of_strategy",
 ]
 
 _USD = "USD"
@@ -206,7 +210,7 @@ class StrategyBacktester:
         self,
         strategies: Sequence[TradedStrategy],
         bars: Mapping[str, pd.DataFrame],
-        sessions: Sequence[date],
+        sessions: Mapping[str, Sequence[date]],
         start: date,
         on_progress: Callable[[date], bool] | None = None,
         price_currencies: Mapping[str, str] | None = None,
@@ -215,11 +219,13 @@ class StrategyBacktester:
     ) -> StrategyBacktestResult:
         """Trade from *start* to the last of *sessions*.
 
-        Each morning the single-symbol strategies come first, then the
-        universe strategies, both in the order of *strategies*. *bars* holds
-        the daily bars of each symbol with a UTC index, *sessions* all days on
-        which the exchange was open, also before *start*. *on_progress* is
-        called after each day and stops the run by returning ``False``.
+        On each day the markets that are open take their turn, in the order in
+        which they open. In a turn the single-symbol strategies of that market
+        come first, then its universe strategies, both in the order of
+        *strategies*. *bars* holds the daily bars of each symbol with a UTC
+        index, *sessions* for each market in use, by name, all days on which
+        it was open, also before *start*. *on_progress* is called after each
+        day and stops the run by returning ``False``.
         *price_currencies* names the symbols whose prices are not in USD,
         *accepted_jumps* the price jumps that are real.
 
@@ -248,11 +254,16 @@ class StrategyBacktester:
             sessions,
         )
         run.past = past
-        run.check_bars({symbol: checker.findings(symbol, bars[symbol], sessions) for symbol in run.symbols})
-        first = next((index for index, day in enumerate(sessions) if day >= start), len(sessions))
-        for index in range(first, len(sessions)):
-            run.trade_day(sessions[index], sessions[max(index - _RECENT_SESSIONS, 0) : index])
-            if on_progress is not None and not on_progress(sessions[index]):
+        run.check_bars(
+            {
+                symbol: checker.findings(symbol, bars[symbol], sessions[self._config.execution.market_of(symbol).name])
+                for symbol in run.symbols
+            }
+        )
+        days = all_days(run.sessions)
+        for day in days[bisect_left(days, start) :]:
+            run.trade_day(day)
+            if on_progress is not None and not on_progress(day):
                 run.result.stopped = True
                 break
         run.finish()
@@ -265,6 +276,16 @@ def _costs_of(config: SystemConfig, symbol: str) -> TransactionCostConfig:
     if listing.market == "LONDON":
         return config.backtest.london_costs[listing.currency]
     return config.backtest.transaction_costs.get("equities", TransactionCostConfig())
+
+
+def market_of_strategy(item: TradedStrategy, execution: ExecutionConfig) -> Market:
+    """The market whose days the strategy goes by. Live refuses symbols of two, so a backtest does too."""
+    names = {execution.market_of(symbol).name for symbol in [*item.symbols, *item.extra_symbols]}
+    if len(names) > 1:
+        cities = " and ".join(sorted(MARKETS[name].city for name in names))
+        msg = f"{item.name} uses symbols from {cities}, which open at different times"
+        raise StrategyBacktestError(msg)
+    return first_to_open(names)
 
 
 def _check_strategies(strategies: Sequence[TradedStrategy]) -> None:
@@ -359,7 +380,7 @@ class _Run:
         strategies: Sequence[TradedStrategy],
         bars: Mapping[str, pd.DataFrame],
         price_currencies: Mapping[str, str],
-        sessions: Sequence[date],
+        sessions: Mapping[str, Sequence[date]],
     ) -> None:
         self._rates = rates
         self.past: TradedPast | None = None
@@ -367,13 +388,16 @@ class _Run:
         """What live trading could work with today, if there is a *past*."""
         self._capital = _ZERO
         """The strategy's share of the account now, from the terms."""
-        self._sessions = sessions
         self._strategies = strategies
+        self._market_of_strategy = {item.name: market_of_strategy(item, config.execution).name for item in strategies}
+        self.sessions: dict[str, Sequence[date]] = {name: sessions[name] for name in self._market_of_strategy.values()}
+        """Of the markets in use."""
         self._weights = {item.name: to_execution_decimal(item.weight) for item in strategies}
         self._bars = {
             symbol: _Bars(bars[symbol]) for item in strategies for symbol in [*item.symbols, *item.extra_symbols]
         }
         self._price_currency = {symbol: price_currencies.get(symbol, _USD) for symbol in self._bars}
+        self._market_of_symbol = {symbol: config.execution.market_of(symbol).name for symbol in self._bars}
         self._currencies = currencies
         self._base = currencies[0]
         self._initial_equity = initial_equity
@@ -420,10 +444,11 @@ class _Run:
 
     # ── One day ──────────────────────────────────────────────────────────
 
-    def trade_day(self, day: date, past_sessions: Sequence[date]) -> None:
-        """Decide on the last close, fill what fills, and value everything at the close."""
-        rates_of = past_sessions[-1] if past_sessions else day - timedelta(days=1)
+    def trade_day(self, day: date) -> None:
+        """Give each market that is open its turn, the first to open first, and value everything at the close."""
         if not self._initial:
+            before = [session for own in self.sessions.values() for session in own[: bisect_left(own, day)][-1:]]
+            rates_of = max(before, default=day - timedelta(days=1))
             self._initial = {
                 view: self._rates.convert(self._initial_equity, self._base, view, rates_of) for view in self._currencies
             }
@@ -433,10 +458,24 @@ class _Run:
             self._terms = self.past.terms_on(day)
             self._capital = self._terms.capital
             self._equity = self._terms.account_equity
+        markets = [MARKETS[name] for name, own in self.sessions.items() if day in own]
+        for market in sorted(markets, key=lambda market: market.at(day, market.opens)):
+            self._turn(market.name, day)
+        self._close_from_outside(day)
+        self._value(day)
+
+    def _turn(self, market: str, day: date) -> None:
+        """Decide on the last close of *market*, and fill what fills of its orders, stops and targets."""
+        sessions = self.sessions[market]
+        index = bisect_left(sessions, day)
+        past_sessions = sessions[max(index - _RECENT_SESSIONS, 0) : index]
+        rates_of = past_sessions[-1] if past_sessions else day - timedelta(days=1)
+        bars = {symbol: self._bars[symbol].on(day) for symbol, own in self._market_of_symbol.items() if own == market}
         due = [
             item
             for item in self._strategies
-            if is_due(item.frequency, day, weekly_day=self._weekly_day, past_sessions=past_sessions)
+            if self._market_of_strategy[item.name] == market
+            and is_due(item.frequency, day, weekly_day=self._weekly_day, past_sessions=past_sessions)
         ]
         changes: list[_Change] = []
         waiting: list[_WaitingBuys] = []
@@ -446,10 +485,8 @@ class _Run:
         for item in due:
             if isinstance(item.strategy, BaseUniverseStrategy):
                 self._rebalance(item, item.strategy, day, past_sessions, changes, waiting)
-        self._trade_at_open(day, rates_of, changes, waiting)
-        self._trade_after_open(day, changes)
-        self._close_from_outside(day)
-        self._value(day)
+        self._trade_at_open(day, rates_of, bars, changes, waiting)
+        self._trade_after_open(day, bars, changes)
 
     def _take_over(self, past: TradedPast, before: date) -> None:
         """Begin with the positions of the *past*. What they had gained *before* is in the equity already."""
@@ -586,11 +623,12 @@ class _Run:
         """What the strategy is told about its position before the open of *day*."""
         if not position.lots or position.opened is None:
             return None
+        sessions = self.sessions[self._market_of_symbol[position.symbol]]
         return PositionView(
             side="long" if position.sign > 0 else "short",
             quantity=float(abs(position.quantity)),
             avg_entry_price=float(position.avg_entry_price),
-            sessions_held=sessions_held(position.opened, self._sessions[: bisect_left(self._sessions, day)]),
+            sessions_held=sessions_held(position.opened, sessions[: bisect_left(sessions, day)]),
         )
 
     def _new_findings(
@@ -863,8 +901,15 @@ class _Run:
 
     # ── The session ──────────────────────────────────────────────────────
 
-    def _trade_at_open(self, day: date, rates_of: date, changes: list[_Change], waiting: list[_WaitingBuys]) -> None:
-        bars = {symbol: bars.on(day) for symbol, bars in self._bars.items()}
+    def _trade_at_open(
+        self,
+        day: date,
+        rates_of: date,
+        bars: Mapping[str, DayBar | None],
+        changes: list[_Change],
+        waiting: list[_WaitingBuys],
+    ) -> None:
+        """*bars* are those of the market whose turn it is."""
         held = {position.symbol for position in self._account.positions}
         value_before = self._account.value(self._marks)
 
@@ -880,7 +925,7 @@ class _Run:
             else:
                 self._enter_at_open(change, bar)
         for position in self._account.positions:
-            bar = bars[position.symbol]
+            bar = bars.get(position.symbol)
             if bar is not None:  # stop-losses and targets that the open is beyond come before any later order
                 self._run_brackets(position, DayBar(day, bar.open, bar.open, bar.open, bar.open))
         for change in closed_for_reversal:
@@ -923,16 +968,16 @@ class _Run:
         elif order.good_for == "OPG":
             change.order = None
 
-    def _trade_after_open(self, day: date, changes: list[_Change]) -> None:
+    def _trade_after_open(self, day: date, bars: Mapping[str, DayBar | None], changes: list[_Change]) -> None:
         for change in changes:
-            bar, order = self._bars[change.position.symbol].on(day), change.order
+            bar, order = bars[change.position.symbol], change.order
             if bar is None or order is None or order.limit_price is None:
                 continue
             price = self._fills.limit_after_open(order.action, order.limit_price, bar)
             if price is not None:
                 self._enter(change, order, price, day, after_open=True)
         for position in self._account.positions:
-            bar = self._bars[position.symbol].on(day)
+            bar = bars.get(position.symbol)
             if bar is not None:
                 self._run_brackets(position, bar)
 
