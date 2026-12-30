@@ -7,7 +7,7 @@ Status: answered by Adam on 29 December 2026 and now in `spec.md`, whose text co
 | R1, R7, R8 | Accepted. The comparison with holding the fund is always shown | R77, R79, R80 |
 | R2 | First 10 complete trades for daily strategies and 3 for weekly ones, then: the number follows from each strategy's backtest | section 7, R50, R72, R93 |
 | R3 | Share and number of trades are settings | R81 |
-| R4 | The risk that a lost edge is noticed late must be addressed before real trading | R73, R94, now with half size and a loss limit |
+| R4 | The risk that a lost edge is noticed late must be addressed before real trading | R73, R94, R101 to R103. On 30 December Adam chose prompts and an own decision, with automatic half size and pause as a setting for each strategy |
 | R5 | Only one contract at a time for each unique instrument | R78 |
 | R6 | Agreed, but deferred. Live trading will move to a server in the long run | `docs/backlog.md`, R82 |
 | R9, R10 | Deferred until there are better data feeds | |
@@ -51,6 +51,18 @@ The first version of the new watch, with limits set for a year of daily looks at
 | 0 | 0 / -28 | 0 / -21 | 0 / -18 | 8 / 35% |
 | -1 | -30 / -58 | -17 / -28 | -13 / -23 | 32 / 82% |
 | -2 | -60 / -88 | -19 / -26 | -15 / -21 | 69 / 99% |
+
+**Prompts (R73, as approved).** The same simulation, share of strategies that have led to the first prompt (a fall of 10.8%) and to the second (19.6%):
+
+| Sharpe becomes | First prompt within 6 months / 1 year / 3 years | Second prompt within 1 / 3 years |
+|---|---|---|
+| 1 (still works) | 7 / 20 / 57% | 1 / 6% |
+| 0.5 | 12 / 33 / 77% | 3 / 17% |
+| 0 | 19 / 49 / 91% | 8 / 35% |
+| -1 | 41 / 80 / 100% | 32 / 82% |
+| -2 | 67 / 96 / 100% | 69 / 99% |
+
+A strategy that still works leads to a first prompt about once in four years. The signs of R94 come on top.
 
 Other measures (sum of shortfalls, result of the last 60 days) find it no sooner at the same rate of false alarms. In the simulation the true Sharpe is known. In practice the limits come from the unseen days, which are only an estimate.
 
