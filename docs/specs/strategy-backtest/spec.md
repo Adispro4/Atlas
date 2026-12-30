@@ -190,6 +190,7 @@ class StrategyRun(BaseModel):          # frozen, extra fields forbidden, as is t
     symbol: str = ""                   # empty for a universe strategy, which names its own symbols
     schedule: Literal["daily", "weekly"] = "daily"   # single-symbol strategies only
     weight: float = Field(default=1.0, gt=0, le=1)
+    parameters: dict[str, Any] = {}    # checked by the strategy's Parameters model
 
 class StrategyBacktestRequest(BaseModel):
     strategies: list[StrategyRun]      # at least one
@@ -217,19 +218,19 @@ def run_backtest(request, config, *, implementations: Path, on_event: Callable[[
 
 **Progress.** `RunEvent` has `kind` (`started`, `notice`, `progress`, `finished`, `failed`, `stopped`), `run_id`, `text`, and for progress `day` and `share` (0 to 1). Progress goes to the callback and to the row at most once a second.
 
-**Command.** `research.py strategy-backtest --strategy NAME [--symbol KO] [--schedule daily|weekly] --start YYYYMMDD [--end YYYYMMDD] [--initial-equity N] [--label TEXT]`, or `--request FILE` with the request as JSON for several strategies. With `--json` each event is one JSON object per line on stdout, else plain text. Ctrl+C, and on Windows Ctrl+Break, stop the run after the current day. Exit codes: 0 finished, 1 failed, 3 stopped. It lives in `src/cli/research/strategy_backtest_commands.py`. `--params` follows with task 6.
+**Command.** `research.py strategy-backtest --strategy NAME [--symbol KO] [--schedule daily|weekly] --start YYYYMMDD [--end YYYYMMDD] [--initial-equity N] [--label TEXT]`, or `--request FILE` with the request as JSON for several strategies. With `--json` each event is one JSON object per line on stdout, else plain text. Ctrl+C, and on Windows Ctrl+Break, stop the run after the current day. Exit codes: 0 finished, 1 failed, 3 stopped. It lives in `src/cli/research/strategy_backtest_commands.py`. `--params` takes a JSON object or a file with one.
 
 **Tables**, in `strategy_registry.sqlite`. Amounts are `REAL`, days `YYYY-MM-DD`, times UTC with offset. Rows other than `backtest_runs` exist only for finished runs.
 
 | Table | Columns |
 |---|---|
 | `backtest_runs` | `run_id` TEXT key (12 hex digits), `label`, `status`, `error`, `notices` (JSON list), `created_at`, `finished_at`, `progress_day`, `first_day`, `last_day`, `code_version` (git commit, with `+changes` if files differ, or null), `request` (JSON), `settings` (JSON: `risk`, `execution`, `backtest`, `data`), `initial_equity` (GBP), `metrics` (JSON by view currency), `loss_limit_day`, `kill_switch_day` |
-| `backtest_strategies` | `run_id`, `position` (order in the request), `strategy`, `kind` (`single`, `universe`), `source_hash` (SHA-256 of the text with `\n` line ends), `symbols` (JSON), `schedule`, `weight`, `metrics` (JSON by view currency) |
+| `backtest_strategies` | `run_id`, `position` (order in the request), `strategy`, `kind` (`single`, `universe`), `source_hash` (SHA-256 of the text with `\n` line ends), `parameters` (JSON, with the defaults filled in), `symbols` (JSON), `extra_symbols` (JSON), `schedule`, `weight`, `metrics` (JSON by view currency) |
 | `backtest_symbols` | `run_id`, `symbol`, `provider` (from the download metadata: `ibkr`, or the import label, or `unknown`), `first_bar`, `last_bar`, `data_hash` (SHA-256 of the bars used) |
 | `backtest_equity` | `run_id`, `day`, `strategy` (empty for the portfolio), `currency`, `equity`, `cost`, `exposure`, `price_pnl`, `currency_pnl`, `commission` |
 | `backtest_trades` | `run_id`, `number`, `strategy`, `symbol`, `side`, `quantity`, `price_currency`, `entry_day`, `entry_price`, `exit_day`, `exit_price`, `exit_reason`, `commission` (price currency), then for each view `price_pnl_gbp`, `currency_pnl_gbp`, `commission_gbp`, and the same with `_usd` |
 | `backtest_signals` | `run_id`, `number`, `day`, `strategy`, `symbol`, `signal`, `wanted`, `last_close`, `outcome`, `reason` |
-| `backtest_orders` | `run_id`, `signal_number`, `number`, `action`, `order_type`, `good_for`, `quantity`, `limit_price`, `stop_price`, `target_price`, `refused`, `filled_quantity`, `fill_price` |
+| `backtest_orders` | `run_id`, `signal_number`, `number`, `action`, `order_type`, `good_for`, `quantity`, `limit_price`, `stop_price`, `target_price`, `exit_reason`, `refused`, `filled_quantity`, `fill_price` |
 | `backtest_positions` | open positions at the end: `run_id`, `strategy`, `symbol`, `quantity`, `entry_price` |
 | `backtest_findings` | `run_id`, `symbol`, `day`, `kind`, `text` |
 
@@ -247,6 +248,19 @@ Capital weights are not part of a release. They change how large the trades are,
 - `SignalOutput.capital_share: float | None`, above 0 and up to 1. With it, `target_position_size` is only used to tell opening from closing. Live and backtest turn it into shares with the allocated capital of that morning.
 - `BaseStrategy.position: PositionView | None`, set by the runner before the call. The result still depends only on its inputs, which now include the position. The determinism check covers it with and without a position.
 - Existing strategies keep working in code, but have to be tested and promoted like any other.
+
+### 5c. Parameters, position and closing rules (task 6)
+
+The contract is in `.claude/rules/contracts.md`, sections 2, 4 and 6. Choices made while building:
+
+- `ask_strategy()` in `src/strategy/decision.py` runs a strategy live and in the backtest, so the order of the calls cannot differ.
+- After a closing rule closes, the strategy is not asked for a new signal that morning. A strategy that wants to turn around sends the opposite signal instead.
+- A position on the side of a new signal with `capital_share` keeps its size. Without this, a price change would add or sell a few shares every day.
+- `sessions_held` counts the sessions since the entry, with the day of the entry as the first. IF live cannot get the sessions of an old position from IBKR, THEN the strategy skips that day with an alert, and its stop-loss and target stay.
+- A paused strategy is not run, so its closing rule does not work either. Task 9 needs "closing yes, entries no" for a release whose shared code changed (R31). The same is to hold for a strategy that the operator paused.
+- `exit_reason` is in `strategy_trades` (live_state version 3) and `order_audit` (added at the start if it is missing). Task 9 adds the release ID to both. The London plan therefore starts at live_state version 4.
+- At a restart the FIFO lots come back from `strategy_trades`. Before, one lot at the average price took their place, so the average price after a partial sale depended on whether Atlas had been restarted.
+- Live refuses a strategy with `extra_symbols` until the dashboard plan has built the live side.
 
 ## 6. Safety
 
@@ -288,13 +302,13 @@ Capital weights are not part of a release. They change how large the trades are,
 
 **Stage 2: strategies that can be promoted**
 
-- [ ] 6. `[opus]` Parameters, share of capital, position view, closing rule, live and backtest. R18 to R20, R24 to R27. The interface of R43; the dashboard plan builds the live side of it
-- [ ] 7. `[sonnet]` Refuse old ad-hoc files and runs without trades. R21, R22
+- [x] 6. `[opus]` Parameters, share of capital, position view, closing rule, live and backtest. R18 to R20, R24 to R27. The interface of R43; the dashboard plan builds the live side of it. Design: section 5c
+- [x] 7. Refuse old ad-hoc files and runs without trades. R21, R22. Two checks of `promote`, so built with task 8
 
 **Stage 3: only tested strategies trade**
 
 - [ ] 7b. `[opus]` Run a release over the days it has traded. R42
-- [ ] 8. `[opus]` `ReleaseStore`, fingerprints, tables, commands `promote`, `recheck`, `retire`. R23, R28, R30, R32, R39, R47
+- [x] 8. `[opus]` `ReleaseStore`, fingerprints, tables, commands `promote`, `recheck`, `retire`. R23, R28, R30, R32, R39, R47
 - [ ] 9. `[opus]` Live side: load releases only, refuse the rest, release ID in the records. R29, R31, R33 to R36
 - [ ] 10. `[opus]` End to end: backtest, promote, trade on the simulated broker, then one share on paper TWS. Full offline suite, rules, roadmap, review
 

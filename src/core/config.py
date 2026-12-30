@@ -257,6 +257,8 @@ class BacktestConfig(BaseModel):
     )
     universe_computation_timeout_sec: int | None = Field(default=120, ge=1)
     rebalance_fixed_cost_usd: float = Field(default=0.0, ge=0.0)
+    promotion_min_trades: int = Field(default=1, ge=1)
+    """Closed trades that a backtest needs before its strategy can be promoted."""
 
     @field_validator("evaluation_metrics")
     @classmethod

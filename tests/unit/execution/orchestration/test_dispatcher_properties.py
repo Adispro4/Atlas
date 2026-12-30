@@ -724,6 +724,10 @@ class _MockStrat:
     def min_warmup_bars(self) -> int:
         return 20
 
+    @property
+    def extra_symbols(self) -> list[str]:
+        return []
+
     def generate_signals(self, df: pd.DataFrame) -> dict:
         return {
             "signal": 0,

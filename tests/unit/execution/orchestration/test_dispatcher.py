@@ -1194,6 +1194,10 @@ class _MockStrategy:
     def min_warmup_bars(self) -> int:
         return self._min_warmup_bars
 
+    @property
+    def extra_symbols(self) -> list[str]:
+        return []
+
     def generate_signals(self, df: pd.DataFrame) -> dict:
         return {
             "signal": 0,

@@ -171,6 +171,8 @@ Without a connection to TWS, steps 2 and 3 are skipped: the stops and targets ke
 - Exit procedure: check the risk gate, cancel every order working on the position, wait up to 5 s for confirmation, read the position again, then send one limit order 1% through the latest price and no larger than the position. Retry unfilled exits three times in total.
 - NEVER send an exit while a stop or target may still be working: both could fill.
 - Whatever remains gets its stop and target back, as a pair in which a fill of one reduces the other. In `order_audit` they carry the entry's ID as `parent_id`.
+- Every order that makes a position smaller is saved with `exit_reason` before it is sent, and its trade gets the same: `stop_loss`, `take_profit`, `signal`, `target_weight`, `reversal`, `kill_switch`, `operator`, or the text of the strategy's closing rule. An entry has none.
+- A closing rule closes through `close_position()`, with a market order for the next open.
 - A reversal closes first. The other side opens only after the close has filled, and passes every gate.
 - After the kill switch fires, an exit under way stops at once and leaves the position to the liquidation.
 
@@ -353,6 +355,7 @@ CREATE TABLE IF NOT EXISTS order_audit (
     created_at TEXT NOT NULL,
     submitted_at TEXT,
     last_updated_at TEXT NOT NULL,
+    exit_reason TEXT,
     UNIQUE(order_id)
 );
 ```

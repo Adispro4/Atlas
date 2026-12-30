@@ -11,7 +11,7 @@ from contextlib import contextmanager
 from dataclasses import asdict
 from datetime import datetime
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from src.backtest.strategy_runs import RunEvent, StrategyBacktestRequest, StrategyRun, run_backtest
 from src.cli.shared import _DOMAIN
@@ -29,7 +29,7 @@ logger = logging.getLogger(__name__)
 
 _IMPLEMENTATIONS = Path("src/strategy/implementations")
 _EXIT_CODES = {"finished": 0, "failed": 1, "stopped": 3}
-_SINGLE_OPTIONS = ("symbol", "schedule", "start", "end", "initial_equity", "label")
+_SINGLE_OPTIONS = ("symbol", "params", "schedule", "start", "end", "initial_equity", "label")
 
 
 def _cmd_strategy_backtest(args: argparse.Namespace, config: SystemConfig) -> int:
@@ -73,7 +73,12 @@ def _request(args: argparse.Namespace) -> StrategyBacktestRequest:
     if args.start is None:
         msg = "--start is required"
         raise ValueError(msg)
-    strategy = StrategyRun(name=args.strategy, symbol=args.symbol or "", schedule=args.schedule or "daily")
+    strategy = StrategyRun(
+        name=args.strategy,
+        symbol=args.symbol or "",
+        schedule=args.schedule or "daily",
+        parameters=_parameters(args.params),
+    )
     return StrategyBacktestRequest(
         strategies=[strategy],
         start=_day(args.start),
@@ -81,6 +86,19 @@ def _request(args: argparse.Namespace) -> StrategyBacktestRequest:
         initial_equity=args.initial_equity,
         label=args.label,
     )
+
+
+def _parameters(text: str | None) -> dict[str, Any]:
+    """Parameters from JSON, or from a file that holds it."""
+    if text is None:
+        return {}
+    if not text.lstrip().startswith("{"):
+        text = Path(text).read_text(encoding="utf-8")
+    values = json.loads(text)
+    if not isinstance(values, dict):
+        msg = '--params must be a JSON object such as {"length": 20}'
+        raise ValueError(msg)
+    return values
 
 
 def _day(text: str) -> date:

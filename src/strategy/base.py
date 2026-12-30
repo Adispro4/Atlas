@@ -5,8 +5,10 @@ Both AI-generated and manually-authored strategies inherit from BaseStrategy.
 """
 
 import abc
+import copy
 import typing
-from typing import TYPE_CHECKING, Literal
+from types import MappingProxyType
+from typing import TYPE_CHECKING, Any, Literal
 
 import pandas as pd
 
@@ -14,7 +16,9 @@ from src.core.const import NAME_MAX_LENGTH, NAME_PATTERN
 
 
 if TYPE_CHECKING:
-    from src.strategy.models import SignalDict, SignalOutput
+    from collections.abc import Mapping
+
+    from src.strategy.models import PositionView, SignalDict, SignalOutput
 
 
 __all__: list[str] = ["BaseStrategy", "NAME_MAX_LENGTH", "NAME_PATTERN", "TimeframeLiteral", "VALID_TIMEFRAMES"]  # noqa: RUF022
@@ -41,11 +45,13 @@ class BaseStrategy(abc.ABC):
     at instantiation time if any abstract member is missing.
 
     Contract guarantees:
-    - generate_signals() MUST be deterministic: given the same input
-      DataFrame (identical row values and index), the method MUST
-      return a byte-identical output dict.
-    - generate_signals() MUST perform no I/O (network, disk, database)
-      and MUST NOT access the system clock or environment variables.
+    - generate_signals() and exit_reason() MUST be deterministic: given
+      the same input DataFrame (identical row values and index), position
+      and other_bars, they MUST return a byte-identical answer.
+    - They MUST perform no I/O (network, disk, database) and MUST NOT
+      access the system clock or environment variables.
+    - They MUST NOT remember anything between calls. What they need to know
+      about their position is in ``position``, which survives a restart.
     - on_fill() is informational only — returns None. The execution
       manager owns bracket lifecycle and virtual ledger updates.
     - parameters exposes the active parameter set as a read-only,
@@ -55,7 +61,13 @@ class BaseStrategy(abc.ABC):
       than silently reporting an empty parameter set.
     """
 
-    def __init__(self, parameters: dict[str, float] | None = None) -> None:
+    position: "PositionView | None" = None
+    """The position in the traded symbol, or ``None`` without one. The runner sets it before each call."""
+
+    other_bars: "Mapping[str, pd.DataFrame]" = MappingProxyType({})
+    """Closed bars of each of ``extra_symbols``, up to the same session. The runner sets them before each call."""
+
+    def __init__(self, parameters: dict[str, Any] | None = None) -> None:
         """Store the active parameter set for this strategy instance.
 
         Zero-argument construction remains valid — every strategy authored
@@ -65,15 +77,17 @@ class BaseStrategy(abc.ABC):
 
         Parameters
         ----------
-        parameters : dict[str, float] | None
-            Optimized parameter values for this instance. Copied
-            defensively, so a caller mutating its own dict afterwards
-            cannot alter this instance. None yields an empty dict.
+        parameters : dict[str, Any] | None
+            Parameter values for this instance, nested if needed. Backtest
+            and live pass them checked by the strategy's ``Parameters``
+            model (``parameters.py``). Copied defensively, so a caller
+            mutating its own dict afterwards cannot alter this instance.
+            None yields an empty dict.
         """
-        self._parameters: dict[str, float] = {} if parameters is None else dict(parameters)
+        self._parameters: dict[str, Any] = {} if parameters is None else copy.deepcopy(dict(parameters))
 
     @property
-    def parameters(self) -> dict[str, float]:
+    def parameters(self) -> dict[str, Any]:
         """Active parameter set for this instance (read-only).
 
         Returns a defensive copy on every access — callers cannot mutate
@@ -81,7 +95,22 @@ class BaseStrategy(abc.ABC):
         JSON-serializable, which is what the portfolio engine requires
         when it persists the parameter set to the Strategy Registry DB.
         """
-        return dict(self._parameters)
+        return copy.deepcopy(self._parameters)
+
+    @property
+    def extra_symbols(self) -> list[str]:
+        """Symbols whose bars the strategy reads in ``other_bars`` but does not trade."""
+        return []
+
+    def exit_reason(self, data: pd.DataFrame) -> str | None:  # noqa: ARG002 — for strategies that override it
+        """The closing rule: why the position must be closed at the next open, or ``None`` to hold it.
+
+        Called only while a position is held, before ``generate_signals()``
+        and on the same bars. ``self.position`` describes the position. The
+        text is saved with the order and the trade. Stop-loss and target work
+        at the broker and need no rule.
+        """
+        return None
 
     @property
     @abc.abstractmethod

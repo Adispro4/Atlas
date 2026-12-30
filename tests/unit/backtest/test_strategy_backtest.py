@@ -19,6 +19,8 @@ from src.core.currency import ExchangeRates, MissingRateError
 from src.core.errors import StrategyBacktestError
 from src.strategy.base import BaseStrategy
 from src.strategy.base_universe import BaseUniverseStrategy
+from src.strategy.decision import LESS_THAN_ONE_SHARE
+from src.strategy.models import PositionView
 
 
 if TYPE_CHECKING:
@@ -421,6 +423,93 @@ def test_a_basket_may_not_mix_currencies() -> None:
     bars = {s: frame([FLAT]) for s in "XYZ"}
     with pytest.raises(StrategyBacktestError, match="basket trades prices in more than one currency"):
         tester.run([TradedStrategy(Basket({}), 1.0)], bars, weekdays(1), MONDAY, price_currencies={"Y": "GBP"})
+
+
+# ── Closing rules, shares of the capital and other symbols ───────────────────
+
+
+class Ruled(Scripted):
+    """Closes on the days that *closes* names, and notes the position that it is told of."""
+
+    def __init__(
+        self,
+        plan: Callable[[pd.DataFrame], dict[str, Any]],
+        closes: Callable[[PositionView], str | None],
+        extra: Sequence[str] = (),
+    ) -> None:
+        super().__init__("one", plan)
+        self._closes, self._extra = closes, list(extra)
+        self.told: list[PositionView] = []
+        self.others: list[pd.DataFrame] = []
+
+    extra_symbols = property(lambda self: self._extra)  # type: ignore[assignment]
+
+    def exit_reason(self, data: pd.DataFrame) -> str | None:
+        assert self.position is not None
+        self.told.append(self.position)
+        return self._closes(self.position)
+
+    def generate_signals(self, data: pd.DataFrame) -> Any:
+        self.others += self.other_bars.values()
+        return super().generate_signals(data)
+
+
+def run_ruled(
+    strategy: Ruled, rows: Sequence[Row], extra: dict[str, pd.DataFrame] | None = None
+) -> StrategyBacktestResult:
+    days = weekdays(len(rows))
+    tester = StrategyBacktester(config(), ExchangeRates({}), initial_equity=Decimal(100_000), currencies=["USD"])
+    return tester.run([TradedStrategy(strategy, 1.0, "X")], {"X": frame(rows, days)} | (extra or {}), days, days[1])
+
+
+def share(side: int, part: float) -> dict[str, Any]:
+    """A signal for this part of the capital."""
+    stop, target = (90, 120) if side > 0 else (120, 60)
+    return want(side, stop=stop, target=target) | {"capital_share": part}
+
+
+def test_a_closing_rule_sells_at_the_next_open_for_its_own_reason() -> None:
+    strategy = Ruled(script(want(10), None, want(5)), lambda held: "two sessions" if held.sessions_held == 2 else None)
+    result = run_ruled(strategy, [FLAT, (101, 102, 100, 101), FLAT, (104, 105, 103, 104), FLAT])
+    assert trades(result) == [("long", 10, 101, 104, "two sessions")]
+    assert strategy.told == [PositionView("long", 10.0, 101.0, 1), PositionView("long", 10.0, 101.0, 2)]
+    closing = result.signals[2]
+    assert (closing.signal, closing.wanted, closing.outcome) == (None, 0, "submitted")
+    assert [(o.order_type, o.good_for, o.exit_reason) for o in closing.orders] == [("MKT", "OPG", "two sessions")]
+    assert result.open_positions[0].quantity == 5  # the new signal of the morning after
+
+
+def test_a_share_of_the_capital_buys_whole_shares_once() -> None:
+    result = run(script(share(1, 0.25), share(1, 0.25), share(-1, 0.1)), [FLAT, FLAT, (80, 81, 79, 80), FLAT])
+    # The second signal wants the same side, so it changes nothing at the lower price.
+    assert [record.outcome for record in result.signals] == ["submitted", "no_delta", "submitted"]
+    assert [record.wanted for record in result.signals[:2]] == [250, 250]
+    # The capital is now 100,000 less 250 times 20 from the stop, and the last close is 80.
+    assert result.signals[2].wanted == -118
+
+
+def test_a_share_that_buys_less_than_one_share_is_skipped() -> None:
+    result = run(script(share(1, 0.0005)), [FLAT, FLAT])
+    assert (result.signals[0].outcome, result.signals[0].reason) == ("skipped", LESS_THAN_ONE_SHARE)
+
+
+def test_the_bars_of_another_symbol_end_at_the_same_close() -> None:
+    days = weekdays(4)
+    strategy = Ruled(script(), lambda _held: None, ["M"])
+    result = run_ruled(strategy, [FLAT] * 4, {"M": frame([(n, n, n, n) for n in range(100, 104)], days)})
+    assert [bars.index[-1].date() for bars in strategy.others] == days[:3]
+    assert result.trades == []
+
+
+def test_a_day_without_the_other_symbol_is_missed() -> None:
+    days = weekdays(3)
+    result = run_ruled(Ruled(script(), lambda _held: None, ["M"]), [FLAT] * 3, {"M": frame([FLAT], days[:1])})
+    assert [record.reason for record in result.signals] == [None, f"no daily bar of M for {days[1]}"]
+
+
+def test_the_traded_symbol_cannot_be_another_symbol_too() -> None:
+    with pytest.raises(StrategyBacktestError, match="names X as a symbol that it does not trade"):
+        run_ruled(Ruled(script(), lambda _held: None, ["X"]), [FLAT] * 2)
 
 
 # ── What a strategy sees, and when ───────────────────────────────────────────

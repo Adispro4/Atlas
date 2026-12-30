@@ -19,6 +19,8 @@ from src.core.order_rules import (
     is_due,
     largest_size,
     price_is_acceptable,
+    sessions_held,
+    shares_for_capital,
     to_tick,
     whole_shares,
 )
@@ -96,6 +98,25 @@ def test_every_change_is_an_extension_an_exit_or_nothing(held: D, wanted: D) -> 
 
 def test_whole_shares_rounds_towards_zero() -> None:
     assert (whole_shares(D("2.9")), whole_shares(D("-2.9"))) == (2, -2)
+
+
+@given(st.sampled_from([1, -1]), st.decimals("0.001", "1", places=3), st.decimals("0", "1000000", places=2), _prices)
+def test_a_share_of_capital_is_never_exceeded(side: int, share: D, capital: D, price: D) -> None:
+    shares = shares_for_capital(side, share, capital, price)
+    assert shares * side >= 0
+    assert shares == whole_shares(shares)
+    assert abs(shares) * price <= capital * share < (abs(shares) + 1) * price
+
+
+@pytest.mark.parametrize(("side", "held", "expected"), [(1, 7, 7), (-1, -7, -7), (1, -7, 50), (-1, 7, -50), (1, 0, 50)])
+def test_a_position_on_the_same_side_keeps_its_size(side: int, held: int, expected: int) -> None:
+    assert shares_for_capital(side, D("0.5"), D(10000), D(100), held=D(held)) == expected
+
+
+def test_sessions_held_count_the_day_of_the_entry() -> None:
+    sessions = [date(2026, 12, 23), date(2026, 12, 24), date(2026, 12, 28)]
+    assert sessions_held(date(2026, 12, 24), sessions) == 2
+    assert sessions_held(date(2026, 12, 29), sessions) == 0
 
 
 def test_due_days() -> None:

@@ -29,6 +29,8 @@ __all__: list[str] = [
     "largest_size",
     "new_sessions",
     "price_is_acceptable",
+    "sessions_held",
+    "shares_for_capital",
     "to_tick",
     "whole_shares",
 ]
@@ -104,6 +106,16 @@ def affordable_shares(free_capital: Decimal, price: Decimal) -> Decimal:
     return Decimal(math.floor(max(free_capital, _ZERO) / price))
 
 
+def shares_for_capital(
+    side: int, share: Decimal, allocated: Decimal, last_close: Decimal, *, held: Decimal = _ZERO
+) -> Decimal:
+    """The signed position that *share* of the strategy's capital buys at the last close.
+
+    A position that is *held* on that *side* (1 or -1) keeps its size.
+    """
+    return held if held * side > _ZERO else side * affordable_shares(allocated * share, last_close)
+
+
 # ── From the held to the wanted position ─────────────────────────────────────
 
 
@@ -142,3 +154,8 @@ def new_sessions(frequency: str, day: date, *, weekly_day: int, past_sessions: C
     else:
         first = (day.replace(day=1) - timedelta(days=1)).replace(day=1)
     return sorted(session for session in past_sessions if session >= first)
+
+
+def sessions_held(entry_day: date, past_sessions: Collection[date]) -> int:
+    """Completed sessions of a position that was opened on *entry_day*, counting that day."""
+    return sum(session >= entry_day for session in past_sessions)

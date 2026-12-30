@@ -718,6 +718,7 @@ class EODRefreshTask:
         from pathlib import Path as _Path
 
         from src.strategy.base_universe import BaseUniverseStrategy as _BaseUniverseStrategy
+        from src.strategy.parameters import build_strategy
         from src.strategy.validation_gate import load_strategy_class as _load_strategy_class
 
         strategy_names = self._context.config.execution.universe_strategies
@@ -736,7 +737,7 @@ class EODRefreshTask:
                         extra=_DATA_DOMAIN,
                     )
                     continue
-                instance = cls()
+                instance: BaseUniverseStrategy = build_strategy(cls)
                 all_symbols.update(instance.universe_symbols)
             except (FileNotFoundError, ImportError, TypeError, ValueError) as exc:
                 logger.warning(
@@ -1034,9 +1035,11 @@ class UniverseRebalanceScheduler:
         name: str,
     ) -> _ActiveUniverseStrategy | None:
         """Instantiate, validate, and register a single universe strategy."""
+        from src.strategy.parameters import build_strategy
+
         # Instantiate.
         try:
-            instance = cls()
+            instance: BaseUniverseStrategy = build_strategy(cls)
         except (ValueError, TypeError) as exc:
             logger.error(
                 "Failed to instantiate universe strategy %s: %s",

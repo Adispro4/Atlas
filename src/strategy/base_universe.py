@@ -12,8 +12,9 @@ Requirements traced: Req 1.1-1.7, 3.1-3.7, NFR-4.1
 from __future__ import annotations
 
 import abc
+import copy
 import json
-from typing import TYPE_CHECKING, Literal
+from typing import TYPE_CHECKING, Any, Literal
 
 import yaml
 
@@ -79,14 +80,14 @@ class BaseUniverseStrategy(abc.ABC):
     Requirements traced: Req 1.1-1.7
     """
 
-    def __init__(self, parameters: dict[str, float] | None = None) -> None:
+    def __init__(self, parameters: dict[str, Any] | None = None) -> None:
         """Store parameters and validate universe_symbols.
 
         Parameters
         ----------
-        parameters : dict[str, float] | None
-            Optimized parameter values.  Copied defensively.  ``None``
-            yields an empty dict.
+        parameters : dict[str, Any] | None
+            Parameter values, nested if needed.  Copied defensively.
+            ``None`` yields an empty dict.
 
         Raises
         ------
@@ -94,7 +95,7 @@ class BaseUniverseStrategy(abc.ABC):
             If ``universe_symbols`` violates any constraint (length, type,
             uniqueness, empty strings).
         """
-        self._parameters: dict[str, float] = {} if parameters is None else dict(parameters)
+        self._parameters: dict[str, Any] = {} if parameters is None else copy.deepcopy(dict(parameters))
 
         # Validate universe_symbols on instantiation — the concrete
         # subclass MUST have set self._symbols (or equivalent backing
@@ -116,9 +117,9 @@ class BaseUniverseStrategy(abc.ABC):
             raise ValueError(msg)
 
     @property
-    def parameters(self) -> dict[str, float]:
+    def parameters(self) -> dict[str, Any]:
         """Active parameter set (read-only defensive copy)."""
-        return dict(self._parameters)
+        return copy.deepcopy(self._parameters)
 
     @property
     @abc.abstractmethod

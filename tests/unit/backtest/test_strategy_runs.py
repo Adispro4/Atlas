@@ -67,6 +67,36 @@ class Pair(BaseUniverseStrategy):
         pass
 """
 
+TUNED = """
+from pydantic import BaseModel, Field
+
+from src.strategy.base import BaseStrategy
+
+
+class Tuned(BaseStrategy):
+    class Parameters(BaseModel):
+        share: float = Field(default=0.5, gt=0, le=1)
+        hold: int = 3
+
+    name = property(lambda self: "tuned")
+    timeframe = property(lambda self: "1 day")
+    min_warmup_bars = property(lambda self: 5)
+    extra_symbols = property(lambda self: ["BBB"])
+
+    def exit_reason(self, data):
+        return "held long enough" if self.position.sessions_held >= self.parameters["hold"] else None
+
+    def generate_signals(self, data):
+        assert self.other_bars["BBB"].index[-1] == data.index[-1]
+        return {
+            "signal": 1, "confidence": 1.0, "target_position_size": 1.0, "capital_share": self.parameters["share"],
+            "metadata": {"stop_loss_price": 1.0, "take_profit_price": 1000.0},
+        }
+
+    def on_fill(self, fill_event):
+        pass
+"""
+
 
 @pytest.fixture(autouse=True)
 def _today() -> Iterator[None]:
@@ -84,6 +114,7 @@ class Folder:
         self.implementations.mkdir()
         self.write_strategy("buyer", SINGLE)
         self.write_strategy("pair", UNIVERSE)
+        self.write_strategy("tuned", TUNED)
         self.store = ParquetStore(root / "historical")
         self.events: list[RunEvent] = []
 
@@ -333,6 +364,9 @@ def test_a_given_initial_equity_is_used(folder: Folder) -> None:
         (StrategyRun(name="buyer"), "needs a symbol"),
         (StrategyRun(name="pair", symbol="AAA"), "names its symbols and schedule itself"),
         (StrategyRun(name="buyer", symbol="ZZZ"), "research.py download --symbols ZZZ"),
+        (StrategyRun(name="buyer", symbol="AAA", parameters={"length": 5}), "no Parameters model"),
+        (StrategyRun(name="tuned", symbol="AAA", parameters={"share": 2}), "share: Input should be less than"),
+        (StrategyRun(name="tuned", symbol="AAA", parameters={"shares": 1}), "unknown parameters of Tuned: shares"),
     ],
 )
 def test_a_run_that_cannot_start_is_saved_as_failed(folder: Folder, strategy: StrategyRun, text: str) -> None:
@@ -342,6 +376,29 @@ def test_a_run_that_cannot_start_is_saved_as_failed(folder: Folder, strategy: St
     assert folder.one("status", run_id) == "failed"
     assert text in folder.one("error", run_id)
     assert not any(folder.results().values())
+
+
+def test_parameters_other_symbols_and_closing_reasons_are_saved(folder: Folder) -> None:
+    run_id, ended = folder.run(StrategyRun(name="tuned", symbol="AAA", parameters={"share": 0.05}))
+
+    assert ended == "finished"
+    [(parameters, extra)] = folder.rows("SELECT parameters, extra_symbols FROM backtest_strategies")
+    assert (json.loads(parameters), json.loads(extra)) == ({"share": 0.05, "hold": 3}, ["BBB"])
+    assert folder.rows("SELECT DISTINCT exit_reason FROM backtest_trades") == [("held long enough",)]
+    assert set(folder.rows("SELECT action, exit_reason FROM backtest_orders")) == {
+        ("BUY", None),
+        ("SELL", "held long enough"),
+    }
+    shares = folder.rows("SELECT MAX(quantity) FROM backtest_trades")[0][0]
+    assert shares == pytest.approx(0.05 * folder.one("initial_equity", run_id) * 1.25 / 100, rel=0.1)
+
+
+def test_a_missing_other_symbol_names_the_command(folder: Folder) -> None:
+    shutil.rmtree(folder.root / "historical" / "STK" / "BBB")
+    run_id, ended = folder.run(StrategyRun(name="tuned", symbol="AAA"))
+
+    assert ended == "failed"
+    assert "research.py download --symbols BBB" in folder.one("error", run_id)
 
 
 def test_too_little_data_for_the_warm_up_fails(folder: Folder) -> None:

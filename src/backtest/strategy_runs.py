@@ -31,16 +31,19 @@ from src.backtest.metrics import MetricsCalculator
 from src.backtest.sessions import us_sessions
 from src.backtest.strategy_backtest import StrategyBacktester, TradedStrategy
 from src.core.bar_checks import usable_bars
+from src.core.config import SystemConfig
 from src.core.const import EXTRA_BARS, NAME_MAX_LENGTH, NAME_PATTERN, RTH_MINUTES_PER_DAY, SYMBOL_PATTERN
 from src.core.currency import MissingRateError
 from src.core.errors import StrategyBacktestError
 from src.core.precision import to_execution_decimal
+from src.core.releases import ReleaseError, TestedForm, brackets_of, shared_code_hash, trade_settings
 from src.data.historical.accepted_jumps import read_accepted_jumps
 from src.data.historical.exchange_rates import load_rates
 from src.data.historical.metadata import MetadataIndex
 from src.data.historical.parquet_store import ParquetStore
 from src.strategy.base_universe import BaseUniverseStrategy
-from src.strategy.validation_gate import load_strategy_class
+from src.strategy.parameters import ParameterError, build_strategy
+from src.strategy.validation_gate import load_strategy_source
 
 
 if TYPE_CHECKING:
@@ -48,11 +51,19 @@ if TYPE_CHECKING:
 
     from src.backtest.simulated_account import ClosedTrade, StrategyDay
     from src.backtest.strategy_backtest import StrategyBacktestResult
-    from src.core.config import SystemConfig
     from src.core.currency import ExchangeRates
+    from src.strategy.base import BaseStrategy
 
 
-__all__: list[str] = ["RunEvent", "RunPlan", "RunStore", "StrategyBacktestRequest", "StrategyRun", "run_backtest"]
+__all__: list[str] = [
+    "RunEvent",
+    "RunPlan",
+    "RunStore",
+    "StrategyBacktestRequest",
+    "StrategyRun",
+    "repeat_run",
+    "run_backtest",
+]
 
 logger = logging.getLogger(__name__)
 _DOMAIN: dict[str, str] = {"domain": "[SYSTEM.DATA]"}
@@ -72,8 +83,9 @@ CREATE TABLE IF NOT EXISTS backtest_runs (
     loss_limit_day TEXT, kill_switch_day TEXT
 );
 CREATE TABLE IF NOT EXISTS backtest_strategies (
-    run_id TEXT, position INTEGER, strategy TEXT, kind TEXT, source_hash TEXT, symbols TEXT,
-    schedule TEXT, weight REAL, metrics TEXT, PRIMARY KEY (run_id, position)
+    run_id TEXT, position INTEGER, strategy TEXT, kind TEXT, source_hash TEXT, parameters TEXT, symbols TEXT,
+    extra_symbols TEXT, schedule TEXT, weight REAL, metrics TEXT, form TEXT, fingerprint TEXT,
+    PRIMARY KEY (run_id, position)
 );
 CREATE TABLE IF NOT EXISTS backtest_symbols (
     run_id TEXT, symbol TEXT, provider TEXT, first_bar TEXT, last_bar TEXT, data_hash TEXT,
@@ -95,7 +107,7 @@ CREATE TABLE IF NOT EXISTS backtest_signals (
 );
 CREATE TABLE IF NOT EXISTS backtest_orders (
     run_id TEXT, signal_number INTEGER, number INTEGER, action TEXT, order_type TEXT, good_for TEXT,
-    quantity REAL, limit_price REAL, stop_price REAL, target_price REAL, refused TEXT,
+    quantity REAL, limit_price REAL, stop_price REAL, target_price REAL, exit_reason TEXT, refused TEXT,
     filled_quantity REAL, fill_price REAL, PRIMARY KEY (run_id, signal_number, number)
 );
 CREATE TABLE IF NOT EXISTS backtest_positions (
@@ -120,6 +132,10 @@ class StrategyRun(BaseModel):
     schedule: Literal["daily", "weekly"] = "daily"
     """Of a single-symbol strategy."""
     weight: float = Field(default=1.0, gt=0, le=1)
+    parameters: dict[str, Any] = Field(default_factory=dict)
+    """Checked by the ``Parameters`` model of the strategy. What is left out has its default."""
+    combinations_tried: int = Field(default=1, ge=1)
+    """How many sets of parameters were compared to find these. Given by the search that found them."""
 
     @field_validator("name")
     @classmethod
@@ -150,6 +166,8 @@ class StrategyBacktestRequest(BaseModel):
     initial_equity: float | None = Field(default=None, gt=0, allow_inf_nan=False)
     """In GBP. ``None``: ``risk.initial_equity_usd`` at the rate of the first day."""
     label: str | None = None
+    unseen_from: date | None = None
+    """First day that was not looked at while the strategies were developed."""
 
     @model_validator(mode="after")
     def _check_dates(self) -> StrategyBacktestRequest:
@@ -185,7 +203,8 @@ class RunPlan:
     """What goes into a run, worked out from the request and the stored data."""
 
     strategies: list[TradedStrategy]
-    source_hashes: list[str]
+    forms: list[TestedForm]
+    """The exact form of each strategy, in the same order."""
     symbols: dict[str, _Symbol]
     sessions: list[date]
     """From the first day of the bars to the last day of the run."""
@@ -314,7 +333,7 @@ def _run(
     """Plan, trade and save. ``False`` if the run was stopped."""
     parquet = ParquetStore(Path(config.storage.historical_data_path).resolve())
     rates = load_rates(parquet, [("GBP", "USD")])
-    plan = _plan(request, config, implementations, parquet, rates)
+    plan = _plan(request, config, _source_reader(implementations), parquet, rates)
     for notice in plan.notices:
         on_event(RunEvent("notice", run_id, notice))
     if stop_requested():
@@ -335,8 +354,19 @@ def _run(
             on_event(RunEvent("progress", run_id, f"{day}: {share:.0%}", day, share))
         return not stop
 
+    result = _trade(plan, config, rates, on_day)
+    if result.stopped:
+        store.close(run_id, "stopped")
+        return False
+    store.finish(run_id, plan, result)
+    return True
+
+
+def _trade(
+    plan: RunPlan, config: SystemConfig, rates: ExchangeRates, on_day: Callable[[date], bool] | None = None
+) -> StrategyBacktestResult:
     tester = StrategyBacktester(config, rates, initial_equity=plan.initial_equity, currencies=_VIEWS)
-    result = tester.run(
+    return tester.run(
         plan.strategies,
         {symbol: data.bars for symbol, data in plan.symbols.items()},
         plan.sessions,
@@ -345,11 +375,112 @@ def _run(
         price_currencies={symbol: data.currency for symbol, data in plan.symbols.items()},
         accepted_jumps=read_accepted_jumps(Path(config.storage.strategy_registry_db)),
     )
-    if result.stopped:
-        store.close(run_id, "stopped")
-        return False
-    store.finish(run_id, plan, result)
-    return True
+
+
+# ── Repeating a saved run ────────────────────────────────────────────────
+
+
+def repeat_run(run_id: str, strategy: str, config: SystemConfig) -> str | None:
+    """Run a saved backtest again with today's code, and compare what *strategy* did.
+
+    Every strategy is taken from the saved run, not from its file. Costs,
+    limits and capital are those of the run. The settings that decide trades
+    are today's. Returns the first difference, or ``None`` if there is none.
+    Raises ``StrategyBacktestError`` if the run cannot be repeated.
+    """
+    database = Path(config.storage.strategy_registry_db)
+    with closing(sqlite3.connect(database, timeout=_TIMEOUT_SECONDS)) as connection:
+        connection.row_factory = sqlite3.Row
+        run = connection.execute(
+            "SELECT * FROM backtest_runs WHERE run_id = ? AND status = 'finished'", (run_id,)
+        ).fetchone()
+        if run is None:
+            msg = f"there is no finished run {run_id}"
+            raise StrategyBacktestError(msg)
+        rows = connection.execute("SELECT strategy, form FROM backtest_strategies WHERE run_id = ?", (run_id,))
+        forms = {row["strategy"]: TestedForm.from_json(row["form"]) for row in rows}
+        rows = connection.execute("SELECT symbol, data_hash FROM backtest_symbols WHERE run_id = ?", (run_id,))
+        data_hashes = {row["symbol"]: row["data_hash"] for row in rows}
+        saved = {
+            table: [dict(row) for row in connection.execute(f"SELECT * FROM {table} WHERE run_id = ?", (run_id,))]  # noqa: S608
+            for table in ("backtest_signals", "backtest_orders", "backtest_trades", "backtest_equity")
+        }
+
+    request = StrategyBacktestRequest.model_validate_json(run["request"]).model_copy(
+        update={
+            "start": date.fromisoformat(run["first_day"]),
+            "end": date.fromisoformat(run["last_day"]),
+        }
+    )
+    then = _settings_of(json.loads(run["settings"]), config)
+    parquet = ParquetStore(Path(config.storage.historical_data_path).resolve())
+    rates = load_rates(parquet, [("GBP", "USD")])
+    plan = _plan(request, then, lambda name: forms[name].source, parquet, rates)
+    changed = [symbol for symbol, data in plan.symbols.items() if _data_hash(data) != data_hashes.get(symbol)]
+    if changed or plan.first_day != request.start or plan.sessions[-1] != request.end:
+        msg = f"the stored prices{' of ' + ', '.join(changed) if changed else ''} have changed since run {run_id}"
+        raise StrategyBacktestError(msg)
+    tables, _metrics_of_run = _result_rows(plan, _trade(plan, then, rates))
+    if then.risk.entry_collar_pct != json.loads(run["settings"])["risk"]["entry_collar_pct"]:
+        # A new limit moves the price of every entry. What counts is whether that changes a fill.
+        for row in [*saved["backtest_orders"], *tables["backtest_orders"]]:
+            del row["limit_price"]
+    return _first_difference(saved, tables, strategy)
+
+
+def _settings_of(saved: dict[str, Any], config: SystemConfig) -> SystemConfig:
+    """The settings of a run, with today's values of those that belong to the form of a strategy."""
+    today = config.model_dump(mode="json")
+    saved["risk"]["entry_collar_pct"] = today["risk"]["entry_collar_pct"]
+    for name in ("weekly_rebalance_day", "min_fresh_data_pct"):
+        saved["execution"][name] = today["execution"][name]
+    saved["data"] = today["data"]
+    return SystemConfig.model_validate(today | saved)
+
+
+def _first_difference(
+    before: dict[str, list[dict[str, Any]]], after: dict[str, list[dict[str, Any]]], strategy: str
+) -> str | None:
+    """The first thing that *strategy* did differently, in words."""
+    for what, old, new in zip(_COMPARED, _deeds(before, strategy), _deeds(after, strategy), strict=True):
+        for one, other in zip(old, new, strict=False):
+            for column, value in one.items():
+                if not _same(value, other[column]):
+                    return f"{what} of {one['day']}: {column} was {value} and is {other[column]}"
+        if len(old) != len(new):
+            return f"it had {len(old)} {what}s and has {len(new)}"
+    return None
+
+
+_COMPARED = ("signal", "order", "trade", "daily value")
+
+
+def _deeds(tables: dict[str, list[dict[str, Any]]], strategy: str) -> list[list[dict[str, Any]]]:
+    """Signals, orders, trades and daily values of *strategy*, without numbers and wording that may change."""
+    signals = {row["number"]: row for row in tables["backtest_signals"] if row["strategy"] == strategy}
+    orders = [
+        {"day": signals[row["signal_number"]]["day"]} | row | {"refused": row["refused"] is not None}
+        for row in tables["backtest_orders"]
+        if row["signal_number"] in signals
+    ]
+    trades = [{"day": row["exit_day"]} | row for row in tables["backtest_trades"] if row["strategy"] == strategy]
+    equity = [row for row in tables["backtest_equity"] if row["strategy"] == strategy]
+    ignored = {"run_id", "number", "signal_number", "reason"}
+    return [
+        [{column: value for column, value in row.items() if column not in ignored} for row in rows]
+        for rows in (
+            [signals[number] for number in sorted(signals)],
+            sorted(orders, key=lambda row: (row["signal_number"], row["number"])),
+            sorted(trades, key=lambda row: row["number"]),
+            sorted(equity, key=lambda row: (row["day"], row["currency"])),
+        )
+    ]
+
+
+def _same(one: object, other: object) -> bool:
+    if isinstance(one, float) and isinstance(other, float):
+        return math.isclose(one, other, rel_tol=1e-9, abs_tol=1e-6)
+    return one == other
 
 
 # ── Planning ─────────────────────────────────────────────────────────────
@@ -358,19 +489,22 @@ def _run(
 def _plan(
     request: StrategyBacktestRequest,
     config: SystemConfig,
-    implementations: Path,
+    read_source: Callable[[str], str],
     parquet: ParquetStore,
     rates: ExchangeRates,
 ) -> RunPlan:
     strategies: list[TradedStrategy] = []
-    source_hashes: list[str] = []
+    forms: list[TestedForm] = []
     for wanted in request.strategies:
-        item, source_hash = _load_strategy(wanted, implementations)
+        source = read_source(wanted.name)
+        item = _load_strategy(wanted, source)
         strategies.append(item)
-        source_hashes.append(source_hash)
+        forms.append(_form_of(item, source, config))
 
     today = datetime.now(UTC).date()
-    stored = _load_symbols(sorted({symbol for item in strategies for symbol in item.symbols}), config, parquet)
+    stored = _load_symbols(
+        sorted({s for item in strategies for s in [*item.symbols, *item.extra_symbols]}), config, parquet
+    )
     bar_days = {
         symbol: [day for day in _days(usable_bars(data.bars)) if day < today] for symbol, data in stored.items()
     }
@@ -426,7 +560,7 @@ def _plan(
         initial_equity = rates.convert(dollars, "USD", "GBP", sessions[first])
     return RunPlan(
         strategies=strategies,
-        source_hashes=source_hashes,
+        forms=forms,
         symbols=symbols,
         sessions=sessions[max(first - warmup, 0) :],
         first_day=sessions[first],
@@ -435,16 +569,29 @@ def _plan(
     )
 
 
-def _load_strategy(wanted: StrategyRun, implementations: Path) -> tuple[TradedStrategy, str]:
-    """The strategy and the hash of its source."""
-    path = implementations / f"{wanted.name}.py"
-    if not path.is_file():
-        msg = f"unknown strategy {wanted.name}: there is no file {path}"
-        raise StrategyBacktestError(msg)
-    source_hash = hashlib.sha256(path.read_bytes().replace(b"\r\n", b"\n")).hexdigest()
-    strategy = load_strategy_class(path)()
+def _source_reader(implementations: Path) -> Callable[[str], str]:
+    """Reads the text of a strategy file. Line endings do not matter."""
+
+    def read(name: str) -> str:
+        path = implementations / f"{name}.py"
+        try:
+            return path.read_text(encoding="utf-8")
+        except FileNotFoundError as exc:
+            msg = f"unknown strategy {name}: there is no file {path}"
+            raise StrategyBacktestError(msg) from exc
+
+    return read
+
+
+def _load_strategy(wanted: StrategyRun, source: str) -> TradedStrategy:
+    try:
+        strategy: BaseStrategy | BaseUniverseStrategy = build_strategy(
+            load_strategy_source(source, f"{wanted.name}.py"), wanted.parameters
+        )
+    except ParameterError as exc:
+        raise StrategyBacktestError(str(exc)) from exc
     if strategy.name != wanted.name:
-        msg = f"the strategy in {path} calls itself {strategy.name}, not {wanted.name}"
+        msg = f"the strategy in {wanted.name}.py calls itself {strategy.name}, not {wanted.name}"
         raise StrategyBacktestError(msg)
     if isinstance(strategy, BaseUniverseStrategy):
         if wanted.symbol or wanted.schedule != "daily":
@@ -453,7 +600,29 @@ def _load_strategy(wanted: StrategyRun, implementations: Path) -> tuple[TradedSt
     elif not wanted.symbol:
         msg = f"{wanted.name} needs a symbol"
         raise StrategyBacktestError(msg)
-    return TradedStrategy(strategy, wanted.weight, wanted.symbol, wanted.schedule), source_hash
+    return TradedStrategy(strategy, wanted.weight, wanted.symbol, wanted.schedule)
+
+
+def _form_of(item: TradedStrategy, source: str, config: SystemConfig) -> TestedForm:
+    """Everything that decides the trades of the strategy in this run."""
+    kind: Literal["single", "universe"] = "universe" if isinstance(item.strategy, BaseUniverseStrategy) else "single"
+    symbols = [*item.symbols, *item.extra_symbols]
+    try:
+        code_hash = shared_code_hash(source)
+    except ReleaseError as exc:
+        raise StrategyBacktestError(str(exc)) from exc
+    return TestedForm(
+        strategy=item.name,
+        kind=kind,
+        source=source,
+        parameters=item.strategy.parameters,
+        symbols=item.symbols,
+        extra_symbols=item.extra_symbols,
+        schedule=item.frequency,
+        settings=trade_settings(config, kind=kind, schedule=item.frequency, symbols=symbols),
+        brackets=brackets_of(config, item.name) if kind == "universe" else None,
+        code_hash=code_hash,
+    )
 
 
 def _load_symbols(symbols: Sequence[str], config: SystemConfig, parquet: ParquetStore) -> dict[str, _Symbol]:
@@ -494,7 +663,7 @@ def _warmed_up(
     for item in strategies:
         ready = [
             sum(oldest <= bar < day for bar in bar_days[symbol]) >= item.strategy.min_warmup_bars
-            for symbol in item.symbols
+            for symbol in [*item.symbols, *item.extra_symbols]
         ]
         universe = isinstance(item.strategy, BaseUniverseStrategy)
         needed_pct = config.execution.min_fresh_data_pct if universe else 100.0
@@ -550,14 +719,18 @@ def _result_rows(plan: RunPlan, result: StrategyBacktestResult) -> tuple[dict[st
             {
                 "position": position,
                 "strategy": item.name,
-                "kind": "universe" if isinstance(item.strategy, BaseUniverseStrategy) else "single",
-                "source_hash": source_hash,
+                "kind": form.kind,
+                "source_hash": hashlib.sha256(form.source.encode()).hexdigest(),
+                "parameters": json.dumps(item.strategy.parameters, allow_nan=False, sort_keys=True),
                 "symbols": json.dumps(item.symbols),
+                "extra_symbols": json.dumps(item.extra_symbols),
                 "schedule": item.frequency,
                 "weight": item.weight,
                 "metrics": metrics(item.name),
+                "form": form.to_json(),
+                "fingerprint": form.fingerprint,
             }
-            for position, (item, source_hash) in enumerate(zip(plan.strategies, plan.source_hashes, strict=True))
+            for position, (item, form) in enumerate(zip(plan.strategies, plan.forms, strict=True))
         ],
         "backtest_symbols": [_symbol_row(symbol, data) for symbol, data in plan.symbols.items()],
         "backtest_equity": equity,
@@ -605,6 +778,7 @@ def _result_rows(plan: RunPlan, result: StrategyBacktestResult) -> tuple[dict[st
                     "limit_price": _float(order.limit_price),
                     "stop_price": _float(stop),
                     "target_price": _float(target),
+                    "exit_reason": order.exit_reason,
                     "refused": order.refused,
                     "filled_quantity": float(order.filled_quantity),
                     "fill_price": _float(order.fill_price),
@@ -666,8 +840,12 @@ def _symbol_row(symbol: str, data: _Symbol) -> dict[str, Any]:
         "provider": data.provider,
         "first_bar": _iso(days[0] if days else None),
         "last_bar": _iso(days[-1] if days else None),
-        "data_hash": hashlib.sha256(data.bars.to_csv(lineterminator="\n").encode()).hexdigest(),
+        "data_hash": _data_hash(data),
     }
+
+
+def _data_hash(data: _Symbol) -> str:
+    return hashlib.sha256(data.bars.to_csv(lineterminator="\n").encode()).hexdigest()
 
 
 def _metrics(curve: Sequence[Decimal | float], trades: Sequence[ClosedTrade], view: str) -> dict[str, float | None]:

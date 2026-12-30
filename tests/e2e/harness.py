@@ -38,6 +38,7 @@ if TYPE_CHECKING:
 
     from src.execution.orders.execution import OrderResult
     from src.gateway.gateway import IBKRGateway
+    from src.strategy.models import PositionView
 
 REPO_CONFIG = "config/config.yaml"
 
@@ -223,6 +224,7 @@ class Workspace:
     ) -> None:
         self.folder = folder
         self.plans: dict[str, Callable[..., dict[str, Any]]] = {}
+        self.closing_rules: dict[str, Callable[[Any, PositionView], str | None]] = {}
         self.atlas = Atlas()
         self.config: dict[str, Any] = yaml.safe_load((repo_root / REPO_CONFIG).read_text(encoding="utf-8"))
         self.config["storage"]["historical_data_path"] = str(folder / "historical")
@@ -242,13 +244,16 @@ class Workspace:
         schedule: str = "daily",
         weight: float = 1.0,
         timeframe: str = "1 day",
+        closes: Callable[[Any, PositionView], str | None] | None = None,
     ) -> None:
-        """Add a single-symbol strategy whose ``generate_signals`` is *plan*."""
+        """Add a single-symbol strategy whose ``generate_signals`` is *plan*, and *closes* its closing rule."""
         self._write_strategy(name, _STRATEGY.format(name=name, timeframe=timeframe))
         self.config["execution"].setdefault("strategies", []).append(name)
         self.config["execution"].setdefault("instruments", {})[name] = {"symbol": symbol, "schedule": schedule}
         self.config["capital"]["strategy_weights"][name] = weight
         self.plans[name] = plan
+        if closes is not None:
+            self.closing_rules[name] = closes
 
     def add_universe_strategy(
         self,
@@ -330,6 +335,8 @@ class Workspace:
         def register(instance: ExecutionManager, name: str, strategy: Any) -> None:
             method = "generate_portfolio" if hasattr(strategy, "generate_portfolio") else "generate_signals"
             setattr(strategy, method, self.plans[name])
+            if (closes := self.closing_rules.get(name)) is not None:
+                strategy.exit_reason = lambda data: closes(data, strategy.position)
             original_register(instance, name, strategy)
 
         monkeypatch.setattr(ShutdownManager, "__init__", shutdown_init)

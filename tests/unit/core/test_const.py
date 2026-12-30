@@ -81,6 +81,7 @@ class TestDunderAll:
             "RTH_MINUTES_PER_DAY",
             "SYMBOL_PATTERN",
             "VALID_BAR_SIZES",
+            "WORKING_ORDER_STATUSES",
         }
         assert set(const.__all__) == expected
 

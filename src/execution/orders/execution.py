@@ -31,7 +31,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from pydantic import ValidationError as _PydanticValidationError
 
-from src.core.const import ORPHAN_STRATEGY_NAME
+from src.core.const import ORPHAN_STRATEGY_NAME, WORKING_ORDER_STATUSES
 from src.core.errors import PrecisionError, StateTransitionError
 from src.core.events import ErrorEvent, ExecDetailsEvent, OrderStatusEvent
 from src.core.order_rules import brackets_fit, derived_entry_price, to_tick, whole_shares
@@ -262,7 +262,9 @@ class VirtualLedger:
 
     # ── Rehydration API ────────────────────────────────────────────────
 
-    def restore_position(self, position: VirtualPosition) -> None:
+    def restore_position(
+        self, position: VirtualPosition, lots: Iterable[tuple[Decimal, Decimal]] | None = None
+    ) -> None:
         """Inject a persisted position during startup rehydration.
 
         Called exclusively by ``StatePersistence.rehydrate_positions()``
@@ -273,7 +275,9 @@ class VirtualLedger:
         ``price=position.avg_entry_price`` and
         ``remaining=abs(position.quantity)`` so that subsequent
         ``on_fill()`` calls compute correct FIFO cost basis against
-        the rehydrated entry price.
+        the rehydrated entry price.  With *lots*, the price and size of
+        each entry that is still open, oldest first, cost basis and average
+        entry price go on exactly as before the restart.
 
         Does NOT trigger any persistence operations — this IS the
         rehydration path.
@@ -304,11 +308,11 @@ class VirtualLedger:
         # Create a single synthetic FIFO lot from the persisted average
         # entry price so subsequent on_fill() calls compute correct
         # realized PnL against the rehydrated cost basis.
-        self._fill_lots[strategy][symbol] = (
-            deque([_FillLot(price=position.avg_entry_price, remaining=abs(position.quantity))])
-            if position.quantity != _ZERO
-            else deque()
-        )
+        if position.quantity == _ZERO:
+            lots = ()
+        elif lots is None:
+            lots = [(position.avg_entry_price, abs(position.quantity))]
+        self._fill_lots[strategy][symbol] = deque(_FillLot(price=price, remaining=size) for price, size in lots)
 
     # ── Valuation ────────────────────────────────────────────────────────
 
@@ -448,8 +452,8 @@ class VirtualLedger:
 
         # ── Determine entry_time ─────────────────────────────────────────
         # Keep original entry_time if position is still open;
-        # reset to fill timestamp if opening from flat
-        entry_time = timestamp if old_qty == _ZERO else current.entry_time
+        # reset to fill timestamp if opening from flat or on the other side
+        entry_time = timestamp if old_qty * new_qty <= _ZERO and new_qty != _ZERO else current.entry_time
 
         # ── Build new accumulated realized PnL ───────────────────────────
         total_realized = current.realized_pnl + realized_delta
@@ -631,11 +635,11 @@ def _parse_execution_time(text: str) -> datetime | None:
         return None
 
 
-WORKING_ORDER_STATUSES: tuple[str, ...] = ("PENDING_SUBMIT", "SUBMITTED", "PARTIAL_FILL", "PENDING_CANCEL")
-"""Order statuses that can still lead to a fill."""
-
 _UNSET_AMOUNT: float = 1e100
 _ERROR_CANCEL_NOT_FOUND: int = 10147
+_PROTECTION_REASONS: dict[str, str] = {"STP": "stop_loss", "LMT": "take_profit"}
+"""Why a position closes when one of these orders fills, by order type."""
+
 _OCA_REDUCE_WITH_BLOCK: int = 2
 """IBKR's one-cancels-all type in which a partial fill of one order reduces the others."""
 
@@ -657,11 +661,12 @@ class AuditedOrder:
     aux_price: float | None
     order_type: str
     timeframe: str
+    exit_reason: str | None = None
 
 
 _AUDITED_ORDER_QUERY: str = (
     "SELECT order_id, perm_id, strategy_name, symbol, action, quantity, filled_qty, status, "
-    "parent_id, limit_price, aux_price, order_type, timeframe FROM order_audit "
+    "parent_id, limit_price, aux_price, order_type, timeframe, exit_reason FROM order_audit "
 )
 
 # ── ExecutionManager ──────────────────────────────────────────────────────────
@@ -689,6 +694,7 @@ CREATE TABLE IF NOT EXISTS order_audit (
     error_code INTEGER,
     rejection_reason TEXT,
     rebalance_id TEXT,
+    exit_reason TEXT,
     created_at TEXT NOT NULL,
     submitted_at TEXT,
     last_updated_at TEXT NOT NULL,
@@ -944,13 +950,13 @@ class ExecutionManager:
         conn = self._get_audit_conn()
         conn.execute(_ORDER_AUDIT_DDL)
         conn.commit()
-        # Idempotent migration for databases created before rebalance_id existed.
-        try:
-            conn.execute("ALTER TABLE order_audit ADD COLUMN rebalance_id TEXT")
-            conn.commit()
-            logger.info("Migrated order_audit: added rebalance_id column", extra=_DOMAIN)
-        except sqlite3.OperationalError:
-            pass  # Column already exists — idempotent
+        # Idempotent migration for databases created before these columns existed.
+        existing = {row[1] for row in conn.execute("PRAGMA table_info(order_audit)")}
+        for column in ("rebalance_id", "exit_reason"):
+            if column not in existing:
+                conn.execute(f"ALTER TABLE order_audit ADD COLUMN {column} TEXT")
+                conn.commit()
+                logger.info("Migrated order_audit: added %s column", column, extra=_DOMAIN)
         logger.info("Audit DB initialized at %s", self._audit_db_path, extra=_DOMAIN)
 
     def mark_burned_orders(self) -> None:
@@ -1014,6 +1020,7 @@ class ExecutionManager:
         strategy_type: str = "single_symbol",
         is_exit_order: bool = False,
         before_open: bool = False,
+        exit_reason: str | None = None,
     ) -> OrderResult:
         """Submit a validated signal for risk evaluation and order submission.
 
@@ -1023,6 +1030,9 @@ class ExecutionManager:
         only restricts that: a change that would open or add is refused.
         *before_open* marks a decision that was made before the open even if
         the order goes out after it. Before the open it is always assumed.
+        *exit_reason* is saved with an order that reduces or closes. By
+        default it is ``target_weight`` for a universe strategy, else
+        ``signal``. A reversal always has ``reversal``.
 
         Returns an ``OrderResult`` for every outcome — validation errors,
         flat signals, zero-delta, risk gate rejections, and successful
@@ -1088,6 +1098,12 @@ class ExecutionManager:
                     extra=_DOMAIN,
                 )
                 return OrderResult(status="validation_error", rejection_reason=reason)
+
+        if validated_signal.capital_share is not None:
+            # Only the dispatcher knows the capital, and target_position_size is not a size here.
+            reason = "capital_share was not turned into shares"
+            logger.error("Signal validation failed: %s", reason, extra=_DOMAIN)
+            return OrderResult(status="validation_error", rejection_reason=reason)
 
         # ── Step 3: Contract validation ──────────────────────────────
         _contract_types = (EquityContract, FutureContract, OptionContract, ForexContract)
@@ -1159,14 +1175,55 @@ class ExecutionManager:
             strategy_type=strategy_type,
             only_reduce=is_exit_order,
             before_open=before_open or self.next_open(symbol) is not None,
+            exit_reason=exit_reason or ("target_weight" if strategy_type == "universe" else "signal"),
         )
+        return await self._carry_out(change)
+
+    async def close_position(
+        self,
+        *,
+        strategy_name: str,
+        contract: Any,
+        last_price: float,
+        bar_close_time: datetime,
+        timeframe: str,
+        reason: str,
+        rebalance_id: str | None = None,
+    ) -> OrderResult:
+        """Close a single-symbol position because its strategy's closing rule says so.
+
+        Takes the same way as a signal that closes: stop and target are
+        cancelled first, and the order passes the risk gate as an exit.
+        """
+        from src.execution.orders.position_changes import PositionChange
+        from src.execution.orders.risk import BracketPolicy
+
+        if self.is_shutting_down:
+            return OrderResult(status="validation_error", rejection_reason="shutdown_in_progress")
+        return await self._carry_out(
+            PositionChange(
+                strategy_name=strategy_name,
+                contract=contract,
+                target=_ZERO,
+                last_price=to_execution_decimal(last_price),
+                bar_close_time=bar_close_time,
+                timeframe=timeframe,
+                bracket_policy=BracketPolicy.MANDATORY,
+                rebalance_id=rebalance_id,
+                only_reduce=True,
+                before_open=self.next_open(contract.symbol) is not None,
+                exit_reason=reason,
+            )
+        )
+
+    async def _carry_out(self, change: PositionChange) -> OrderResult:
         try:
             return await self._changer.change(change)
         except sqlite3.Error as exc:
             logger.critical(
                 "Audit read failed — order NOT submitted: strategy=%s symbol=%s error=%s",
-                strategy_name,
-                symbol,
+                change.strategy_name,
+                change.symbol,
                 exc,
                 extra=_DOMAIN,
             )
@@ -1369,7 +1426,9 @@ class ExecutionManager:
             order.orderType, order.tif = "MKT", "OPG"
         else:
             order.tif = "DAY"
-        return await self._submit(change, orders, gate_result)
+        opens_other_side = change.target > _ZERO if action == "BUY" else change.target < _ZERO
+        reason = "reversal" if opens_other_side else change.exit_reason
+        return await self._submit(change, orders, gate_result, exit_reason=reason)
 
     async def submit_protection(
         self,
@@ -1470,8 +1529,13 @@ class ExecutionManager:
         gate_result: GateResult,
         *,
         entry_order_id: int | None = None,
+        exit_reason: str | None = None,
     ) -> OrderResult:
-        """Record orders in the audit database, then send them."""
+        """Record orders in the audit database, then send them.
+
+        *entry_order_id* marks a stop and target for a position that is
+        already open. *exit_reason* belongs to the first order.
+        """
         strategy_name, symbol, timeframe = change.strategy_name, change.symbol, change.timeframe
         first = orders[0][2]
         action, final_qty = first.action, to_execution_decimal(first.totalQuantity)
@@ -1490,12 +1554,13 @@ class ExecutionManager:
         try:
             conn = self._get_audit_conn()
             for oid, _, order_obj in orders:
+                protects = entry_order_id is not None or oid != parent_id
                 conn.execute(
                     "INSERT INTO order_audit "
                     "(order_id, strategy_name, symbol, action, order_type, "
                     "quantity, limit_price, aux_price, status, remaining_qty, "
-                    "parent_id, timeframe, rebalance_id, created_at, last_updated_at) "
-                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    "parent_id, timeframe, rebalance_id, exit_reason, created_at, last_updated_at) "
+                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                     (
                         oid,
                         strategy_name,
@@ -1510,6 +1575,7 @@ class ExecutionManager:
                         entry_order_id if entry_order_id is not None else getattr(order_obj, "parentId", None),
                         timeframe,
                         change.rebalance_id,
+                        _PROTECTION_REASONS[order_obj.orderType] if protects else exit_reason,
                         now_iso,
                         now_iso,
                     ),
@@ -1541,6 +1607,7 @@ class ExecutionManager:
                 gate_result=gate_result,
                 timeframe=timeframe,
                 sec_type=resolved_sec_type,
+                exit_reason=exit_reason,
             )
 
         # ── Step 13: Re-check kill switch ────────────────────────────
@@ -1695,6 +1762,7 @@ class ExecutionManager:
             timeframe="1 day",
             bracket_policy=BracketPolicy.EXEMPT,  # keep the stop and target prices the position has
             is_exit_order=True,
+            exit_reason="operator",
         )
 
     # ── Order construction ───────────────────────────────────────────────
@@ -2050,6 +2118,7 @@ class ExecutionManager:
         trade_time: datetime | None = None,
         exec_id: str | None = None,
         commission: Decimal = _ZERO,
+        exit_reason: str | None = None,
     ) -> None:
         """Apply one fill to the ledger, store it, and tell the strategy.
 
@@ -2080,6 +2149,7 @@ class ExecutionManager:
                     commission=commission,
                     realized_pnl_delta=position.realized_pnl - previous_realized,
                     exec_id=exec_id,
+                    exit_reason=exit_reason,
                 )
             except sqlite3.Error:
                 logger.critical(
@@ -2192,6 +2262,7 @@ class ExecutionManager:
             trade_time=_parse_execution_time(execution.time),
             exec_id=exec_id,
             commission=self._early_commissions.pop(exec_id, _ZERO),
+            exit_reason=order.exit_reason,
             callback={
                 "order_id": order.order_id,
                 "filled": filled,
@@ -2427,6 +2498,7 @@ class ExecutionManager:
         gate_result: GateResult,
         timeframe: str,
         sec_type: str,
+        exit_reason: str | None = None,
     ) -> OrderResult:
         """Simulate a fill for dry run mode without transmitting to TWS.
 
@@ -2460,6 +2532,8 @@ class ExecutionManager:
             Bar timeframe (e.g. ``"5 mins"``).
         sec_type
             IBKR contract security type (e.g. ``"STK"``).
+        exit_reason
+            Why the position is reduced or closed, if it is.
 
         Returns
         -------
@@ -2553,6 +2627,7 @@ class ExecutionManager:
             fill_price=fill_price,
             perm_id=synthetic_perm_id,
             sec_type=sec_type,
+            exit_reason=exit_reason,
             trade_time=now_utc,
             callback={
                 "order_id": parent_id,
@@ -2901,8 +2976,8 @@ class ExecutionManager:
             conn.execute(
                 "INSERT INTO order_audit "
                 "(order_id, strategy_name, symbol, action, order_type, quantity, limit_price, status, "
-                "remaining_qty, timeframe, rebalance_id, created_at, last_updated_at) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, 'PENDING_SUBMIT', ?, 'emergency', NULL, ?, ?)",
+                "remaining_qty, timeframe, rebalance_id, exit_reason, created_at, last_updated_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, 'PENDING_SUBMIT', ?, 'emergency', NULL, 'kill_switch', ?, ?)",
                 (
                     order_id,
                     strategy_name,
@@ -2962,7 +3037,6 @@ def _map_ibapi_status(status: str) -> str:
 # ── Module __all__ ───────────────────────────────────────────────────────────
 
 __all__: list[str] = [
-    "WORKING_ORDER_STATUSES",
     "AuditedOrder",
     "ExecutionManager",
     "OrderResult",
