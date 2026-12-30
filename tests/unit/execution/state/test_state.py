@@ -18,6 +18,7 @@ Tests verify:
 from __future__ import annotations
 
 import asyncio
+import logging
 import sqlite3
 from datetime import UTC, datetime
 from decimal import Decimal
@@ -1875,6 +1876,47 @@ class TestHeartbeatTimer:
             assert count == 1
         finally:
             asyncio.run(_close_sp(sp))
+
+    def test_fills_and_heartbeats_do_not_disturb_each_other(
+        self, tmp_path: Path, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        """Both write through one connection, so one must never end or roll back the other's transaction."""
+        fills = 300
+
+        async def _run() -> int:
+            context = _make_context(tmp_path)
+            ledger = VirtualLedger()
+            async with StatePersistence(context, ledger) as sp:
+                sp.create_backup = lambda: None  # type: ignore[method-assign]
+                object.__setattr__(sp._config.storage, "heartbeat_interval_sec", 0)
+                await sp.start_heartbeat()
+                for number in range(1, fills + 1):
+                    ledger.on_fill(
+                        strategy_name="strat_a",
+                        symbol="AAPL",
+                        fill_qty=Decimal("1"),
+                        fill_price=Decimal("150"),
+                        perm_id=number,
+                        timestamp=_ts(0),
+                    )
+                    position = ledger.get_position("strat_a", "AAPL")
+                    assert position is not None
+                    sp.persist_fill(
+                        position,
+                        trade_time=_ts(0),
+                        side="BUY",
+                        fill_qty=Decimal("1"),
+                        fill_price=Decimal("150"),
+                        perm_id=number,
+                        exec_id=f"exec-{number}",
+                    )
+                    await asyncio.sleep(0)
+                await sp.stop_heartbeat()
+                return int(sp._check_conn().execute("SELECT COUNT(*) FROM strategy_trades").fetchone()[0])
+
+        with caplog.at_level(logging.WARNING):
+            assert asyncio.run(_run()) == fills
+        assert "failed" not in caplog.text
 
     def test_start_heartbeat_creates_running_task(self, tmp_path: Path) -> None:
         """start_heartbeat() creates an asyncio task that is not done."""

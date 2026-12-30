@@ -1052,7 +1052,9 @@ class StrategyDispatcher:
 
         # Log orphaned capital weight keys (have weight but no matching active strategy)
         if self._capital_allocator is not None:
-            self._capital_allocator.log_orphaned_weights(activated_names)
+            # Universe strategies are activated by their own scheduler.
+            configured = set(self._config.execution.universe_strategies)
+            self._capital_allocator.log_orphaned_weights(activated_names | configured)
 
         # Set active strategy counts per timeframe for SignalRanker batch triggering (T1-3 fix).
         # Without this, expected_count defaults to 0 on first startup and batch triggering is broken.

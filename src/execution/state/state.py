@@ -431,9 +431,9 @@ class StatePersistence:
     the ``session_state`` singleton.
 
     All ``sqlite3`` operations are synchronous — they run in the asyncio
-    thread because single-statement commits complete within the 5ms
-    budget.  Only heartbeat batch persist and backup operations use
-    ``asyncio.to_thread()`` (implemented in later layers).
+    thread, heartbeat and backup included.  Never call them from another
+    thread: a transaction belongs to the connection, so two threads would
+    commit or roll back each other's writes.
 
     Parameters
     ----------
@@ -540,7 +540,7 @@ class StatePersistence:
             raise StateError(msg) from exc
 
         try:
-            self._conn = sqlite3.connect(str(self._state_db_path), check_same_thread=False)
+            self._conn = sqlite3.connect(str(self._state_db_path))
         except (sqlite3.OperationalError, OSError) as exc:
             msg = f"Cannot open state database at {self._state_db_path}: {exc}"
             logger.critical(msg, extra=_DOMAIN)
@@ -1302,8 +1302,9 @@ class StatePersistence:
         """Start the periodic heartbeat timer as a background asyncio task.
 
         The timer fires every ``heartbeat_interval_sec`` seconds,
-        flushing all in-memory positions to SQLite via
-        ``asyncio.to_thread()`` and triggering a backup.
+        flushing all in-memory positions to SQLite and triggering a backup.
+        It runs on the event loop, like every other write: a second thread on
+        the same connection would end or roll back the transaction of a fill.
 
         Consecutive ``sqlite3.Error`` failures are counted.  After
         ``_MAX_CONSECUTIVE_HEARTBEAT_FAILURES``, a CRITICAL log warns
@@ -1318,7 +1319,7 @@ class StatePersistence:
         while True:
             await asyncio.sleep(interval)
             try:
-                await asyncio.to_thread(self._heartbeat_batch_persist)
+                self._heartbeat_batch_persist()
                 self._consecutive_heartbeat_failures = 0
             except sqlite3.Error as exc:
                 self._consecutive_heartbeat_failures += 1
@@ -1338,8 +1339,7 @@ class StatePersistence:
     def _heartbeat_batch_persist(self) -> None:
         """Flush all in-memory positions to SQLite in a single transaction.
 
-        Synchronous — called via ``asyncio.to_thread()`` from the
-        heartbeat loop.  Writes all positions atomically
+        Synchronous, on the event loop.  Writes all positions atomically
         (``BEGIN``/``COMMIT``), then updates the session heartbeat
         timestamp and triggers a backup.
         """
@@ -1402,7 +1402,7 @@ class StatePersistence:
 
         # Final flush — best-effort
         try:
-            await asyncio.to_thread(self._heartbeat_batch_persist)
+            self._heartbeat_batch_persist()
         except (sqlite3.Error, OSError) as exc:
             logger.warning(
                 "Final heartbeat flush failed: %s",
