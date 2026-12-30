@@ -31,6 +31,8 @@ Requirements traced: 7.1-7.6, 8.1, 11.3, 11.4, 11.5, 12.2
 from __future__ import annotations
 
 import ast
+import importlib.abc
+import importlib.machinery
 import importlib.util
 import logging
 import typing
@@ -42,6 +44,8 @@ from pydantic import BaseModel
 
 
 if TYPE_CHECKING:
+    import types
+
     import pandas as pd
 
 from src.strategy.base import (
@@ -1050,8 +1054,10 @@ __all__: list[str] = [
     "Violation",
     "ViolationSeverity",
     "load_strategy_class",
+    "load_strategy_source",
     "validate_strategy",
     "validate_strategy_module",
+    "validate_strategy_source",
     "verify_strategy_determinism",
     "verify_universe_strategy_determinism",
 ]
@@ -1093,17 +1099,43 @@ def load_strategy_class(module_path: Path) -> type:
     if not module_path.exists():
         msg = f"Strategy file not found: {module_path}"
         raise FileNotFoundError(msg)
-
-    spec = importlib.util.spec_from_file_location("_strategy_loader", module_path)
-    if spec is None or spec.loader is None:
-        msg = f"Failed to create module spec for: {module_path}"
-        raise ImportError(msg)
-
-    module = importlib.util.module_from_spec(spec)
     try:
-        spec.loader.exec_module(module)
+        source = module_path.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError) as exc:
+        msg = f"Failed to read strategy module '{module_path}': {type(exc).__name__}: {exc}"
+        raise ImportError(msg) from exc
+    return load_strategy_source(source, str(module_path))
+
+
+class _TextLoader(importlib.abc.InspectLoader):
+    """Loads a module from its text."""
+
+    def __init__(self, source: str, origin: str) -> None:
+        self._source, self._origin = source, origin
+
+    def get_source(self, fullname: str) -> str:  # noqa: ARG002
+        return self._source
+
+    def get_filename(self, fullname: str) -> str:  # noqa: ARG002
+        """Shown in tracebacks."""
+        return self._origin
+
+    def get_code(self, fullname: str) -> types.CodeType:  # noqa: ARG002
+        return self.source_to_code(self._source, self._origin)
+
+
+def load_strategy_source(source: str, origin: str) -> type:
+    """The first strategy class in the text of a module. *origin* names it in messages.
+
+    Raises ``ImportError`` if the text cannot be run, and ``TypeError`` if there is no strategy in it.
+    """
+    loader = _TextLoader(source, origin)
+    module = importlib.util.module_from_spec(importlib.machinery.ModuleSpec("_strategy_loader", loader, origin=origin))
+    module.__file__ = origin
+    try:
+        loader.exec_module(module)
     except Exception as exc:
-        msg = f"Failed to import strategy module '{module_path}': {type(exc).__name__}: {exc}"
+        msg = f"Failed to import strategy module '{origin}': {type(exc).__name__}: {exc}"
         raise ImportError(msg) from exc
 
     strategy_classes: list[type] = [
@@ -1116,7 +1148,7 @@ def load_strategy_class(module_path: Path) -> type:
         )
     ]
     if not strategy_classes:
-        msg = f"No BaseStrategy or BaseUniverseStrategy subclass found in {module_path}"
+        msg = f"No BaseStrategy or BaseUniverseStrategy subclass found in {origin}"
         raise TypeError(msg)
 
     return strategy_classes[0]
@@ -1281,7 +1313,7 @@ def validate_strategy(strategy_class: type) -> ValidationResult:
     )
 
 
-def validate_strategy_module(module_path: Path) -> ValidationResult:  # noqa: PLR0911
+def validate_strategy_module(module_path: Path) -> ValidationResult:
     """Validate a strategy source file: AST scan then per-class validation.
 
     Executes six sequential gates.  Gates 1-4 deal with the file and module
@@ -1319,41 +1351,33 @@ def validate_strategy_module(module_path: Path) -> ValidationResult:  # noqa: PL
         found / the file cannot be imported.
     """
     file_path_str: str = str(module_path)
+    try:
+        if not module_path.exists():
+            problem = f"File not found: {file_path_str}"
+        else:
+            return validate_strategy_source(module_path.read_text(encoding="utf-8"), file_path_str)
+    except (OSError, UnicodeDecodeError) as exc:
+        problem = f"Cannot read file: {type(exc).__name__}: {exc}"
+    return ValidationResult(
+        is_valid=False,
+        strategy_name=file_path_str,
+        violations=[
+            Violation(
+                category="structural",
+                description=problem,
+                source_location=file_path_str,
+                severity=ViolationSeverity.ERROR,
+            )
+        ],
+    )
+
+
+def validate_strategy_source(source: str, origin: str) -> ValidationResult:
+    """Gates 3 to 6 of ``validate_strategy_module()`` for the text of a module. *origin* names it in messages."""
+    file_path_str = origin
     accumulated: list[Violation] = []
 
     try:
-        # ── Gate 1: File existence ────────────────────────────────────────────
-        if not module_path.exists():
-            return ValidationResult(
-                is_valid=False,
-                strategy_name=file_path_str,
-                violations=[
-                    Violation(
-                        category="structural",
-                        description=f"File not found: {file_path_str}",
-                        source_location=file_path_str,
-                        severity=ViolationSeverity.ERROR,
-                    )
-                ],
-            )
-
-        # ── Gate 2: Source read ───────────────────────────────────────────────
-        try:
-            source = module_path.read_text(encoding="utf-8")
-        except (OSError, UnicodeDecodeError) as exc:
-            return ValidationResult(
-                is_valid=False,
-                strategy_name=file_path_str,
-                violations=[
-                    Violation(
-                        category="structural",
-                        description=f"Cannot read file: {type(exc).__name__}: {exc}",
-                        source_location=file_path_str,
-                        severity=ViolationSeverity.ERROR,
-                    )
-                ],
-            )
-
         # ── Gate 3: AST security scan (file-wide) ────────────────────────────
         # Violations collected here are carried forward even when the import
         # succeeds — the caller sees the complete picture in one result.
@@ -1372,22 +1396,7 @@ def validate_strategy_module(module_path: Path) -> ValidationResult:  # noqa: PL
         # Delegated to load_strategy_class() — the shared lightweight loader.
         # Errors are caught and translated to Violation records.
         try:
-            strategy_classes = [load_strategy_class(module_path)]
-        except FileNotFoundError:
-            # Should not reach here (Gate 1 already checked), but fail-closed.
-            accumulated.append(
-                Violation(
-                    category="structural",
-                    description=f"File not found: {file_path_str}",
-                    source_location=file_path_str,
-                    severity=ViolationSeverity.ERROR,
-                )
-            )
-            return ValidationResult(
-                is_valid=False,
-                strategy_name=file_path_str,
-                violations=accumulated,
-            )
+            strategy_classes = [load_strategy_source(source, origin)]
         except ImportError as exc:
             accumulated.append(
                 Violation(
@@ -1435,7 +1444,7 @@ def validate_strategy_module(module_path: Path) -> ValidationResult:  # noqa: PL
             )
         )
         logger.critical(
-            "[STRATEGY.EXEC] validate_strategy_module internal failure for '%s': %s",
+            "[STRATEGY.EXEC] validate_strategy_source internal failure for '%s': %s",
             file_path_str,
             exc,
             exc_info=True,

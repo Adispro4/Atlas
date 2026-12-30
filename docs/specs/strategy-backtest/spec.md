@@ -303,12 +303,12 @@ The contract is in `.claude/rules/contracts.md`, sections 2, 4 and 6. Choices ma
 **Stage 2: strategies that can be promoted**
 
 - [x] 6. `[opus]` Parameters, share of capital, position view, closing rule, live and backtest. R18 to R20, R24 to R27. The interface of R43; the dashboard plan builds the live side of it. Design: section 5c
-- [ ] 7. Refuse old ad-hoc files and runs without trades. R21, R22. Two checks of `promote`, so built with task 8
+- [x] 7. Refuse old ad-hoc files and runs without trades. R21, R22. Two checks of `promote`, so built with task 8
 
 **Stage 3: only tested strategies trade**
 
 - [ ] 7b. `[opus]` Run a release over the days it has traded. R42
-- [ ] 8. `[opus]` `ReleaseStore`, fingerprints, tables, commands `promote`, `recheck`, `retire`. R23, R28, R30, R32, R39, R47
+- [x] 8. `[opus]` `ReleaseStore`, fingerprints, tables, commands `promote`, `recheck`, `retire`. R23, R28, R30, R32, R39, R47
 - [ ] 9. `[opus]` Live side: load releases only, refuse the rest, release ID in the records. R29, R31, R33 to R36
 - [ ] 10. `[opus]` End to end: backtest, promote, trade on the simulated broker, then one share on paper TWS. Full offline suite, rules, roadmap, review
 

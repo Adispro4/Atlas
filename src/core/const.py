@@ -28,6 +28,7 @@ __all__: list[str] = [
     "RTH_MINUTES_PER_DAY",
     "SYMBOL_PATTERN",
     "VALID_BAR_SIZES",
+    "WORKING_ORDER_STATUSES",
 ]
 
 MIN_SUPPORTED_SERVER_VERSION: Final[int] = 176
@@ -312,3 +313,6 @@ IBKR reports errors with one number that is either a request ID or an order
 ID. Order IDs stay below this value, so an error can always be matched to the
 right one. IBKR's IDs are signed 32-bit, so there is room for a billion more.
 """
+
+WORKING_ORDER_STATUSES: Final[tuple[str, ...]] = ("PENDING_SUBMIT", "SUBMITTED", "PARTIAL_FILL", "PENDING_CANCEL")
+"""Order statuses in ``order_audit`` that can still lead to a fill."""

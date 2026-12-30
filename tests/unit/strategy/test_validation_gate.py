@@ -79,7 +79,7 @@ def _make_valid(
 
 class TestModuleAll:
     def test_all_contains_expected_names(self) -> None:
-        assert len(gate_all) == 8
+        assert len(gate_all) == 10
 
     def test_all_contains_validation_result(self) -> None:
         assert "ValidationResult" in gate_all

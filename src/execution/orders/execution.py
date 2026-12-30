@@ -31,7 +31,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from pydantic import ValidationError as _PydanticValidationError
 
-from src.core.const import ORPHAN_STRATEGY_NAME
+from src.core.const import ORPHAN_STRATEGY_NAME, WORKING_ORDER_STATUSES
 from src.core.errors import PrecisionError, StateTransitionError
 from src.core.events import ErrorEvent, ExecDetailsEvent, OrderStatusEvent
 from src.core.order_rules import brackets_fit, derived_entry_price, to_tick, whole_shares
@@ -634,9 +634,6 @@ def _parse_execution_time(text: str) -> datetime | None:
     except (ValueError, ZoneInfoNotFoundError):
         return None
 
-
-WORKING_ORDER_STATUSES: tuple[str, ...] = ("PENDING_SUBMIT", "SUBMITTED", "PARTIAL_FILL", "PENDING_CANCEL")
-"""Order statuses that can still lead to a fill."""
 
 _UNSET_AMOUNT: float = 1e100
 _ERROR_CANCEL_NOT_FOUND: int = 10147
@@ -3040,7 +3037,6 @@ def _map_ibapi_status(status: str) -> str:
 # ── Module __all__ ───────────────────────────────────────────────────────────
 
 __all__: list[str] = [
-    "WORKING_ORDER_STATUSES",
     "AuditedOrder",
     "ExecutionManager",
     "OrderResult",
