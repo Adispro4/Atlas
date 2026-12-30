@@ -9,8 +9,6 @@ invariants hold for all possible states.
 from __future__ import annotations
 
 import asyncio
-from dataclasses import dataclass as _dc
-from dataclasses import field as _field
 from datetime import UTC, datetime, timedelta
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -33,6 +31,7 @@ from src.execution.orchestration.dispatcher import (
     _HistoricalBarFetcher,
     _resolve_dispatch_mode,
 )
+from tests.unit.execution.release_doubles import releases_of
 
 
 # ── Property 3: Budget Escalation State Machine ──────────────────────────────
@@ -457,6 +456,7 @@ def _prop_make_dispatcher(
         state_persistence=mock_sp,
         gateway=MagicMock(),
         kill_switch_event=kill_event,
+        releases={},
     )
 
 
@@ -507,7 +507,7 @@ def _prop_make_df() -> pd.DataFrame:
 # ── Property 2: Dispatch Gating — State and Warmup ──────────────────────────
 # Feature: strategy-dispatcher-computation-budget, Property 2: Dispatch Gating — State and Warmup
 #
-# For any strategy not in "active" state and any strategy with
+# For any strategy neither active nor paused and any strategy with
 # bars_delivered < min_warmup_bars, the dispatcher SHALL NOT invoke
 # generate_signals().
 #
@@ -515,7 +515,6 @@ def _prop_make_df() -> pd.DataFrame:
 
 _NON_ACTIVE_STATES = [
     "promoted",
-    "paused",
     "isolated",
     "disabled",
     "flattened",
@@ -530,7 +529,7 @@ _NON_ACTIVE_STATES = [
     state=st.sampled_from(_NON_ACTIVE_STATES),
 )
 def test_property_2_non_active_state_blocks_dispatch(state: str) -> None:
-    """For any non-active state, generate_signals() is never called."""
+    """For any state but active and paused, generate_signals() is never called."""
     dispatcher = _prop_make_dispatcher(strategy_state=state)
     active = _prop_make_active()
     bar_close = datetime(2026, 1, 5, 14, 5, 0, tzinfo=UTC)
@@ -684,23 +683,10 @@ def _mock_tg() -> MagicMock:
 
 
 #
-# For any strategy: if not in weights -> rejected; if VG-02 fails -> rejected;
+# For any strategy: if not in weights -> rejected; if it has no release -> rejected;
 # if duplicate name -> rejected. No rejected strategy gets DB state "active".
 #
 # Validates: Requirements 5.2, 5.4
-
-
-@_dc
-class _MockVR:
-    """Lightweight stand-in for ValidationResult."""
-
-    is_valid: bool
-    strategy_name: str
-    violations: list = _field(default_factory=list)
-
-    @property
-    def has_errors(self) -> bool:
-        return not self.is_valid
 
 
 class _MockStrat:
@@ -740,7 +726,7 @@ class _MockStrat:
         return
 
 
-_REJECTION_CAUSES = ["no_weight", "vg02_fail", "duplicate"]
+_REJECTION_CAUSES = ["no_weight", "no_release", "duplicate"]
 
 
 @settings(max_examples=100)
@@ -748,7 +734,7 @@ _REJECTION_CAUSES = ["no_weight", "vg02_fail", "duplicate"]
     cause=st.sampled_from(_REJECTION_CAUSES),
 )
 def test_property_7_rejected_strategy_never_active(cause: str) -> None:
-    """A strategy rejected for weight/VG-02/duplicate never reaches 'active' state."""
+    """A strategy rejected for its weight, a missing release or a duplicate never reaches 'active' state."""
     config = SystemConfig(
         execution={"strategies": ["test_s"]},
         capital={"strategy_weights": {"test_s": 0.5} if cause != "no_weight" else {}},
@@ -765,18 +751,13 @@ def test_property_7_rejected_strategy_never_active(cause: str) -> None:
         state_persistence=mock_sp,
         gateway=MagicMock(),
         kill_switch_event=asyncio.Event(),
+        releases={},
     )
 
     activated: set[str] = {"test_s"} if cause == "duplicate" else set()
-    vr_valid = cause != "vg02_fail"
-
-    with (
-        patch("src.strategy.validation_gate.validate_strategy_module") as mock_vsm,
-        patch("src.strategy.validation_gate.load_strategy_class") as mock_lsc,
-    ):
-        mock_vsm.return_value = _MockVR(is_valid=vr_valid, strategy_name="test_s")
-        mock_lsc.return_value = lambda: _MockStrat(name="test_s")
-        asyncio.run(dispatcher._activate_single_strategy("test_s", _mock_tg(), activated))
+    if cause != "no_release":
+        dispatcher._releases = releases_of(_MockStrat(name="test_s"))
+    asyncio.run(dispatcher._activate_single_strategy("test_s", _mock_tg(), activated))
 
     # No strategy should be in the active dict
     assert "test_s" not in dispatcher._active_strategies
@@ -831,6 +812,7 @@ def test_property_19_non_operational_no_activation(phase: str) -> None:
         state_persistence=mock_sp,
         gateway=MagicMock(),
         kill_switch_event=asyncio.Event(),
+        releases={},
     )
 
     # Construction alone must not activate any strategies
@@ -872,6 +854,7 @@ def test_property_1_fault_isolation_preserves_others(
         state_persistence=MagicMock(),
         gateway=AsyncMock(),
         kill_switch_event=asyncio.Event(),
+        releases={},
     )
 
     # Populate N strategies
@@ -959,6 +942,7 @@ def test_property_8_isolation_protocol_completeness(combo_idx: int) -> None:
         gateway=AsyncMock(),
         kill_switch_event=asyncio.Event(),
         notifier=mock_notifier,
+        releases={},
     )
 
     active = _ActiveStrategy(
@@ -1032,6 +1016,7 @@ def test_property_9_data_exception_counter_reset_on_success(initial_counter: int
         state_persistence=mock_sp,
         gateway=MagicMock(),
         kill_switch_event=asyncio.Event(),
+        releases={},
     )
 
     mock_enforcer = MagicMock()
@@ -1105,6 +1090,7 @@ def test_property_12_per_strategy_task_queue_independence(
         state_persistence=MagicMock(),
         gateway=AsyncMock(),
         kill_switch_event=kill_event,
+        releases={},
     )
 
     # Create N strategies, each with its own queue and a mock task
@@ -1193,6 +1179,7 @@ def test_property_16_mode_b_warmup_fill_window_depth(warmup: int) -> None:
         state_persistence=MagicMock(),
         gateway=AsyncMock(),
         kill_switch_event=asyncio.Event(),
+        releases={},
     )
 
     mock_enforcer = MagicMock()
@@ -1251,6 +1238,7 @@ def test_property_17_pacing_feasibility(existing_count: int, timeframe: str) -> 
         state_persistence=MagicMock(),
         gateway=MagicMock(),
         kill_switch_event=asyncio.Event(),
+        releases={},
     )
 
     # Populate existing Mode B strategies

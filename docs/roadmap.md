@@ -18,7 +18,7 @@ Also required by the rules but not built: named pipe or socket kill switch trigg
 
 The live path repair (`docs/specs/live-path-wiring/spec.md`) is done. Adam approved the plans for steps 1 to 4 on 29 and 30 December 2026. Each is on its own branch until it is built.
 
-1. Strategy backtest: research runs the rules that trade, and only released strategies may trade. Branch `claude/strategy-backtest`.
+1. Strategy backtest: research runs the rules that trade, and only released strategies may trade. Built on `claude/strategy-backtest`, except one share on paper TWS.
 2. London-listed ETFs, currencies, and GBP as the base currency. Branch `claude/london-etfs`.
 3. 9.10 stop entries for breakout strategies, and the simulator faults. Branch `claude/stop-entries`.
 4. 6.2 dashboard. Its research pages are built alongside step 1. Branch `claude/dashboard-plan`.
@@ -91,7 +91,7 @@ A feature is specified only after its dependencies are built, unless Adam decide
 | 6.2a | **Signal Visualisation & Trade Plots** | Chart markers for signal triggers (entry/exit, color-coded by strategy), strategy select/deselect overlays, order placement status per signal with rejection reason links, equity curves, profit distribution, cumulative P&L. Research charts via Plotly.js, live monitoring via Lightweight Charts. | 6.2, 9.2, 9.5 |
 | 6.2b | **Backtest Assumptions Configuration Page** | Per-strategy research config UI: execution timing (close vs next open), transaction cost model, slippage, fill model. Strategy-specific, stored in strategy registry. Accessible from research section of dashboard. | 6.2, 9.8 |
 | 6.2c | **DB Content Viewer** | Browse strategy_registry.sqlite, live_state.sqlite, audit.sqlite. Table viewer with filtering, sorting, search. Quick views for recent orders, fills, signals, drift evaluations. Read-only — no write access from UI. | 6.2 |
-| 6.2d | **Signal-to-Execution Tracker** | Track signal trigger timestamps independent of order submission. Compare theoretical vs actual execution (leverages `src/execution/theoretical_monitor.py`). Signal → order → fill pipeline visualisation with timing and rejection reasons. Fill quality metrics panel (slippage, timing gap). | 6.2, 8.4 |
+| 6.2d | **Signal-to-Execution Tracker** | Track signal trigger timestamps independent of order submission. Compare theoretical vs actual execution. Signal → order → fill pipeline visualisation with timing and rejection reasons. Fill quality metrics panel (slippage, timing gap). | 6.2, 8.4 |
 | 6.2e | **DB Maintenance & Retention Policy** | Retention policies per table: permanent (fills, audit events, incidents), configurable retention (tick debug logs, old gap records). CLI command and/or scheduled task for cleanup. Dashboard shows DB size and last cleanup timestamp. | 6.2 |
 
 ### Phase 7 — AI Generation (Optional, lower priority)
@@ -107,7 +107,7 @@ A feature is specified only after its dependencies are built, unless Adam decide
 | 8.1 | **BaseUniverseStrategy Interface & Universe Backtest Adapter** | `src/strategy/base_universe.py`, `PortfolioTarget` model, `UniverseBacktestAdapter`, registry integration for universe strategies | 1.2, 3.3, 2.2 |
 | 8.2 | **Universe Live Execution Path** | Scheduled-wake rebalance dispatcher, delta computation engine, batch order submission (no brackets), EOD data refresh trigger | 4.4, 4.5, 5.1 |
 | 8.3 | **Portfolio-Level Risk Policy** | Weight-limit risk gate, sector concentration caps, rebalance constraint enforcement, bracket exemption policy | 4.4, 8.2 |
-| 8.4 | **Theoretical Performance Monitor** | `src/execution/theoretical_monitor.py`, `rebalance_cycles` table, system-wide target-vs-actual PnL tracking, CLI `execution-report` subcommand, slippage measurement (bps) | 8.2, 4.4, 5.1 |
+| 8.4 | **Theoretical Performance Monitor** | Removed on 30 December 2026: it was never connected and compared fills with the price limit. The nightly comparison of the dashboard plan (R50, R94) takes its place | 8.2, 4.4, 5.1 |
 
 ### Phase 9 — Pre-Dashboard Enhancements (built before Phase 6 so the dashboard can show them)
 

@@ -17,6 +17,7 @@ from src.execution.universe.universe_scheduler import (
     UniverseRebalanceScheduler,
     _ActiveUniverseStrategy,
 )
+from tests.unit.execution.release_doubles import releases_of
 from tests.unit.execution.universe.doubles import DAY, morning_inputs
 
 
@@ -89,6 +90,7 @@ def _make_scheduler(
         parquet_store=MagicMock(),
         **morning_inputs(),
         kill_switch_event=asyncio.Event(),
+        releases={},
     )
 
 
@@ -126,6 +128,11 @@ def _make_mock_class(name: str = "test_strat") -> type:
     return _MockUniv
 
 
+def _activate(sched: UniverseRebalanceScheduler, cls: type) -> Any:
+    sched._releases = releases_of(cls())
+    return sched._activate_strategy("test_strat")
+
+
 # ── Tests ────────────────────────────────────────────────────────────────────
 
 
@@ -156,7 +163,7 @@ class TestDisabledStrategySkipped:
     def test_disabled_skip(self) -> None:
         sched = _make_scheduler(state_for_strategy="disabled")
         cls = _make_mock_class("test_strat")
-        result = sched._activate_strategy(cls, "test_strat")
+        result = _activate(sched, cls)
         assert result is None
 
 
@@ -166,7 +173,7 @@ class TestPausedStrategySkipped:
     def test_paused_skip(self) -> None:
         sched = _make_scheduler(state_for_strategy="paused")
         cls = _make_mock_class("test_strat")
-        result = sched._activate_strategy(cls, "test_strat")
+        result = _activate(sched, cls)
         assert result is None
 
 
@@ -176,7 +183,7 @@ class TestIsolatedStrategySkipped:
     def test_isolated_skip(self) -> None:
         sched = _make_scheduler(state_for_strategy="isolated")
         cls = _make_mock_class("test_strat")
-        result = sched._activate_strategy(cls, "test_strat")
+        result = _activate(sched, cls)
         assert result is None
 
 
@@ -187,7 +194,7 @@ class TestNameCollisionRefused:
         registry: dict[str, Any] = {"test_strat": MagicMock()}
         sched = _make_scheduler(registry=registry)
         cls = _make_mock_class("test_strat")
-        result = sched._activate_strategy(cls, "test_strat")
+        result = _activate(sched, cls)
         assert result is None
 
 
@@ -200,7 +207,7 @@ class TestMissingCapitalWeight:
             "No weight configured for 'test_strat'"
         )
         cls = _make_mock_class("test_strat")
-        result = sched._activate_strategy(cls, "test_strat")
+        result = _activate(sched, cls)
         assert result is None
 
 
@@ -211,7 +218,7 @@ class TestValidateActivationRaises:
         sched = _make_scheduler()
         sched._capital_allocator.validate_activation.side_effect = ConfigurationError("fail")
         cls = _make_mock_class("test_strat")
-        result = sched._activate_strategy(cls, "test_strat")
+        result = _activate(sched, cls)
         assert result is None
 
 
@@ -221,7 +228,7 @@ class TestSuccessfulActivation:
     def test_success(self) -> None:
         sched = _make_scheduler()
         cls = _make_mock_class("test_strat")
-        result = sched._activate_strategy(cls, "test_strat")
+        result = _activate(sched, cls)
         assert result is not None
         assert result.name == "test_strat"
         assert "test_strat" in sched._active_universe_strategies
@@ -265,7 +272,9 @@ class TestMorningRun:
         assert order == ["b", "a", "c"]
         assert [call.args for call in record.call_args_list] == [("b", DAY), ("c", DAY)]
 
-    def test_paused_and_undue_strategies_do_not_run(self) -> None:
-        states = {"a": "paused", "b": "active", "c": "active"}
-        order, _record = self._run(states, {"a": True, "b": False, "c": True}, {"c": (True, None)})
-        assert order == ["c"]
+    def test_isolated_and_undue_strategies_do_not_run(self) -> None:
+        """A paused one does, because its rebalance may sell. The risk gate refuses its buys."""
+        states = {"a": "isolated", "b": "active", "c": "active", "d": "paused"}
+        due = {"a": True, "b": False, "c": True, "d": True}
+        order, _record = self._run(states, due, {"c": (True, None), "d": (True, None)})
+        assert order == ["c", "d"]

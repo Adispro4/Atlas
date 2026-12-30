@@ -27,7 +27,7 @@ def _short_waits(harness: Harness, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(position_changes, "EXIT_FILL_TIMEOUT_SECONDS", 0.3)
     monkeypatch.setattr(IBKRGateway, "_RTH_BACKOFF_DELAYS", (0.3,))
     harness.set_time("2026-12-29T10:30:00")
-    harness.config["capital"]["strategy_weights"] = {"trend": 1.0}
+    harness.allow_orders()
 
 
 def _price(sim: SimOrder) -> float:

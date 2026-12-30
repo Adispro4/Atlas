@@ -257,10 +257,32 @@ The contract is in `.claude/rules/contracts.md`, sections 2, 4 and 6. Choices ma
 - After a closing rule closes, the strategy is not asked for a new signal that morning. A strategy that wants to turn around sends the opposite signal instead.
 - A position on the side of a new signal with `capital_share` keeps its size. Without this, a price change would add or sell a few shares every day.
 - `sessions_held` counts the sessions since the entry, with the day of the entry as the first. IF live cannot get the sessions of an old position from IBKR, THEN the strategy skips that day with an alert, and its stop-loss and target stay.
-- A paused strategy is not run, so its closing rule does not work either. Task 9 needs "closing yes, entries no" for a release whose shared code changed (R31). The same is to hold for a strategy that the operator paused.
-- `exit_reason` is in `strategy_trades` (live_state version 3) and `order_audit` (added at the start if it is missing). Task 9 adds the release ID to both. The London plan therefore starts at live_state version 4.
+- `exit_reason` is in `strategy_trades` (live_state version 3) and `order_audit` (added at the start if it is missing). Task 9 added the release ID to both, in the same version. The London plan therefore starts at live_state version 4.
 - At a restart the FIFO lots come back from `strategy_trades`. Before, one lot at the average price took their place, so the average price after a partial sale depended on whether Atlas had been restarted.
 - Live refuses a strategy with `extra_symbols` until the dashboard plan has built the live side.
+
+### 5d. Trading releases only (task 9)
+
+`load_releases()` in `src/execution/orchestration/release_loader.py` is the first step of `live.py` after the configuration. Choices made while building:
+
+- `execution.strategies` lists names of releases, single-symbol and universe alike. `live.py` does not start if `instruments`, `universe_strategies` or `strategy_dispatch_modes` are set in the file. The loader fills them from the releases, so the rest of live trading reads them as before.
+- A release that cannot trade is refused with its reason, in the log and as an alert. The others trade. Its positions keep their stop-loss and target.
+- Entries are blocked in one place, gate 1 of `RiskGate`: for a refused name, for a release whose shared code or settings changed, and for a strategy that is not `active`. Closing orders pass.
+- A paused strategy is run like an active one, so its closing rule works, and gate 1 stops its entries. The same holds after a restart. An isolated or disabled strategy is not run (dashboard plan, R97).
+- `strategy_signals`, `order_audit` and `strategy_trades` have a `release_id`. A trade takes the ID of its order, so a stop-loss placed under an older release keeps that one.
+- The validation gate builds a strategy with the parameters of its release. Before, it used none, and refused a strategy whose warm-up depends on a parameter.
+- `research.py download --universe all` and `update --universe all` take the symbols from the releases that trade.
+- Removed: the theoretical monitor with `execution-report` and `rebalance_cycles` (dashboard plan, R92), and the warning about the timing of old backtests.
+
+### 5e. A release over the days it has traded (task 7b)
+
+`research.py replay NAME [--start YYYYMMDD]` runs the release that is in use under that name, in the account of the given configuration. The result is saved like a backtest, under the name of the release, with its ID in `backtest_runs.release_id`. Such a run cannot be promoted, and lists of backtests should leave it out.
+
+- **What it takes from the account:** each row of `strategy_signals` has the strategy's capital, the equity of the account, and why entries were blocked at that moment (`capital`, `account_equity`, `entry_block`, all in audit version 3). So a change of weight, a halving or a pause needs no list of events of its own. The position, its lots and its working stop-loss and target on the first day come from `strategy_trades` and `order_audit`. Closings by the operator or the kill switch are booked at the price they had.
+- `src/core/traded_past.py` reads this, without changing the databases. Code in `src/backtest` gets the result and never opens them.
+- **A day without a run:** if Atlas was off, or the strategy gave no usable answer, the strategy is asked, but nothing is sent. The signal says what it wanted, with the reason `not run live: …`. So one missed day shows as one difference, and not as another position on all days after it.
+- **To compare:** `backtest_signals` with `strategy_signals` by day, strategy and symbol, `backtest_orders` with `order_audit`, `backtest_trades` with `strategy_trades`. `tests/e2e/test_backtest_matches_live.py` does it for every strategy, also from later days.
+- **Limits:** it does not see the other strategies. If two trade the same symbol, a refusal because of the concentration limit is a difference without a fault. Risk limits are those of the configuration now, so a changed limit shows as a difference on the days before the change.
 
 ## 6. Safety
 
@@ -307,9 +329,9 @@ The contract is in `.claude/rules/contracts.md`, sections 2, 4 and 6. Choices ma
 
 **Stage 3: only tested strategies trade**
 
-- [ ] 7b. `[opus]` Run a release over the days it has traded. R42
+- [x] 7b. `[opus]` Run a release over the days it has traded. R42. Design: section 5e
 - [x] 8. `[opus]` `ReleaseStore`, fingerprints, tables, commands `promote`, `recheck`, `retire`. R23, R28, R30, R32, R39, R47
-- [ ] 9. `[opus]` Live side: load releases only, refuse the rest, release ID in the records. R29, R31, R33 to R36
+- [x] 9. `[opus]` Live side: load releases only, refuse the rest, release ID in the records. R29, R31, R33 to R36. Design: section 5d
 - [ ] 10. `[opus]` End to end: backtest, promote, trade on the simulated broker, then one share on paper TWS. Full offline suite, rules, roadmap, review
 
 Tasks 2 to 4 go to Opus although they are research code, because their purpose is to match live trading. The dashboard's research pages can start on the tables of section 5 once task 5 is done.
@@ -335,4 +357,3 @@ A and B were recommended and not changed by Adam.
 - The buy-stop plan and the London plan change some of the same rules. Whichever comes later extends the shared functions, so both sides change together.
 - The same code and settings can still trade differently from the backtest, because live fills, prices and data differ from daily bars. The dashboard's comparison of live and backtest is there to show that.
 - The check protects against mistakes and forgotten edits. Somebody who edits the database and recomputes the fingerprint by hand could still get past it.
-- Until task 9 is done, live still trades any file that is named in `config.yaml`. No strategy should be configured there before that.

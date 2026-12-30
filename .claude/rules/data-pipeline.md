@@ -264,7 +264,7 @@ Run on EVERY higher-timeframe bar emission:
 
 - Daily (`"1 day"`) strategies run once per trading day, before the open, on bars up to the last completed session. No event loop, no live quotes, and never a bar of the current day.
 - Times are US/Eastern and configurable: `daily_wake_time_et` (09:00) and `order_submission_deadline_et` (09:20, at most 09:25).
-- `execution.instruments` gives each strategy its symbol and its `schedule`: `daily` or `weekly`. Weekly means the first session on or after `weekly_rebalance_day` of that week.
+- The release of each strategy gives its symbol and its `schedule`: `daily` or `weekly`. Weekly means the first session on or after `weekly_rebalance_day` of that week.
 - The calendar comes from IBKR: the hours of SPY say whether today is a trading day, and its past sessions (`whatToShow="SCHEDULE"`) say which daily bar must be the newest. No bar for that session: ask again until 5 minutes before the deadline, then send nothing and log CRITICAL.
 - A start between the wake time and the deadline runs at once. After the deadline the run is skipped and reported, never made up later in the day.
 - Every historical and contract request has its own request ID and its own event queue (`broker_requests.py`), so answers cannot be mixed up.

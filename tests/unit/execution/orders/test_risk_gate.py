@@ -53,6 +53,7 @@ def _make_gate(  # noqa: PLR0913
     price_provider: Any = None,
     equity: Decimal | None | str = "not wired",
     halted: bool = False,
+    entry_block: Any = None,
     **config_overrides: Any,
 ) -> RiskGate:
     """Create a RiskGate with sensible defaults for testing."""
@@ -71,6 +72,7 @@ def _make_gate(  # noqa: PLR0913
         price_provider=price_provider,
         equity_provider=None if isinstance(equity, str) else lambda: equity,
         halt_checker=lambda: halted,
+        entry_block=entry_block,
     )
 
 
@@ -530,6 +532,21 @@ class TestExitsAndHalt:
     def test_halt_rejects_opening(self) -> None:
         result = _make_gate(halted=True).evaluate(**_base_kwargs())
         assert (result.gate_number, result.rejection_reason) == (1, "daily_halt_active")
+
+    def test_a_strategy_that_may_not_enter_can_still_close(self) -> None:
+        asked: list[str] = []
+
+        def block(name: str) -> str:
+            asked.append(name)
+            return "the strategy is paused"
+
+        gate, entry = _make_gate(entry_block=block), _base_kwargs()
+        result = gate.evaluate(**entry)
+        assert (result.outcome, result.gate_number) == ("rejected", 1)
+        assert result.rejection_reason == "the strategy is paused"
+        assert asked == [entry["strategy_name"]]
+        assert gate.evaluate(**_base_kwargs(is_exit_order=True)).outcome == "accepted"
+        assert _make_gate(entry_block=lambda _name: None).evaluate(**entry).outcome == "accepted"
 
 
 class TestOrdersBeforeTheOpen:

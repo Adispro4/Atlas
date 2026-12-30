@@ -206,6 +206,7 @@ async def _run_gateway(config: SystemConfig, config_path: Path) -> None:  # noqa
     from src.execution.orchestration.daily_runner import DailyRunner
     from src.execution.orchestration.dispatcher import StrategyDispatcher
     from src.execution.orchestration.drift import DriftMonitor
+    from src.execution.orchestration.release_loader import load_releases
     from src.execution.orchestration.run_window import hold_run_windows
     from src.execution.orchestration.schedule import MorningSchedule
     from src.execution.orders.broker_events import BrokerEventProcessor
@@ -220,7 +221,7 @@ async def _run_gateway(config: SystemConfig, config_path: Path) -> None:  # noqa
     )
     from src.execution.orders.trading_hours import TradingHours
     from src.execution.shutdown import ShutdownManager
-    from src.execution.state.history import EquityRecorder, report_failure
+    from src.execution.state.history import EquityRecorder, TradingTerms, report_failure
     from src.execution.state.reconciliation import BootReconciler, ReconciliationResult
     from src.execution.state.reconnection import watch_reconnections
     from src.execution.state.state import StatePersistence
@@ -228,6 +229,13 @@ async def _run_gateway(config: SystemConfig, config_path: Path) -> None:  # noqa
     from src.gateway.gateway import IBKRGateway
     from src.gateway.order_ids import OrderIdDispenser
     from src.gateway.rate_limiter import AsyncTokenBucketRateLimiter
+
+    try:
+        releases = load_releases(config)
+    except ConfigurationError as exc:
+        logger.critical("Refusing to start: %s", exc, extra=_DOMAIN)
+        sys.exit(1)
+    config = releases.config
 
     janus_queue: janus.Queue[dict] = janus.Queue()
     dispenser = RequestIdDispenser(start_id=FIRST_LIVE_REQUEST_ID)
@@ -271,7 +279,7 @@ async def _run_gateway(config: SystemConfig, config_path: Path) -> None:  # noqa
 
         # ── Feature 4.5: State persistence lifecycle ─────────────────
         ledger = VirtualLedger()
-        async with StatePersistence(context, ledger) as state_persistence:
+        async with StatePersistence(context, ledger, release_ids=releases.ids) as state_persistence:
             # Rehydrate positions from live_state.sqlite (Feature 4.5)
             loaded = state_persistence.rehydrate_positions(ledger)
             logger.info("Rehydrated %d positions from state DB", loaded, extra=_DOMAIN)
@@ -297,6 +305,12 @@ async def _run_gateway(config: SystemConfig, config_path: Path) -> None:  # noqa
                 kill_switch_event=kill_switch_event,
             )
 
+            state_persistence.terms_of = lambda name: TradingTerms(
+                capital=capital_allocator.get_capital_summary(name).allocated,
+                account_equity=capital_allocator.account_equity,
+                entry_block=releases.why_no_entry(name, state_persistence),
+            )
+
             # ── Feature 4.4: Risk Gate (wired into ExecutionManager) ─
             trading_hours = TradingHours()
             requests = BrokerRequests(gateway, context.request_id_dispenser)
@@ -312,6 +326,7 @@ async def _run_gateway(config: SystemConfig, config_path: Path) -> None:  # noqa
                 price_provider=prices,
                 equity_provider=lambda: capital_allocator.account_equity,
                 halt_checker=lambda: daily_breaker.is_halted,
+                entry_block=lambda name: releases.why_no_entry(name, state_persistence),
             )
 
             # ── Feature 9.2: Shared symbol adjustment locks ────────────
@@ -330,6 +345,7 @@ async def _run_gateway(config: SystemConfig, config_path: Path) -> None:  # noqa
                 symbol_adjustment_locks=symbol_adjustment_locks,
                 price_provider=prices,
                 trading_hours=trading_hours,
+                release_ids=releases.ids,
             )
             execution_manager.initialize_audit_db()
             order_events = BrokerEventProcessor(gateway=gateway, execution_manager=execution_manager)
@@ -468,6 +484,7 @@ async def _run_gateway(config: SystemConfig, config_path: Path) -> None:  # noqa
                 equity_provider=equity_provider,
                 kill_switch_event=kill_switch_event,
                 checker=bar_checker,
+                releases=releases.trading,
                 notifier=context.notifier,
             )
             eod_refresh_task = EODRefreshTask(
@@ -475,6 +492,7 @@ async def _run_gateway(config: SystemConfig, config_path: Path) -> None:  # noqa
                 gateway=gateway,
                 parquet_store=parquet_store,
                 kill_switch_event=kill_switch_event,
+                releases=releases.trading,
             )
 
             # ── Feature 5.1: Strategy Dispatcher ─────────────────────
@@ -497,10 +515,12 @@ async def _run_gateway(config: SystemConfig, config_path: Path) -> None:  # noqa
                 state_persistence=state_persistence,
                 gateway=gateway,
                 kill_switch_event=kill_switch_event,
+                releases=releases.trading,
                 capital_allocator=capital_allocator,
                 equity_provider=equity_provider,
                 notifier=context.notifier,
             )
+            await releases.alert(context.notifier)
 
             # ── Feature 5.3: Drift Monitor ──────────────────────────
             drift_monitor = DriftMonitor(  # noqa: F841 — local ref for end-of-session evaluation

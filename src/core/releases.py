@@ -38,6 +38,7 @@ __all__: list[str] = [
     "TestedForm",
     "brackets_of",
     "changes_since",
+    "open_read_only",
     "settings_today",
     "shared_code_hash",
     "trade_settings",
@@ -254,7 +255,7 @@ class ReleaseStore:
         if not self._database.exists():
             return []
         try:
-            with closing(_open_read_only(self._database)) as connection:
+            with closing(open_read_only(self._database)) as connection:
                 return connection.execute(sql, values).fetchall()
         except sqlite3.OperationalError as exc:
             if "no such table" in str(exc):
@@ -395,11 +396,11 @@ def what_is_open(name: str, state_db: Path, audit_db: Path) -> tuple[dict[str, f
     ``ReleaseError`` if that is not possible, because then nobody knows.
     """
     try:
-        with closing(_open_read_only(state_db)) as connection:
+        with closing(open_read_only(state_db)) as connection:
             positions = connection.execute(
                 "SELECT symbol, quantity FROM strategy_positions WHERE strategy_name = ? AND quantity != 0", (name,)
             ).fetchall()
-        with closing(_open_read_only(audit_db)) as connection:
+        with closing(open_read_only(audit_db)) as connection:
             [(orders,)] = connection.execute(
                 "SELECT COUNT(*) FROM order_audit WHERE strategy_name = ? "  # noqa: S608 — only question marks
                 f"AND status IN ({', '.join('?' * len(WORKING_ORDER_STATUSES))})",
@@ -414,7 +415,8 @@ def what_is_open(name: str, state_db: Path, audit_db: Path) -> tuple[dict[str, f
     return dict(positions), orders
 
 
-def _open_read_only(database: Path) -> sqlite3.Connection:
+def open_read_only(database: Path) -> sqlite3.Connection:
+    """A connection that cannot change the database, or create it."""
     return sqlite3.connect(f"{database.resolve().as_uri()}?mode=ro", uri=True, timeout=_TIMEOUT_SECONDS)
 
 

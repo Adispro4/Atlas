@@ -65,6 +65,7 @@ def _load(store: Any, broker: _Broker, symbols: list[str], *, needed: float = 90
         parquet_store=store,
         kill_switch_event=asyncio.Event(),
         **inputs,
+        releases={},
     )
     strategy = _ActiveUniverseStrategy(MagicMock(), "momentum", symbols, "daily", WARMUP, "exempt", None)
     return asyncio.run(scheduler._load_universe_data(strategy, DAY, asyncio.Event()))
@@ -218,7 +219,7 @@ def test_refresh_stores_todays_bar_only_after_the_close(
     """15:00 and 17:00 in New York."""
     time_machine.move_to(pd.Timestamp(f"2026-12-29T{hour}:00Z").to_pydatetime(), tick=False)
     store.write(daily_bars(last=date(2026, 12, 23)), "AAA", "STK", "1 day")
-    task = EODRefreshTask(MagicMock(), MagicMock(), store, asyncio.Event())
+    task = EODRefreshTask(MagicMock(), MagicMock(), store, asyncio.Event(), releases={})
     assert task._missing_duration("AAA", "STK") == "13 D"  # and a week that is known already
     assert task._missing_duration("BBB", "STK") == "1 D"
     bar = dict.fromkeys(("open", "high", "low", "close", "volume"), 100.0)
@@ -228,7 +229,7 @@ def test_refresh_stores_todays_bar_only_after_the_close(
 
 def test_refresh_leaves_a_split_to_the_next_morning(store: ParquetStore) -> None:
     store.write(daily_bars(100.0), "AAA", "STK", "1 day")
-    task = EODRefreshTask(MagicMock(), MagicMock(), store, asyncio.Event())
+    task = EODRefreshTask(MagicMock(), MagicMock(), store, asyncio.Event(), releases={})
     bar = dict.fromkeys(("open", "high", "low", "close", "volume"), 50.0)
     days = pd.bdate_range("2026-12-21", "2026-12-28")
     assert not task._write_bars([bar | {"date": f"{day:%Y%m%d}"} for day in days], "AAA", "STK")

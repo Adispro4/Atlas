@@ -45,7 +45,6 @@ def test_order_queries_read_the_audit_database(tmp_path: Path) -> None:
             _add_order(audit, 4, parent_id=0, status="FILLED")
 
             assert state.get_cancellable_order_ids() == [1, 3]
-            assert state.monitor_query_order_audit("cycle", ("order_id",), entry_only=True) == [(1,), (3,), (4,)]
             assert state.has_rebalance_for_date("s", "2026-12-29")
             assert not state.has_rebalance_for_date("s", "2026-12-28")
 
@@ -60,6 +59,7 @@ def _write_version_1_database(path: Path) -> None:
     _migrate_v0_to_v1(conn)
     conn.execute("CREATE TABLE schema_version (version INTEGER NOT NULL, applied_at TEXT NOT NULL)")
     conn.execute("INSERT INTO schema_version VALUES (1, '2026-12-01T00:00:00+00:00')")
+    conn.execute("CREATE TABLE rebalance_cycles (rebalance_id TEXT PRIMARY KEY)")
     conn.execute(
         "INSERT INTO session_state (id, session_dirty, process_start_time, last_heartbeat_time, trading_mode, "
         "high_water_mark_equity) VALUES (1, 0, 'x', 'x', 'paper', '106001')"
@@ -83,6 +83,8 @@ def test_version_1_database_is_copied_and_migrated(tmp_path: Path, caplog: pytes
             assert state.get_connection().execute("SELECT MAX(version) FROM schema_version").fetchone() == (
                 CURRENT_SCHEMA_VERSION,
             )
+            tables = {name for (name,) in state.get_connection().execute("SELECT name FROM sqlite_master")}
+            assert "rebalance_cycles" not in tables
 
     asyncio.run(run())
     assert "Cleared the stored equity peak 106001" in caplog.text

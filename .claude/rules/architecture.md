@@ -46,8 +46,6 @@ Single codebase, two independent entry points, unified strategy directory. No mi
 - `research.py` MUST NOT establish live TWS connections, submit real orders, or import from `src/gateway/` or `src/execution/`.
 - `live.py` MUST NOT run parameter sweeps, invoke backtest pipelines, or import from `src/backtest/`.
 
-Exception: `src/cli/research/registry_commands.py` and `src/cli/research/data_commands.py` may import `TheoreticalPerformanceMonitor` from `src.execution.theoretical_monitor` for the finalize-cycle and stale-cycle-repair codepaths. This is a read-only, offline access pattern documented in Feature 9A.
-
 ---
 
 ## 2. Project Layout
@@ -112,6 +110,8 @@ project-root/
 | `rebalance.py` | Target weights of a universe strategy to orders, shared in the same way |
 | `bar_checks.py` | Checks on daily bars before a strategy sees them: missing, impossible, large jump, split. Shared by live trading and the strategy backtest |
 | `currency.py` | Exchange rates by day, conversion, and profit split into price and currency. Shared by live trading and the backtest |
+| `releases.py` | Releases: the exact tested form of each strategy, what changed since its test, and what an account holds under its name |
+| `traded_past.py` | What a release did in an account, read for `research.py replay` |
 | `contracts.py` | Unified contract model (Equity, Future, Option, FX) per CT-01 |
 | `logging.py` | Structured logger setup, dual-storage routing (LG-01) |
 | `errors.py` | Custom exception hierarchy, IBKR error classification table (GW-10) |
@@ -163,7 +163,7 @@ project-root/
 | `research/data_commands.py` | Data management commands — download, update, normalize, ingest, reconcile |
 | `research/sweep_commands.py` | Sweep, pipeline, and ad-hoc backtest commands |
 | `research/analysis_commands.py` | Analysis commands — evaluate, report, sensitivity, stress-test, correlation |
-| `research/registry_commands.py` | Registry and execution report commands — set-timing, execution-report |
+| `research/registry_commands.py` | Registry commands — set-timing |
 | `research/advanced_commands.py` | Advanced analysis commands — monte-carlo, walk-forward, trade-analysis, simulate |
 | `research/universe_commands.py` | Universe strategy commands — universe-backtest |
 | `research/strategy_backtest_commands.py` | `strategy-backtest`: arguments, output, stop signals and exit codes |
@@ -211,6 +211,7 @@ Decomposed into 5 cohesive subpackages plus 2 cross-cutting root modules. The ro
 
 | File | Responsibility |
 |------|---------------|
+| `release_loader.py` | Loads the releases named in `execution.strategies`, refuses the rest, says why a strategy opens no positions |
 | `dispatcher.py` | Strategy dispatcher & computation budget enforcement (Phase 5.1) |
 | `schedule.py` | Market calendar from IBKR, morning run times (daily, weekly, monthly) |
 | `daily_runner.py` | Morning run of daily and weekly single-symbol strategies |
@@ -241,8 +242,7 @@ Decomposed into 5 cohesive subpackages plus 2 cross-cutting root modules. The ro
 | File | Responsibility |
 |------|---------------|
 | `shutdown.py` | Graceful shutdown logic (SD-01–SD-05) |
-| `theoretical_monitor.py` | Theoretical performance observer — paper execution tracking (Phase 9B) |
-| `__init__.py` | Public API exports via `__all__` — re-exports all 45 names from subpackages |
+| `__init__.py` | Public API exports via `__all__` — re-exports all 44 names from subpackages |
 
 - Knows about strategies, signals, and orders. Knows nothing about wire protocols.
 - One-way dependency: `src/execution/` → `src/gateway/` (calls gateway to place orders), never the reverse.
@@ -274,6 +274,7 @@ Decomposed into 5 cohesive subpackages plus 2 cross-cutting root modules. The ro
 | `daily_fills.py` | Whether and at what price an order fills on a daily bar, and what it costs. Used by `strategy_backtest.py` |
 | `simulated_account.py` | Positions, trades and equity of `strategy_backtest.py`, in each view currency |
 | `strategy_runs.py` | Runs `strategy_backtest.py` on stored data and saves the run in `strategy_registry.sqlite` (tables `backtest_*`) |
+| `promotion.py` | What a strategy needs before it trades on paper, promotion, recheck and retirement of releases |
 | `sessions.py` | Sessions of the US stock exchanges, from `exchange_calendars` |
 | `portfolio_simulator.py` | RealTest-inspired bar-by-bar portfolio simulation with ranking |
 | `trade_analysis.py` | MAE/MFE trade excursion analysis with entry-factor tagging |
@@ -365,12 +366,12 @@ src/notifications/ ← imported by execution, dashboard
 
 | Database | Location | Accessed By | Purpose |
 |----------|----------|-------------|---------|
-| `strategy_registry.sqlite` | `./research/` | `research.py`, `src/backtest/`. Live trading only reads the accepted jumps | Strategy lineage, backtest metrics, accepted price jumps |
+| `strategy_registry.sqlite` | `./research/` | `research.py`, `src/backtest/`. Live trading only reads the releases and the accepted jumps | Strategy lineage, backtest metrics, releases, accepted price jumps |
 | `live_state.sqlite` | `./data/` | `live.py`, `src/execution/` | Positions, orders, PnL, PermIds |
 | `audit.sqlite` | `./data/` | `live.py`, `src/execution/` | Signal history, fills, risk events |
 | `dashboard.sqlite` | `./data/` | `dashboard.py` | Display settings and the record of actions. Nothing that trades reads it |
 
-- NEVER access `live_state.sqlite` or `audit.sqlite` from backtest code.
+- NEVER access `live_state.sqlite` or `audit.sqlite` from backtest code. Commands of `research.py` read them only through `src/core/releases.py` and `src/core/traded_past.py`, which cannot change them.
 - NEVER share SQLite connections across threads. A transaction belongs to the connection, so a second thread commits or rolls back the first one's writes. Every write to `live_state.sqlite` happens on the event loop, heartbeat and backup included.
 - `order_audit`, `strategy_signals`, `portfolio_equity` and `strategy_equity` are in `audit.sqlite`; positions, trades and session state are in `live_state.sqlite`.
 - New or changed tables need a migration step in `StatePersistence` and an increase of `CURRENT_SCHEMA_VERSION` or `CURRENT_AUDIT_SCHEMA_VERSION`.

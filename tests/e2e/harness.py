@@ -11,7 +11,9 @@ import shutil
 import socket
 import sqlite3
 import textwrap
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime
+from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 import live
@@ -21,21 +23,32 @@ from ibapi.order import Order
 from src.core import waiting
 from src.core.config import load_and_validate_config
 from src.core.contracts import EquityContract
+from src.core.releases import (
+    Release,
+    ReleaseError,
+    ReleaseStore,
+    TestedForm,
+    brackets_of,
+    shared_code_hash,
+    trade_settings,
+)
 from src.execution.orchestration import broker_requests, schedule
 from src.execution.orders.execution import ExecutionManager
 from src.execution.orders.risk import DailyCircuitBreaker
 from src.execution.shutdown import ShutdownManager
 from src.execution.state.reconciliation import BootReconciler
+from src.strategy.parameters import build_strategy
+from src.strategy.validation_gate import load_strategy_source
 from tests.e2e.sim_broker import ET, SimBroker
 
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable
-    from pathlib import Path
 
     import pytest
     import time_machine
 
+    from src.core.config import SystemConfig
     from src.execution.orders.execution import OrderResult
     from src.gateway.gateway import IBKRGateway
     from src.strategy.models import PositionView
@@ -107,6 +120,16 @@ class Scripted(BaseUniverseStrategy):
     def on_fill(self, fill_event):
         pass
 '''
+
+
+@dataclass(frozen=True)
+class _Tested:
+    """A strategy of the test, from which the harness makes a release."""
+
+    source: str
+    symbols: list[str]
+    schedule: str
+    universe: bool = False
 
 
 class Atlas:
@@ -186,9 +209,14 @@ class Atlas:
         price: float | None = None,
         **options: Any,
     ) -> OrderResult:
-        """Ask for a signed position the way the dispatcher does for strategy ``trend``."""
-        assert self.execution_manager is not None
-        return await self.execution_manager.submit_signal(
+        """Ask for a signed position the way the dispatcher does for strategy ``trend``.
+
+        The test needs a strategy of that name, see ``Workspace.allow_orders()``.
+        """
+        manager = self.execution_manager
+        assert manager is not None
+        await self.until(lambda: manager.is_strategy_registered("trend"), "strategy trend to start")
+        return await manager.submit_signal(
             strategy_name="trend",
             signal=signal(target, stop=stop, goal=goal, price=price),
             contract=EquityContract(symbol=symbol),
@@ -224,6 +252,7 @@ class Workspace:
     ) -> None:
         self.folder = folder
         self.plans: dict[str, Callable[..., dict[str, Any]]] = {}
+        self._tested: dict[str, _Tested] = {}
         self.closing_rules: dict[str, Callable[[Any, PositionView], str | None]] = {}
         self.atlas = Atlas()
         self.config: dict[str, Any] = yaml.safe_load((repo_root / REPO_CONFIG).read_text(encoding="utf-8"))
@@ -247,11 +276,7 @@ class Workspace:
         closes: Callable[[Any, PositionView], str | None] | None = None,
     ) -> None:
         """Add a single-symbol strategy whose ``generate_signals`` is *plan*, and *closes* its closing rule."""
-        self._write_strategy(name, _STRATEGY.format(name=name, timeframe=timeframe))
-        self.config["execution"].setdefault("strategies", []).append(name)
-        self.config["execution"].setdefault("instruments", {})[name] = {"symbol": symbol, "schedule": schedule}
-        self.config["capital"]["strategy_weights"][name] = weight
-        self.plans[name] = plan
+        self._add(name, _Tested(_STRATEGY.format(name=name, timeframe=timeframe), [symbol], schedule), plan, weight)
         if closes is not None:
             self.closing_rules[name] = closes
 
@@ -265,23 +290,54 @@ class Workspace:
         weight: float = 1.0,
     ) -> None:
         """Add a universe strategy whose ``generate_portfolio`` is *plan*."""
-        self._write_strategy(name, _UNIVERSE_STRATEGY.format(name=name, symbols=symbols, frequency=frequency))
-        self.config["execution"].setdefault("universe_strategies", []).append(name)
+        source = _UNIVERSE_STRATEGY.format(name=name, symbols=symbols, frequency=frequency)
+        self._add(name, _Tested(source, symbols, frequency, universe=True), plan, weight)
+
+    def allow_orders(self, name: str = "trend", weight: float = 1.0) -> None:
+        """Add a strategy that does not run this week, so that a test can send orders in its name."""
+        self.add_strategy(name, lambda _data: signal(0, side=0, stop=1, goal=1), schedule="weekly", weight=weight)
+
+    def _add(self, name: str, tested: _Tested, plan: Callable[..., dict[str, Any]], weight: float) -> None:
+        path = self.folder / "src/strategy/implementations" / f"{name}.py"
+        path.write_text(textwrap.dedent(tested.source), encoding="utf-8")
+        self.config["execution"].setdefault("strategies", []).append(name)
         self.config["capital"]["strategy_weights"][name] = weight
         self.plans[name] = plan
+        self._tested[name] = tested
 
-    def _write_strategy(self, name: str, source: str) -> None:
-        path = self.folder / "src/strategy/implementations" / f"{name}.py"
-        path.write_text(textwrap.dedent(source), encoding="utf-8")
+    def write_config(self) -> tuple[SystemConfig, Path]:
+        """Write and load the configuration as it is now."""
+        path = self.folder / "config.yaml"
+        path.write_text(yaml.safe_dump(self.config), encoding="utf-8")
+        return load_and_validate_config(path), path
+
+    def releases(self) -> ReleaseStore:
+        """The release database. Every strategy without a release gets one, tested with the settings of now."""
+        config, _path = self.write_config()
+        store = ReleaseStore(Path(config.storage.strategy_registry_db))
+        for name, tested in self._tested.items():
+            try:
+                store.get_id(name)
+            except ReleaseError:
+                store.add(_release(name, tested, config))
+        return store
+
+    def change_code(self, name: str, old: str, new: str, **form_values: Any) -> None:
+        """Replace the release of *name* by one with other code, and other *form_values*."""
+        store = self.releases()
+        release = store.get(name)
+        assert old in release.form.source
+        source = release.form.source.replace(old, new)
+        form = replace(release.form, source=source, code_hash=shared_code_hash(source), **form_values)
+        store.add(replace(release, release_id=f"{release.release_id}-changed", form=form))
 
     # ── Running ──────────────────────────────────────────────────────────
 
     def run(self, script: Callable[[Atlas], Awaitable[None]], *, timeout: float = 20.0) -> int:
         """Run one Atlas process while *script* drives it. Returns the exit code."""
-        path = self.folder / "config.yaml"
         self.config["monitoring"]["api_port"] = _free_port()  # a crashed process may still hold the last one
-        path.write_text(yaml.safe_dump(self.config), encoding="utf-8")
-        config = load_and_validate_config(path)
+        self.releases()
+        config, path = self.write_config()
         self.atlas = Atlas()
 
         async def process() -> None:
@@ -334,7 +390,8 @@ class Workspace:
 
         def register(instance: ExecutionManager, name: str, strategy: Any) -> None:
             method = "generate_portfolio" if hasattr(strategy, "generate_portfolio") else "generate_signals"
-            setattr(strategy, method, self.plans[name])
+            if name in self.plans:  # else its own code decides
+                setattr(strategy, method, self.plans[name])
             if (closes := self.closing_rules.get(name)) is not None:
                 strategy.exit_reason = lambda data: closes(data, strategy.position)
             original_register(instance, name, strategy)
@@ -403,6 +460,25 @@ class Harness(Workspace):
                 assert low >= 0, f"{symbol}: working orders could sell to {low}"
             if at_broker <= 0:
                 assert high <= 0, f"{symbol}: working orders could buy to {high}"
+
+
+def _release(name: str, tested: _Tested, config: SystemConfig) -> Release:
+    source = textwrap.dedent(tested.source)
+    kind = "universe" if tested.universe else "single"
+    form = TestedForm(
+        strategy=name,
+        kind=kind,
+        source=source,
+        parameters=build_strategy(load_strategy_source(source, name)).parameters,
+        symbols=tested.symbols,
+        extra_symbols=[],
+        schedule=tested.schedule,
+        settings=trade_settings(config, kind=kind, schedule=tested.schedule, symbols=tested.symbols),
+        brackets=brackets_of(config, name) if tested.universe else None,
+        code_hash=shared_code_hash(source),
+    )
+    level = "live" if config.ibkr.trading_mode == "live" else "paper"
+    return Release(f"release-{name}", name, form, run_id="run", level=level)
 
 
 def signal(

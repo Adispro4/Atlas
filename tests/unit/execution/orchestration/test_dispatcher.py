@@ -15,7 +15,6 @@ import collections
 import contextlib
 import logging
 import sqlite3
-from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from typing import TYPE_CHECKING
@@ -27,8 +26,6 @@ if TYPE_CHECKING:
 
 import pandas as pd
 import pytest
-from hypothesis import HealthCheck, given, settings
-from hypothesis import strategies as st
 
 from src.core.config import SystemConfig
 from src.core.errors import StateTransitionError
@@ -44,6 +41,7 @@ from src.execution.orchestration.dispatcher import (
     _resolve_dispatch_mode,
     _validate_bar,
 )
+from tests.unit.execution.release_doubles import releases_of
 
 
 # ── Helpers ───────────────────────────────────────────────────────────────────
@@ -796,6 +794,7 @@ def _make_dispatcher(
         state_persistence=mock_sp,
         gateway=mock_gw,
         kill_switch_event=kill_event,
+        releases={},
     )
     return dispatcher, mock_em, mock_sp, mock_gw, kill_event
 
@@ -1140,8 +1139,8 @@ class TestDispatchBarSuccessPath:
         assert active.bars_delivered == 26
 
     def test_non_active_state_skips_dispatch(self) -> None:
-        """Strategy not in 'active' state → dispatch skipped."""
-        dispatcher, mock_em, _, _, _ = _make_dispatcher(strategy_state="paused")
+        """Strategy that was stopped → dispatch skipped. A paused one is asked, in case it wants to close."""
+        dispatcher, mock_em, _, _, _ = _make_dispatcher(strategy_state="isolated")
         active = _make_active()
         bar_close = datetime(2026, 1, 5, 14, 5, 0, tzinfo=UTC)
 
@@ -1152,19 +1151,6 @@ class TestDispatchBarSuccessPath:
 
 
 # ── Feature 5.1: Task 11.2 — Unit tests for strategy activation lifecycle ────
-
-
-@dataclass
-class _MockValidationResult:
-    """Lightweight mock for ValidationResult without importing the real one."""
-
-    is_valid: bool
-    strategy_name: str
-    violations: list = field(default_factory=list)
-
-    @property
-    def has_errors(self) -> bool:
-        return not self.is_valid
 
 
 class _MockStrategy:
@@ -1249,6 +1235,7 @@ def _make_activation_dispatcher(
         state_persistence=mock_sp,
         gateway=mock_gw,
         kill_switch_event=asyncio.Event(),
+        releases={},
     )
 
 
@@ -1277,13 +1264,8 @@ class TestActivateStrategiesOrphan:
             strategy_dispatch_modes={"orphan_strat": "tick"},
         )
 
-        with (
-            caplog.at_level(logging.WARNING, logger="src.execution.orchestration.dispatcher"),
-            patch("src.strategy.validation_gate.validate_strategy_module") as mock_vsm,
-            patch("src.strategy.validation_gate.load_strategy_class") as mock_lsc,
-        ):
-            mock_vsm.return_value = _MockValidationResult(is_valid=True, strategy_name="real_strat")
-            mock_lsc.return_value = lambda: _MockStrategy(name="real_strat")
+        with caplog.at_level(logging.WARNING, logger="src.execution.orchestration.dispatcher"):
+            dispatcher._releases = releases_of(_MockStrategy(name="real_strat"))
             asyncio.run(dispatcher._activate_strategies(_mock_task_group()))
 
         orphan_warnings = [r for r in caplog.records if "orphan_strat" in r.message and "no matching" in r.message]
@@ -1294,20 +1276,15 @@ class TestActivateSingleStrategy:
     """Verify _activate_single_strategy() for various success/failure paths."""
 
     def test_successful_activation(self) -> None:
-        """VG-02 passes, weight exists, no DB entry → strategy activated."""
+        """Release and weight exist, no DB entry → strategy activated."""
         dispatcher = _make_activation_dispatcher(
             strategies=["test_sma"],
             weights={"test_sma": 0.5},
         )
         activated: set[str] = set()
 
-        with (
-            patch("src.strategy.validation_gate.validate_strategy_module") as mock_vsm,
-            patch("src.strategy.validation_gate.load_strategy_class") as mock_lsc,
-        ):
-            mock_vsm.return_value = _MockValidationResult(is_valid=True, strategy_name="test_sma")
-            mock_lsc.return_value = lambda: _MockStrategy(name="test_sma")
-            asyncio.run(dispatcher._activate_single_strategy("test_sma", _mock_task_group(), activated))
+        dispatcher._releases = releases_of(_MockStrategy(name="test_sma"))
+        asyncio.run(dispatcher._activate_single_strategy("test_sma", _mock_task_group(), activated))
 
         assert "test_sma" in dispatcher._active_strategies
         assert "test_sma" in activated
@@ -1315,79 +1292,19 @@ class TestActivateSingleStrategy:
         dispatcher._execution_manager.register_strategy.assert_called_once()
         dispatcher._state_persistence.update_dispatch_mode.assert_called_once()
 
-    def test_vg02_failure_skips(self, caplog: pytest.LogCaptureFixture) -> None:
-        """VG-02 returns errors → strategy skipped, ERROR logged."""
+    def test_a_strategy_without_a_release_is_skipped(self, caplog: pytest.LogCaptureFixture) -> None:
+        """Whatever ``load_releases()`` refused is not there, see ``test_release_loader.py``."""
         dispatcher = _make_activation_dispatcher(
             strategies=["bad_strat"],
             weights={"bad_strat": 0.5},
         )
         activated: set[str] = set()
 
-        with (
-            patch("src.strategy.validation_gate.validate_strategy_module") as mock_vsm,
-            patch("src.strategy.validation_gate.load_strategy_class"),
-            caplog.at_level(logging.ERROR, logger="src.execution.orchestration.dispatcher"),
-        ):
-            mock_vsm.return_value = _MockValidationResult(is_valid=False, strategy_name="bad_strat")
+        with caplog.at_level(logging.ERROR, logger="src.execution.orchestration.dispatcher"):
             asyncio.run(dispatcher._activate_single_strategy("bad_strat", _mock_task_group(), activated))
 
         assert "bad_strat" not in dispatcher._active_strategies
-        assert any("VG-02" in r.message for r in caplog.records)
-
-    def test_file_not_found_skips(self, caplog: pytest.LogCaptureFixture) -> None:
-        """FileNotFoundError from load_strategy_class → skipped."""
-        dispatcher = _make_activation_dispatcher(
-            strategies=["missing"],
-            weights={"missing": 0.5},
-        )
-        activated: set[str] = set()
-
-        with (
-            patch("src.strategy.validation_gate.validate_strategy_module") as mock_vsm,
-            patch("src.strategy.validation_gate.load_strategy_class", side_effect=FileNotFoundError("nope")),
-            caplog.at_level(logging.ERROR, logger="src.execution.orchestration.dispatcher"),
-        ):
-            mock_vsm.return_value = _MockValidationResult(is_valid=True, strategy_name="missing")
-            asyncio.run(dispatcher._activate_single_strategy("missing", _mock_task_group(), activated))
-
-        assert "missing" not in dispatcher._active_strategies
-        assert any("not found" in r.message for r in caplog.records)
-
-    def test_import_error_skips(self, caplog: pytest.LogCaptureFixture) -> None:
-        """ImportError from load_strategy_class → skipped."""
-        dispatcher = _make_activation_dispatcher(
-            strategies=["broken"],
-            weights={"broken": 0.5},
-        )
-        activated: set[str] = set()
-
-        with (
-            patch("src.strategy.validation_gate.validate_strategy_module") as mock_vsm,
-            patch("src.strategy.validation_gate.load_strategy_class", side_effect=ImportError("syntax")),
-            caplog.at_level(logging.ERROR, logger="src.execution.orchestration.dispatcher"),
-        ):
-            mock_vsm.return_value = _MockValidationResult(is_valid=True, strategy_name="broken")
-            asyncio.run(dispatcher._activate_single_strategy("broken", _mock_task_group(), activated))
-
-        assert "broken" not in dispatcher._active_strategies
-
-    def test_type_error_skips(self, caplog: pytest.LogCaptureFixture) -> None:
-        """TypeError from load_strategy_class → skipped."""
-        dispatcher = _make_activation_dispatcher(
-            strategies=["no_base"],
-            weights={"no_base": 0.5},
-        )
-        activated: set[str] = set()
-
-        with (
-            patch("src.strategy.validation_gate.validate_strategy_module") as mock_vsm,
-            patch("src.strategy.validation_gate.load_strategy_class", side_effect=TypeError("no subclass")),
-            caplog.at_level(logging.ERROR, logger="src.execution.orchestration.dispatcher"),
-        ):
-            mock_vsm.return_value = _MockValidationResult(is_valid=True, strategy_name="no_base")
-            asyncio.run(dispatcher._activate_single_strategy("no_base", _mock_task_group(), activated))
-
-        assert "no_base" not in dispatcher._active_strategies
+        assert any("has no release" in r.message for r in caplog.records)
 
     def test_duplicate_name_skips(self, caplog: pytest.LogCaptureFixture) -> None:
         """Second strategy with same name → ERROR, skipped."""
@@ -1397,13 +1314,8 @@ class TestActivateSingleStrategy:
         )
         activated: set[str] = {"test_sma"}  # Already activated
 
-        with (
-            patch("src.strategy.validation_gate.validate_strategy_module") as mock_vsm,
-            patch("src.strategy.validation_gate.load_strategy_class") as mock_lsc,
-            caplog.at_level(logging.ERROR, logger="src.execution.orchestration.dispatcher"),
-        ):
-            mock_vsm.return_value = _MockValidationResult(is_valid=True, strategy_name="test_sma")
-            mock_lsc.return_value = lambda: _MockStrategy(name="test_sma")
+        with caplog.at_level(logging.ERROR, logger="src.execution.orchestration.dispatcher"):
+            dispatcher._releases = releases_of(_MockStrategy(name="test_sma"))
             asyncio.run(dispatcher._activate_single_strategy("test_sma", _mock_task_group(), activated))
 
         # Should not overwrite the existing entry
@@ -1418,13 +1330,8 @@ class TestActivateSingleStrategy:
         )
         activated: set[str] = set()
 
-        with (
-            patch("src.strategy.validation_gate.validate_strategy_module") as mock_vsm,
-            patch("src.strategy.validation_gate.load_strategy_class") as mock_lsc,
-            caplog.at_level(logging.ERROR, logger="src.execution.orchestration.dispatcher"),
-        ):
-            mock_vsm.return_value = _MockValidationResult(is_valid=True, strategy_name="test_sma")
-            mock_lsc.return_value = lambda: _MockStrategy(name="test_sma")
+        with caplog.at_level(logging.ERROR, logger="src.execution.orchestration.dispatcher"):
+            dispatcher._releases = releases_of(_MockStrategy(name="test_sma"))
             asyncio.run(dispatcher._activate_single_strategy("test_sma", _mock_task_group(), activated))
 
         assert "test_sma" not in dispatcher._active_strategies
@@ -1441,13 +1348,8 @@ class TestActivateSingleStrategy:
         )
         activated: set[str] = set()
 
-        with (
-            patch("src.strategy.validation_gate.validate_strategy_module") as mock_vsm,
-            patch("src.strategy.validation_gate.load_strategy_class") as mock_lsc,
-        ):
-            mock_vsm.return_value = _MockValidationResult(is_valid=True, strategy_name="test_sma")
-            mock_lsc.return_value = lambda: _MockStrategy(name="test_sma")
-            asyncio.run(dispatcher._activate_single_strategy("test_sma", _mock_task_group(), activated))
+        dispatcher._releases = releases_of(_MockStrategy(name="test_sma"))
+        asyncio.run(dispatcher._activate_single_strategy("test_sma", _mock_task_group(), activated))
 
         assert "test_sma" not in dispatcher._active_strategies
         dispatcher._execution_manager.register_strategy.assert_not_called()
@@ -1461,13 +1363,8 @@ class TestActivateSingleStrategy:
         )
         activated: set[str] = set()
 
-        with (
-            patch("src.strategy.validation_gate.validate_strategy_module") as mock_vsm,
-            patch("src.strategy.validation_gate.load_strategy_class") as mock_lsc,
-        ):
-            mock_vsm.return_value = _MockValidationResult(is_valid=True, strategy_name="test_sma")
-            mock_lsc.return_value = lambda: _MockStrategy(name="test_sma")
-            asyncio.run(dispatcher._activate_single_strategy("test_sma", _mock_task_group(), activated))
+        dispatcher._releases = releases_of(_MockStrategy(name="test_sma"))
+        asyncio.run(dispatcher._activate_single_strategy("test_sma", _mock_task_group(), activated))
 
         assert "test_sma" in dispatcher._active_strategies
 
@@ -1480,13 +1377,8 @@ class TestActivateSingleStrategy:
         )
         activated: set[str] = set()
 
-        with (
-            patch("src.strategy.validation_gate.validate_strategy_module") as mock_vsm,
-            patch("src.strategy.validation_gate.load_strategy_class") as mock_lsc,
-        ):
-            mock_vsm.return_value = _MockValidationResult(is_valid=True, strategy_name="test_sma")
-            mock_lsc.return_value = lambda: _MockStrategy(name="test_sma")
-            asyncio.run(dispatcher._activate_single_strategy("test_sma", _mock_task_group(), activated))
+        dispatcher._releases = releases_of(_MockStrategy(name="test_sma"))
+        asyncio.run(dispatcher._activate_single_strategy("test_sma", _mock_task_group(), activated))
 
         assert "test_sma" in dispatcher._active_strategies
         dispatcher._state_persistence.activate_strategy.assert_called_once_with("test_sma")
@@ -1499,13 +1391,8 @@ class TestActivateSingleStrategy:
         )
         activated: set[str] = set()
 
-        with (
-            patch("src.strategy.validation_gate.validate_strategy_module") as mock_vsm,
-            patch("src.strategy.validation_gate.load_strategy_class") as mock_lsc,
-        ):
-            mock_vsm.return_value = _MockValidationResult(is_valid=True, strategy_name="test_sma")
-            mock_lsc.return_value = lambda: _MockStrategy(name="test_sma")
-            asyncio.run(dispatcher._activate_single_strategy("test_sma", _mock_task_group(), activated))
+        dispatcher._releases = releases_of(_MockStrategy(name="test_sma"))
+        asyncio.run(dispatcher._activate_single_strategy("test_sma", _mock_task_group(), activated))
 
         dispatcher._state_persistence.update_dispatch_mode.assert_called_once_with("test_sma", "tick")
 
@@ -1582,6 +1469,7 @@ def _make_isolation_dispatcher(
         gateway=mock_gw,
         kill_switch_event=asyncio.Event(),
         notifier=notifier,
+        releases={},
     )
     return dispatcher, mock_sp, mock_em, mock_gw
 
@@ -1784,6 +1672,7 @@ def _make_mode_a_dispatcher(
         state_persistence=mock_sp,
         gateway=mock_gw,
         kill_switch_event=kill_event,
+        releases={},
     )
     return dispatcher, mock_fm, mock_sp, kill_event
 
@@ -2371,6 +2260,7 @@ def _make_run_dispatcher(
         state_persistence=mock_sp,
         gateway=mock_gw,
         kill_switch_event=kill_event,
+        releases={},
     )
     return dispatcher, mock_sp, kill_event, shutdown_event
 
@@ -2814,6 +2704,7 @@ def _make_activation_dispatcher_with_allocator(
         gateway=mock_gw,
         kill_switch_event=kill_switch,
         capital_allocator=allocator,
+        releases={},
     )
 
 
@@ -2846,13 +2737,8 @@ class TestCapitalAllocatorDispatcherIntegration:
         )
         activated: set[str] = set()
 
-        with (
-            patch("src.strategy.validation_gate.validate_strategy_module") as mock_vsm,
-            patch("src.strategy.validation_gate.load_strategy_class") as mock_lsc,
-            caplog.at_level(logging.ERROR, logger="src.execution.orchestration.dispatcher"),
-        ):
-            mock_vsm.return_value = _MockValidationResult(is_valid=True, strategy_name="test_sma")
-            mock_lsc.return_value = lambda: _MockStrategy(name="test_sma")
+        with caplog.at_level(logging.ERROR, logger="src.execution.orchestration.dispatcher"):
+            dispatcher._releases = releases_of(_MockStrategy(name="test_sma"))
             asyncio.run(dispatcher._activate_single_strategy("test_sma", _mock_task_group(), activated))
 
         assert "test_sma" not in dispatcher._active_strategies
@@ -2867,13 +2753,8 @@ class TestCapitalAllocatorDispatcherIntegration:
         )
         activated: set[str] = set()
 
-        with (
-            patch("src.strategy.validation_gate.validate_strategy_module") as mock_vsm,
-            patch("src.strategy.validation_gate.load_strategy_class") as mock_lsc,
-            caplog.at_level(logging.INFO, logger="src.execution.orchestration.dispatcher"),
-        ):
-            mock_vsm.return_value = _MockValidationResult(is_valid=True, strategy_name="test_sma")
-            mock_lsc.return_value = lambda: _MockStrategy(name="test_sma")
+        with caplog.at_level(logging.INFO, logger="src.execution.orchestration.dispatcher"):
+            dispatcher._releases = releases_of(_MockStrategy(name="test_sma"))
             asyncio.run(dispatcher._activate_single_strategy("test_sma", _mock_task_group(), activated))
 
         # Strategy should be in active_strategies (past Step 6 and beyond)
@@ -2887,13 +2768,8 @@ class TestCapitalAllocatorDispatcherIntegration:
         )
         activated: set[str] = set()
 
-        with (
-            patch("src.strategy.validation_gate.validate_strategy_module") as mock_vsm,
-            patch("src.strategy.validation_gate.load_strategy_class") as mock_lsc,
-            caplog.at_level(logging.ERROR, logger="src.execution.orchestration.dispatcher"),
-        ):
-            mock_vsm.return_value = _MockValidationResult(is_valid=True, strategy_name="test_sma")
-            mock_lsc.return_value = lambda: _MockStrategy(name="test_sma")
+        with caplog.at_level(logging.ERROR, logger="src.execution.orchestration.dispatcher"):
+            dispatcher._releases = releases_of(_MockStrategy(name="test_sma"))
             asyncio.run(dispatcher._activate_single_strategy("test_sma", _mock_task_group(), activated))
 
         assert "test_sma" not in dispatcher._active_strategies
@@ -2907,13 +2783,8 @@ class TestCapitalAllocatorDispatcherIntegration:
             equity=Decimal("100000"),
         )
 
-        with (
-            patch("src.strategy.validation_gate.validate_strategy_module") as mock_vsm,
-            patch("src.strategy.validation_gate.load_strategy_class") as mock_lsc,
-            caplog.at_level(logging.WARNING, logger="src.execution.orchestration.capital"),
-        ):
-            mock_vsm.return_value = _MockValidationResult(is_valid=True, strategy_name="test_sma")
-            mock_lsc.return_value = lambda: _MockStrategy(name="test_sma")
+        with caplog.at_level(logging.WARNING, logger="src.execution.orchestration.capital"):
+            dispatcher._releases = releases_of(_MockStrategy(name="test_sma"))
             asyncio.run(dispatcher._activate_strategies(_mock_task_group()))
 
         assert any("orphan_strat" in r.message and "no matching active strategy" in r.message for r in caplog.records)
@@ -2925,13 +2796,8 @@ class TestCapitalAllocatorDispatcherIntegration:
             weights={"test_sma": 0.5, "orphan_strat": 0.3},
         )
 
-        with (
-            patch("src.strategy.validation_gate.validate_strategy_module") as mock_vsm,
-            patch("src.strategy.validation_gate.load_strategy_class") as mock_lsc,
-            caplog.at_level(logging.WARNING, logger="src.execution.orchestration.capital"),
-        ):
-            mock_vsm.return_value = _MockValidationResult(is_valid=True, strategy_name="test_sma")
-            mock_lsc.return_value = lambda: _MockStrategy(name="test_sma")
+        with caplog.at_level(logging.WARNING, logger="src.execution.orchestration.capital"):
+            dispatcher._releases = releases_of(_MockStrategy(name="test_sma"))
             asyncio.run(dispatcher._activate_strategies(_mock_task_group()))
 
         # No orphan warnings from capital module
@@ -2988,6 +2854,7 @@ def _make_dispatcher_with_ranker(
         gateway=mock_gw,
         kill_switch_event=kill_event,
         signal_ranker=mock_ranker,
+        releases={},
     )
     return dispatcher, mock_em, mock_sp, mock_gw, kill_event, mock_ranker
 
@@ -3299,6 +3166,7 @@ class TestDispatcherRankingIntegration:
             gateway=MagicMock(),
             kill_switch_event=asyncio.Event(),
             signal_ranker=mock_ranker,
+            releases={},
         )
         assert dispatcher._signal_ranker is mock_ranker
         assert dispatcher._arrival_counter == 0
@@ -3352,6 +3220,7 @@ class TestDispatcherRankingIntegration:
                 gateway=MagicMock(),
                 kill_switch_event=asyncio.Event(),
                 signal_ranker=mock_ranker,
+                releases={},
             )
 
             active = _make_active()
@@ -3438,170 +3307,3 @@ class TestProperty13Tier2StrategyPriority:
             assert entry_c.arrival_order == 2
 
         asyncio.run(_run())
-
-
-# ---------------------------------------------------------------------------
-# Feature 9.9 — _check_backtest_timing_warning (Layer 3)
-# ---------------------------------------------------------------------------
-
-
-class TestBacktestTimingWarning:
-    """Tests for StrategyDispatcher._check_backtest_timing_warning (Feature 9.9 Layer 3)."""
-
-    def _make_dispatcher_with_config(self, tmp_path: Path) -> StrategyDispatcher:
-        """Build a minimal StrategyDispatcher with a registry DB path."""
-        from src.execution.orchestration.dispatcher import StrategyDispatcher
-
-        db_path = tmp_path / "registry.sqlite"
-        mock_config = MagicMock()
-        mock_config.storage.strategy_registry_db = str(db_path)
-        mock_config.capital.strategy_weights = {}
-        mock_config.execution.dispatch_mode = "tick"
-        mock_config.execution.lifecycle_policy = "market_close"
-        mock_config.execution.time_bound_default_seconds = 30
-
-        dispatcher = StrategyDispatcher.__new__(StrategyDispatcher)
-        dispatcher._config = mock_config
-        return dispatcher
-
-    def _create_registry_db(self, db_path: Path, strategy_name: str, backtest_assumptions: str | None = None) -> None:
-        """Create a registry DB with one strategy row."""
-        from src.backtest.zipline_portfolio_engine import _init_registry_db
-
-        _init_registry_db(db_path)
-        with sqlite3.connect(str(db_path)) as conn:
-            conn.execute(
-                """INSERT OR REPLACE INTO strategies (
-                    strategy_name, source_hash, optimized_parameters,
-                    oos_split_ratio, oos_bar_count, is_bar_count,
-                    timestamp, status, metrics_json, backtest_assumptions
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
-                (strategy_name, "h1", "{}", 0.3, 100, 233, "2026-01-01", "screened", "{}", backtest_assumptions),
-            )
-            conn.commit()
-
-    def test_dispatcher_warns_same_close(self, tmp_path: Path, caplog: pytest.LogCaptureFixture) -> None:
-        """WARNING logged for SAME_CLOSE strategy (AC-8.2)."""
-        db_path = tmp_path / "registry.sqlite"
-        self._create_registry_db(db_path, "sc_strat", '{"execution_timing": "SAME_CLOSE"}')
-
-        dispatcher = self._make_dispatcher_with_config(tmp_path)
-
-        with caplog.at_level(logging.WARNING):
-            dispatcher._check_backtest_timing_warning("sc_strat")
-
-        assert "sc_strat" in caplog.text
-        assert "SAME_CLOSE" in caplog.text
-        assert "next-open" in caplog.text.lower()
-
-    def test_dispatcher_no_warn_next_open(self, tmp_path: Path, caplog: pytest.LogCaptureFixture) -> None:
-        """No timing WARNING for NEXT_OPEN strategies."""
-        db_path = tmp_path / "registry.sqlite"
-        self._create_registry_db(db_path, "no_strat", '{"execution_timing": "NEXT_OPEN"}')
-
-        dispatcher = self._make_dispatcher_with_config(tmp_path)
-
-        with caplog.at_level(logging.WARNING):
-            dispatcher._check_backtest_timing_warning("no_strat")
-
-        assert "SAME_CLOSE" not in caplog.text
-
-    def test_dispatcher_silent_on_null_column(self, tmp_path: Path, caplog: pytest.LogCaptureFixture) -> None:
-        """NULL backtest_assumptions -- no warning, no error (AC-8.4)."""
-        db_path = tmp_path / "registry.sqlite"
-        self._create_registry_db(db_path, "null_strat", None)
-
-        dispatcher = self._make_dispatcher_with_config(tmp_path)
-
-        with caplog.at_level(logging.WARNING):
-            dispatcher._check_backtest_timing_warning("null_strat")
-
-        assert "SAME_CLOSE" not in caplog.text
-
-    def test_dispatcher_silent_on_missing_db(self, tmp_path: Path) -> None:
-        """Non-existent registry path -- no error raised (AC-8.4)."""
-        dispatcher = self._make_dispatcher_with_config(tmp_path)
-        # DB was never created — should not raise
-        dispatcher._check_backtest_timing_warning("any_strat")
-
-    def test_dispatcher_silent_on_malformed_json(self, tmp_path: Path) -> None:
-        """Invalid JSON in backtest_assumptions -- no error (AC-8.4)."""
-        db_path = tmp_path / "registry.sqlite"
-        self._create_registry_db(db_path, "bad_strat", "not valid json")
-
-        dispatcher = self._make_dispatcher_with_config(tmp_path)
-        # Should not raise
-        dispatcher._check_backtest_timing_warning("bad_strat")
-
-    def test_dispatcher_silent_on_no_row(self, tmp_path: Path) -> None:
-        """Strategy not in registry -- no error (AC-8.4)."""
-        from src.backtest.zipline_portfolio_engine import _init_registry_db
-
-        db_path = tmp_path / "registry.sqlite"
-        _init_registry_db(db_path)
-
-        dispatcher = self._make_dispatcher_with_config(tmp_path)
-        # Should not raise — strategy doesn't exist in DB
-        dispatcher._check_backtest_timing_warning("nonexistent")
-
-    def test_dispatcher_does_not_block_activation(self, tmp_path: Path) -> None:
-        """Even if registry raises, activation flow completes (AC-8.3)."""
-        dispatcher = self._make_dispatcher_with_config(tmp_path)
-        # Mock config to point to a path that triggers an error
-        dispatcher._config.storage.strategy_registry_db = str(tmp_path / "bad_dir" / "no.sqlite")
-        # Should not raise
-        dispatcher._check_backtest_timing_warning("any_strat")
-
-
-# ---------------------------------------------------------------------------
-# Feature 9.9 — Property 11: dispatcher warning is non-blocking (Hypothesis)
-# ---------------------------------------------------------------------------
-
-
-@given(
-    ba_value=st.one_of(
-        st.just(None),
-        st.just('{"execution_timing": "SAME_CLOSE"}'),
-        st.just('{"execution_timing": "NEXT_OPEN"}'),
-        st.text(min_size=0, max_size=50),
-    ),
-    db_exists=st.booleans(),
-)
-@settings(
-    max_examples=100,
-    suppress_health_check=[HealthCheck.too_slow, HealthCheck.function_scoped_fixture],
-)
-def test_property_11_dispatcher_warning_non_blocking(
-    ba_value: str | None,
-    db_exists: bool,
-    tmp_path: Path,
-) -> None:
-    """For any registry state, the timing check completes without raising."""
-    from src.execution.orchestration.dispatcher import StrategyDispatcher
-
-    db_path = tmp_path / "registry.sqlite"
-
-    if db_exists:
-        from src.backtest.zipline_portfolio_engine import _init_registry_db
-
-        _init_registry_db(db_path)
-        if ba_value is not None:
-            with sqlite3.connect(str(db_path)) as conn:
-                conn.execute(
-                    """INSERT OR REPLACE INTO strategies (
-                        strategy_name, source_hash, optimized_parameters,
-                        oos_split_ratio, oos_bar_count, is_bar_count,
-                        timestamp, status, metrics_json, backtest_assumptions
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
-                    ("p11_strat", "h1", "{}", 0.3, 100, 233, "2026-01-01", "screened", "{}", ba_value),
-                )
-                conn.commit()
-
-    mock_config = MagicMock()
-    mock_config.storage.strategy_registry_db = str(db_path)
-
-    dispatcher = StrategyDispatcher.__new__(StrategyDispatcher)
-    dispatcher._config = mock_config
-
-    # Must never raise — regardless of DB state, ba_value content, or DB existence
-    dispatcher._check_backtest_timing_warning("p11_strat")

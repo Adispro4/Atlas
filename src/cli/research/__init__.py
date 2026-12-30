@@ -10,7 +10,7 @@ Domain modules (C-24 decomposition):
   - import_commands     — ingest, compare-providers
   - sweep_commands      — sweep, pipeline, backtest (ad-hoc)
   - analysis_commands   — evaluate, report, sensitivity, stress-test, correlation
-  - registry_commands   — set-timing, execution-report
+  - registry_commands   — set-timing
   - advanced_commands   — monte-carlo, walk-forward, trade-analysis, simulate
   - universe_commands   — universe-backtest
 """

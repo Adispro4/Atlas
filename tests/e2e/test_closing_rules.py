@@ -270,23 +270,31 @@ def test_a_share_that_buys_nothing_is_reported(harness: Harness) -> None:
 
 
 @pytest.mark.parametrize(
-    ("old", "new", "message"),
+    ("old", "new", "form_values", "message"),
     [
-        ("unused: int = 1", "length: int", "invalid parameters of Scripted: length"),
+        ("unused: int = 1", "length: int", {}, "parameters of Scripted: length"),
+        ("unused: int = 1", "unused: int = 2", {"parameters": {}}, "its parameters are not those that were tested"),
+        ("return 1", "raise OSError('broken')", {}, "OSError: broken"),
         (
             "def min_warmup",
             "def extra_symbols(self):\n        return ['SPY']\n\n    @property\n    def min_warmup",
-            "SPY",
+            {},
+            "its code names other symbols",
+        ),
+        (
+            "def min_warmup",
+            "def extra_symbols(self):\n        return ['SPY']\n\n    @property\n    def min_warmup",
+            {"extra_symbols": ["SPY"]},
+            "it reads bars of SPY",
         ),
     ],
 )
 def test_a_strategy_that_cannot_run_as_tested_does_not_start(
-    harness: Harness, caplog: pytest.LogCaptureFixture, old: str, new: str, message: str
+    harness: Harness, caplog: pytest.LogCaptureFixture, old: str, new: str, form_values: dict[str, Any], message: str
 ) -> None:
     strategy = _Strategy(LONG)
     _add(harness, strategy)
-    path = harness.folder / "src/strategy/implementations/trend.py"
-    path.write_text(path.read_text(encoding="utf-8").replace(old, new), encoding="utf-8")
+    harness.change_code("trend", old, new, **form_values)
 
     async def script(atlas: Atlas) -> None:
         await atlas.started()

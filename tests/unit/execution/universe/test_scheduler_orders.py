@@ -58,6 +58,7 @@ def _make_scheduler(
         **morning_inputs(),
         kill_switch_event=asyncio.Event(),
         signal_ranker=signal_ranker,
+        releases={},
     )
     return unlimited_capital(scheduler)
 
