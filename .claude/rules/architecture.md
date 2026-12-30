@@ -109,6 +109,7 @@ project-root/
 | `precision.py` | `to_execution_decimal()` and numeric boundary utilities |
 | `order_rules.py` | Prices, size limits, open or exit, and due days: the rules that live trading and the strategy backtest share. Change them here, never in one of the two |
 | `rebalance.py` | Target weights of a universe strategy to orders, shared in the same way |
+| `currency.py` | Exchange rates by day, conversion, and profit split into price and currency. Shared by live trading and the backtest |
 | `contracts.py` | Unified contract model (Equity, Future, Option, FX) per CT-01 |
 | `logging.py` | Structured logger setup, dual-storage routing (LG-01) |
 | `errors.py` | Custom exception hierarchy, IBKR error classification table (GW-10) |
@@ -279,6 +280,7 @@ Decomposed into 5 cohesive subpackages plus 2 cross-cutting root modules. The ro
 | `historical/downloader.py` | IBKR historical data fetcher with pacing (DI-01–DI-08) |
 | `historical/normalizer.py` | Trading hours parsing, gap detection, placeholder insertion |
 | `historical/parquet_store.py` | Parquet read/write, append-and-rename |
+| `historical/exchange_rates.py` | Daily exchange rates from IBKR (`research.py rates`), stored under `CASH/GBP.USD` |
 | `historical/metadata.py` | SQLite metadata index for download state |
 | `historical/download_service.py` | Batch download orchestration |
 | `historical/market_hours.py` | Market hours utilities |

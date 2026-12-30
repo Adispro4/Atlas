@@ -57,6 +57,7 @@ from src.cli.research.data_commands import (
     _cmd_download,
     _cmd_ingest,
     _cmd_normalize,
+    _cmd_rates,
     _cmd_reconcile_metadata,
     _cmd_update,
     _load_and_filter_tracked_contracts,
@@ -103,6 +104,7 @@ __all__: list[str] = [
     "_cmd_monte_carlo",
     "_cmd_normalize",
     "_cmd_pipeline",
+    "_cmd_rates",
     "_cmd_reconcile_metadata",
     "_cmd_report",
     "_cmd_sensitivity",
@@ -172,6 +174,11 @@ def _build_parser() -> argparse.ArgumentParser:
     dl.add_argument("--sec-type", default="STK", choices=["STK", "OPT", "FUT"], help="Security type (default: STK)")
     dl.add_argument("--exchange", default="SMART", type=str, help="Exchange (default: SMART)")
     dl.add_argument("--currency", default="USD", type=str, help="Currency (default: USD)")
+
+    # --- rates subcommand ---
+    rates = subparsers.add_parser("rates", help="Download daily exchange rates from IBKR and keep them up to date")
+    rates.add_argument("--pair", default="GBP.USD", type=str, help="Currency pair as IBKR names it (default: GBP.USD)")
+    rates.add_argument("--start", default="20100101", type=str, help="Start date (YYYYMMDD, default: 20100101)")
 
     # --- update subcommand ---
     up = subparsers.add_parser("update", help="Update all previously downloaded symbols to today")
@@ -571,6 +578,8 @@ def main() -> None:
 
     if args.command == "download":
         sys.exit(_cmd_download(args, config))
+    elif args.command == "rates":
+        sys.exit(_cmd_rates(args, config))
     elif args.command == "update":
         sys.exit(_cmd_update(args, config))
     elif args.command == "normalize":

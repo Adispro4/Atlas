@@ -217,7 +217,7 @@ Capital weights are not part of a release. They change how large the trades are,
 **Stage 1: the backtest**
 
 - [x] 1. `[opus]` Shared rules moved to `src/core/order_rules.py`. R3, R4, R6. Rebalance orders are in `src/core/rebalance.py`
-- [ ] 1b. `[opus]` `src/core/currency.py`: rates, conversion, P&L split, shared with live. Download of the daily rate GBP.USD. R37
+- [x] 1b. `[opus]` `src/core/currency.py`: rates, conversion, P&L split, shared with live. Download of the daily rate GBP.USD. R37 With `research.py rates`
 - [ ] 2. `[opus]` Daily loop for single-symbol strategies. R1 to R6, R8 to R11, R15 to R17
 - [ ] 3. `[opus]` Universe strategies and several strategies at once. R7, R48
 - [ ] 4. `[opus]` Same-as-live test through `live.py`
