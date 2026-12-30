@@ -816,13 +816,16 @@ class _Run:
         order = SimulatedOrder(
             action=action,
             order_type="LMT",
-            good_for="OPG" if price is None and before_open else "DAY",
+            good_for="OPG" if price is None and before_open and self._has_opening_limits(change) else "DAY",
             quantity=abs(quantity),
             limit_price=limit,
             brackets=change.brackets,
         )
         self._check(change, order, limit, rates_of, others)
         self._add_order(change, order)
+
+    def _has_opening_limits(self, change: _Change) -> bool:
+        return MARKETS[self._market_of_symbol[change.position.symbol]].has_opening_limits
 
     @staticmethod
     def _add_order(change: _Change, order: SimulatedOrder) -> None:

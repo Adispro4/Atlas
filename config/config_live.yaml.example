@@ -143,10 +143,11 @@ execution:
     LONDON: {run: "07:15", deadline: "07:45"}   # London time, deadline at most 07:49
   weekly_rebalance_day: 0                     # Weekly strategies: 0 = Monday, or the next session
   # Symbols that are not US stocks. A backtest uses the same entry, so a change here needs "research.py recheck".
+  # Funds of the same index share a group, and an account trades only one of them.
   listings:
-    CSPX: {primary_exchange: LSEETF, currency: USD, market: LONDON}
-    VUAG: {primary_exchange: LSEETF, currency: GBP, market: LONDON, exposure: USD}  # priced in GBP, holds US shares
-    VUSA: {primary_exchange: LSEETF, currency: GBP, market: LONDON, exposure: USD}
+    CSPX: {primary_exchange: LSEETF, currency: USD, market: LONDON, group: SP500}
+    VUAG: {primary_exchange: LSEETF, currency: GBP, market: LONDON, exposure: USD, group: SP500}  # priced in GBP, holds US shares
+    VUSA: {primary_exchange: LSEETF, currency: GBP, market: LONDON, exposure: USD, group: SP500}
 
 # Operator API of this trading process, on 127.0.0.1 only
 monitoring:

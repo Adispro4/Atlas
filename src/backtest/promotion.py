@@ -23,6 +23,7 @@ from src.core.releases import (
     ReleaseStore,
     TestedForm,
     changes_since,
+    same_group,
     settings_today,
     shared_code_hash,
     what_is_open,
@@ -112,6 +113,7 @@ def promote(
     stages.append(Stage("repeated", passed=True, value="identical", mark="identical", text="the same result again"))
     store = ReleaseStore(Path(config.storage.strategy_registry_db))
     _check_takeover(config, store, name, run.form)
+    _check_groups(config, store, name, run.form)
     request = run.request
     item = next(item for item in request["strategies"] if item["name"] == strategy)
     release = Release(
@@ -312,6 +314,29 @@ def _check_takeover(config: SystemConfig, store: ReleaseStore, name: str, form: 
             "Close them first, or use another name with --as"
         )
         raise ReleaseError(msg)
+
+
+def _check_groups(config: SystemConfig, store: ReleaseStore, name: str, form: TestedForm) -> None:
+    """Refuse a second fund that holds the same thing.
+
+    Every position belongs to a release in use, so this covers positions too.
+    """
+    symbols = {"it": form.symbols}
+    for other in store.names():
+        if other != name:
+            try:
+                symbols[other] = store.get(other).form.symbols
+            except ReleaseError:  # damaged, and then it does not trade
+                continue
+    for other, traded in symbols.items():
+        if pair := same_group(form.symbols, traded, config.execution):
+            msg = (
+                f"{pair[0]} holds the same as {pair[1]}, which {other} trades. An account trades only one of them. "
+                f"Test the strategy with {pair[1]}, or retire {other} first"
+                if other != "it"
+                else f"{pair[0]} holds the same as {pair[1]}, and an account trades only one of them"
+            )
+            raise ReleaseError(msg)
 
 
 def _open_in_account(config: SystemConfig, name: str) -> tuple[dict[str, float], int]:

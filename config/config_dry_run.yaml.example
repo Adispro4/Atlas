@@ -149,9 +149,9 @@ execution:
   time_bound_default_seconds: 30
   # Symbols that are not US stocks. A backtest uses the same entry, so a change here needs "research.py recheck".
   listings:
-    CSPX: {primary_exchange: LSEETF, currency: USD, market: LONDON}
-    VUAG: {primary_exchange: LSEETF, currency: GBP, market: LONDON, exposure: USD}  # priced in GBP, holds US shares
-    VUSA: {primary_exchange: LSEETF, currency: GBP, market: LONDON, exposure: USD}
+    CSPX: {primary_exchange: LSEETF, currency: USD, market: LONDON, group: SP500}
+    VUAG: {primary_exchange: LSEETF, currency: GBP, market: LONDON, exposure: USD, group: SP500}  # priced in GBP, holds US shares
+    VUSA: {primary_exchange: LSEETF, currency: GBP, market: LONDON, exposure: USD, group: SP500}
 
 # Operator API of this trading process, on 127.0.0.1 only
 monitoring:

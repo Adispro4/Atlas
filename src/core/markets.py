@@ -33,6 +33,10 @@ class Market:
     """From then on, IBKR's daily bar of the same day no longer changes."""
     latest_deadline: time
     """Exchanges stop taking orders for the opening auction shortly after this."""
+    opening_exit: tuple[str, str]
+    """Order type and time in force of an exit without a price in the opening auction."""
+    has_opening_limits: bool
+    """Whether a limit order can be for the opening auction only."""
     calendar: EquityContract
     """Its hours and past sessions stand for the whole market."""
     exchange_calendar: str
@@ -60,6 +64,8 @@ US = Market(
     closes=time(16, 0),
     bar_final=time(16, 15),
     latest_deadline=time(9, 25),
+    opening_exit=("MKT", "OPG"),
+    has_opening_limits=True,
     calendar=EquityContract(symbol="SPY", primary_exchange="ARCA"),
     exchange_calendar="XNYS",
 )
@@ -71,6 +77,8 @@ LONDON = Market(
     closes=time(16, 30),
     bar_final=time(16, 45),
     latest_deadline=time(7, 49),
+    opening_exit=("MTL", "AUC"),  # what the auction does not fill becomes a limit order at its price
+    has_opening_limits=False,
     calendar=EquityContract(symbol="CSPX", primary_exchange="LSEETF"),
     exchange_calendar="XLON",
 )

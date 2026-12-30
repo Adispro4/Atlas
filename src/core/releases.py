@@ -26,9 +26,9 @@ from src.core.const import WORKING_ORDER_STATUSES
 
 
 if TYPE_CHECKING:
-    from collections.abc import Iterator, Mapping, Sequence
+    from collections.abc import Iterable, Iterator, Mapping, Sequence
 
-    from src.core.config import SystemConfig
+    from src.core.config import ExecutionConfig, SystemConfig
 
 
 __all__: list[str] = [
@@ -39,6 +39,7 @@ __all__: list[str] = [
     "brackets_of",
     "changes_since",
     "open_read_only",
+    "same_group",
     "settings_today",
     "shared_code_hash",
     "trade_settings",
@@ -292,6 +293,20 @@ def trade_settings(config: SystemConfig, *, kind: str, schedule: str, symbols: S
     if kind == "universe":
         settings["execution.min_fresh_data_pct"] = config.execution.min_fresh_data_pct
     return settings
+
+
+def same_group(symbols: Iterable[str], others: Iterable[str], execution: ExecutionConfig) -> tuple[str, str] | None:
+    """The first of *symbols* that holds the same thing as a different one of *others*, and that one."""
+    known = [(other, group) for other in others if (group := execution.listing(other).group) is not None]
+    return next(
+        (
+            (symbol, other)
+            for symbol in symbols
+            for other, group in known
+            if other != symbol and execution.listing(symbol).group == group
+        ),
+        None,
+    )
 
 
 def brackets_of(config: SystemConfig, strategy: str) -> dict[str, Any] | None:

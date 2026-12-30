@@ -69,7 +69,7 @@ All read in the code.
 
 **Orders**
 
-- R8. Prices SHALL be rounded to the step of IBKR's market rule at that price. IF the rule is unknown, THEN no entry SHALL be sent, and exits SHALL use the coarsest step known for that currency.
+- R8. Prices SHALL be rounded to the step of IBKR's market rule at that price. IF the rule is unknown, THEN no entry SHALL be sent. Exits, stops and targets SHALL use a power of ten of at least 1/2,000 of the price, which fits every step of a liquid London fund.
 - R9. A London entry before the open SHALL be a limit order for the day, with the same price rules as in the US: the strategy's price, else 2% from the last close. Stops and targets are attached as today.
 - R10. A London exit before the open SHALL trade at the open, with the order type that task 10 shows to fill. An exit that is not filled is retried as today.
 - R11. The kill switch, flatten, reduce and restoring stops SHALL work for London positions, with hours, step and contract of the listing.
@@ -95,8 +95,8 @@ All read in the code.
 
 **One fund per index** (Adam: only one contract at a time for each instrument)
 
-- R28. Listings that hold the same thing SHALL share a `group`, such as `SP500` for CSPX, VUAG and VUSA. An account trades one symbol of a group, and several strategies may share it. IF a promotion or a start would bring in a second symbol of the group, THEN the strategy SHALL be refused, naming the one that uses the other fund. A position still held in the other fund counts too.
-- R29. As a second guard, the risk gate SHALL refuse an entry into a second symbol of a group. Gate 6 SHALL add up the whole group. Exits always pass. Research may compare all funds of a group.
+- R28. Listings that hold the same thing SHALL share a `group`, such as `SP500` for CSPX, VUAG and VUSA. An account trades one symbol of a group, and several strategies may share it. IF a promotion or a start would bring in a second symbol of the group, THEN the strategy SHALL be refused, naming the one that uses the other fund. A position still held in the other fund belongs to a release in use, which a promotion sees. At a start the gate of R29 holds back entries until it is closed.
+- R29. As a second guard, the risk gate SHALL refuse an entry into a second symbol of a group. Working entries count like positions, so Gate 6 never has a second symbol of the group to add up. Exits always pass. Research may compare all funds of a group.
 
 **Loss limit**
 
@@ -129,8 +129,8 @@ All read in the code.
 ```yaml
 execution:
   markets:
-    US:     {time_zone: America/New_York, run: "09:00", deadline: "09:20"}
-    LONDON: {time_zone: Europe/London,    run: "07:15", deadline: "07:45"}
+    US:     {run: "09:00", deadline: "09:20"}
+    LONDON: {run: "07:15", deadline: "07:45"}
   listings:
     CSPX: {primary_exchange: LSEETF, currency: USD, market: LONDON, group: SP500}
     VUAG: {primary_exchange: LSEETF, currency: GBP, market: LONDON, exposure: USD, group: SP500}
@@ -140,7 +140,7 @@ risk:
   max_currency_exposure_pct: null    # off
 ```
 
-`daily_wake_time_et` and `order_submission_deadline_et` move to `markets.US`. An old config with them is refused with a message that says where they went. The facts of a market that are not settings are constants in code: regular hours, the calendar symbol (SPY, CSPX), when a daily bar is final, and the order type at the open. Latest deadline: 07:49 in London, because [IBKR takes at-auction orders](https://www.interactivebrokers.co.uk/en/index.php?f=15384) only before the market opens and the auction call comes just before 08:00.
+`daily_wake_time_et` and `order_submission_deadline_et` move to `markets.US`. An old config with them is refused with a message that says where they went. The facts of a market that are not settings are constants in `src/core/markets.py`: time zone, regular hours, the calendar symbol (SPY, CSPX), when a daily bar is final, and the order type at the open. Latest deadline: 07:49 in London, because [IBKR takes at-auction orders](https://www.interactivebrokers.co.uk/en/index.php?f=15384) only before the market opens and the auction call comes just before 08:00.
 
 **Where amounts are converted.** Two designs were compared.
 
@@ -184,8 +184,8 @@ risk:
 
 **London**
 
-- [ ] 7. `[opus]` Price steps from market rules. R8. L5
-- [ ] 8. `[opus]` Markets: hours, calendars, run times, one runner per market. Day of the loss limit. R4 to R7, R16. L2, L3, L8, L9
+- [x] 7. `[opus]` Price steps from market rules. R8. L5
+- [x] 8. `[opus]` Markets: hours, calendars, run times, one runner per market. Day of the loss limit. R4 to R7, R16. L2, L3, L8, L9
 - [ ] 8b. `[opus]` Groups at promotion, at start and in the gate. R28, R29. E13
 - [ ] 9. `[opus]` Simulated broker with a London market, E1 to E6
 - [ ] 10. `[opus]` Paper test of orders at the London open, then R9 and R10 with the order type that fills. L6. P1, P2

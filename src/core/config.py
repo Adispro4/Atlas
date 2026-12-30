@@ -614,6 +614,9 @@ class ListingConfig(BaseModel):
     exposure: str | None = Field(default=None, pattern=r"^[A-Z]{3}$")
     """The currency of what a fund holds, if it is not the one it is priced in: VUAG is priced in GBP and holds US shares."""
 
+    group: str | None = Field(default=None, pattern=r"^[A-Z0-9_]{1,32}$")
+    """Shared by listings that hold the same thing, such as all funds of the S&P 500. An account trades only one of them."""
+
     @property
     def exposure_currency(self) -> str:
         """The currency whose moves change the value of the holdings."""

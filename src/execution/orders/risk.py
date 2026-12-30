@@ -32,6 +32,7 @@ from src.core.const import KILL_SWITCH_DIR
 from src.core.markets import US
 from src.core.order_rules import concentration_problem, currency_exposure_problem, largest_size, price_is_acceptable
 from src.core.precision import to_execution_decimal
+from src.core.releases import same_group
 
 
 if TYPE_CHECKING:
@@ -1821,6 +1822,18 @@ class RiskGate:
 
         # ── Gate 6: Portfolio concentration ──────────────────────────
         pending = self.pending_exposure(working_orders, virtual_ledger)
+        if not is_exit_order:
+            taken = {sym for (_, sym), value in pending.items() if value > _ZERO}
+            if virtual_ledger is not None:
+                taken |= virtual_ledger.open_symbols()
+            if pair := same_group([symbol], sorted(taken), self._config.execution):
+                logger.warning(
+                    "Gate 6 REJECT: %s holds the same as %s, which the account already has — strategy=%s",
+                    *pair,
+                    strategy_name,
+                    extra=_DOMAIN,
+                )
+                return GateResult(outcome="rejected", gate_number=6, rejection_reason="other_fund_of_the_group")
         order_notional = current_qty * base_price
         if not is_exit_order and self._equity_provider is not None:
             equity = self._equity_provider()

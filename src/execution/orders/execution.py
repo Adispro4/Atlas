@@ -45,6 +45,7 @@ if TYPE_CHECKING:
 
     from src.core.context import LiveContext
     from src.core.contracts import EquityContract
+    from src.core.markets import Market
     from src.core.order_rules import PriceSteps
     from src.core.types import SymbolPriceProvider
     from src.execution.orders.position_changes import PositionChange, Protection
@@ -1471,6 +1472,9 @@ class ExecutionManager:
             return None
         return OrderResult(status="rejected", rejection_reason=gate_result.rejection_reason, gate_result=gate_result)
 
+    def _market_of(self, symbol: str) -> Market:
+        return self._config.execution.market_of(symbol)
+
     def round_price(self, symbol: str, price: Decimal) -> Decimal:
         """The nearest price that IBKR accepts for *symbol*."""
         return to_tick(price, steps=self._steps(symbol, price))
@@ -1492,8 +1496,9 @@ class ExecutionManager:
         return derived_entry_price(action, change.last_price, collar_pct, self._steps(change.symbol, change.last_price))
 
     def _entry_tif(self, change: PositionChange) -> str:
-        """How long an entry stays good. Without a strategy price it is only for the opening auction."""
-        if change.limit_price is None and self.next_open(change.symbol) is not None:
+        """How long an entry stays good. Without a strategy price it is only for the opening auction, where that exists."""
+        in_auction = change.limit_price is None and self.next_open(change.symbol) is not None
+        if in_auction and self._market_of(change.symbol).has_opening_limits:
             return "OPG"
         return "DAY" if change.timeframe == "1 day" else self._get_tif_for_parent()
 
@@ -1545,7 +1550,7 @@ class ExecutionManager:
         orders, _ = self._construct_single_order(action=action, quantity=quantity, limit_price=limit_price)
         order = orders[0][2]
         if limit_price is None:
-            order.orderType, order.tif = "MKT", "OPG"
+            order.orderType, order.tif = self._market_of(change.symbol).opening_exit
         else:
             order.tif = "DAY"
         opens_other_side = change.target > _ZERO if action == "BUY" else change.target < _ZERO

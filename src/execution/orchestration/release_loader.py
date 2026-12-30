@@ -16,7 +16,7 @@ from typing import TYPE_CHECKING, Any
 from src.core.config import ExecutionConfig
 from src.core.errors import ConfigurationError
 from src.core.markets import MARKETS
-from src.core.releases import ReleaseError, ReleaseStore, why_no_entries
+from src.core.releases import ReleaseError, ReleaseStore, same_group, why_no_entries
 from src.strategy.base_universe import BaseUniverseStrategy
 from src.strategy.parameters import ParameterError, build_strategy
 from src.strategy.validation_gate import load_strategy_source, validate_strategy_source
@@ -126,6 +126,7 @@ def load_releases(config: SystemConfig) -> LoadedReleases:
                 # Also if it is refused below, because its positions have no stop-loss that could be missing.
                 universe.append(name)
             _check_listings(release, config, exchanges)
+            _check_groups(release, config, trading)
             trading[name] = _load(release, store, config)
         except Exception as exc:  # code of a strategy can raise anything, and must not stop the others
             expected = isinstance(exc, ReleaseError | ParameterError)
@@ -152,12 +153,7 @@ def load_releases(config: SystemConfig) -> LoadedReleases:
 
 
 def _check_listings(release: Release, config: SystemConfig, exchanges: dict[str, str]) -> None:
-    """Refuse symbols that Atlas cannot trade, or that would mean two different contracts."""
-    for symbol in [*release.form.symbols, *release.form.extra_symbols]:
-        listing = config.execution.listing(symbol)
-        if listing.market != "US":
-            msg = f"{symbol} is listed in the market {listing.market}, which Atlas cannot trade yet"
-            raise ReleaseError(msg)
+    """Refuse symbols that do not trade together, or that would mean two different contracts."""
     markets = {
         config.execution.market_of(symbol).city for symbol in [*release.form.symbols, *release.form.extra_symbols]
     }
@@ -171,6 +167,17 @@ def _check_listings(release: Release, config: SystemConfig, exchanges: dict[str,
     if known and known != release.primary_exchange:
         msg = f"it trades {symbol} on {release.primary_exchange}, but execution.listings or a strategy before it says {known}"
         raise ReleaseError(msg)
+
+
+def _check_groups(release: Release, config: SystemConfig, trading: dict[str, TradingRelease]) -> None:
+    """Refuse a second fund that holds the same thing. The risk gate looks at the positions."""
+    for name, symbols in {
+        "it": release.form.symbols,
+        **{name: item.release.form.symbols for name, item in trading.items()},
+    }.items():
+        if pair := same_group(release.form.symbols, symbols, config.execution):
+            msg = f"{pair[0]} holds the same as {pair[1]}, which {name} trades. An account trades only one of them"
+            raise ReleaseError(msg)
 
 
 def _load(release: Release, store: ReleaseStore, config: SystemConfig) -> TradingRelease:
