@@ -35,6 +35,8 @@ The dashboard plan replaces them by steps on the live rules (R84 to R86). Until 
 
 - [ ] `rebalance_cycles` (`TheoreticalPerformanceMonitor` is not created in `live.py`; it compares fills with the price limit, so do not connect it as it is), `drift_evaluations` (`DriftMonitor` is never evaluated), `signal_rankings` (`live.py` passes no ranker), `signal_audit` (no writer). Dashboard plan R92.
 
+- [ ] **`research.py update` can join bars from before and after a split.** It downloads new bars only. A large split shows as a jump in the backtest's findings, a small one not. Compare overlapping days with `scale_change()` (`src/core/bar_checks.py`), as the live scheduler does, and download the whole history again. T2.
+
 ## Live path faults (29 December 2026)
 
 Repaired for daily and weekly US stock and ETF strategies: `docs/specs/live-path-wiring/spec.md`.
@@ -43,7 +45,6 @@ Left out of that work:
 
 - [ ] **Isolated and disabled strategies.** After an error the strategy is deregistered, so its closing rule stops. The third isolation disables it, and no code can bring it back. Dashboard plan R97.
 - [ ] **Position differences are handled in three ways**: at a start (only the first strategy with the symbol is corrected, trading goes on), after a reconnection (orders only) and every 30 seconds (shared by position, strategies paused). Dashboard plan R91.
-- [ ] **`PortfolioRiskPolicy` is never created**, so its limits for universe strategies do nothing. Connect it only if the backtest applies the same rules, or remove it.
 - [ ] **Isolations of universe strategies** are counted in memory only, so a restart sets the count to zero.
 - [ ] **Margin** (IBKR `ExcessLiquidity`, requirement RM-05) was never built. Dashboard plan task 23 shows it. A limit on it is needed before futures and short positions.
 
@@ -53,6 +54,8 @@ Left out of that work:
 - [ ] **`signal_audit` is never written.** `configure_logging()` can create it, but `live.py` does not ask for it. Signals are in `strategy_signals` (`src/execution/state/history.py`). Remove the old table and its code.
 - [ ] **Missed mornings leave no signal row** if Atlas was not running or had no trading calendar. Rows exist only for runs that began. A page must report a trading day without rows as missed.
 - [ ] **Intraday strategies, deferred by Adam (29 December 2026).** They need a paid IBKR API data subscription, which Adam will arrange. Then: call `reqMarketDataType` in `live.py`, read delayed tick types on paper, route historical-wake replies per request, prefill warm-up bars in tick mode, and run the end-to-end tests for both dispatch modes. Until then they are refused at activation.
+- [ ] **A split before the open is not noticed until the bars of that day are there.** Orders on the morning of a split still use the old price and quantity, and the ledger, stop-loss and target of a held position stay on the old scale. Boot reconciliation finds the wrong quantity at the next start only. IBKR sends no notice of coming splits through the API that Atlas uses. T2.
+- [ ] **Limits per position, sector and turnover have no effect live.** `live.py` creates neither `PortfolioRiskPolicy` (`risk.portfolio`) nor `SignalRanker` (`ranking`), so these settings are read and ignored. The strategy backtest ignores them too, as it follows live. Connect both in live and in the backtest, or refuse a config that sets them. T2.
 - [ ] **Drift is never evaluated**, and `DriftMonitor._execute_flatten()` empties the ledger without sending an order. Do not connect it as it is. Dashboard plan R73 and R103 replace its calculation and its close step.
 - [ ] **Futures, options and forex** need a contract multiplier and currency in the ledger before they can trade live.
 - [ ] **Built-in strategies cannot trade live.** `sma_crossover` and `rsi_mean_reversion` return a fixed 0 from `generate_signals()`.

@@ -1,0 +1,144 @@
+"""The arithmetic that decides an order's price and size, shared by live trading and the strategy backtest.
+
+``src/execution`` and ``src/backtest`` may not import each other, so a rule
+that both must follow lives here. Every function is pure: no I/O, no clock, no
+logging. Money is ``Decimal``.
+"""
+
+from __future__ import annotations
+
+import math
+from datetime import timedelta
+from decimal import ROUND_DOWN, ROUND_HALF_UP, ROUND_UP, Decimal
+from typing import TYPE_CHECKING
+
+
+if TYPE_CHECKING:
+    from collections.abc import Collection
+    from datetime import date
+
+
+__all__: list[str] = [
+    "affordable_shares",
+    "brackets_fit",
+    "concentration_problem",
+    "derived_entry_price",
+    "exit_goal",
+    "extends_position",
+    "is_due",
+    "largest_size",
+    "new_sessions",
+    "price_is_acceptable",
+    "to_tick",
+    "whole_shares",
+]
+
+_ZERO = Decimal(0)
+_HUNDRED = Decimal(100)
+
+
+# ── Prices ───────────────────────────────────────────────────────────────────
+
+
+def to_tick(price: Decimal, rounding: str = ROUND_HALF_UP) -> Decimal:
+    """Round a US stock price to what IBKR accepts: cents, or hundredths of a cent below $1."""
+    return price.quantize(Decimal("0.01") if price >= 1 else Decimal("0.0001"), rounding=rounding)
+
+
+def derived_entry_price(action: str, last_close: Decimal, collar_pct: Decimal) -> Decimal:
+    """Limit of an entry at the open without a price of its own: at most *collar_pct* worse than the last close.
+
+    See ``docs/design-notes.md`` #30.
+    """
+    collar = last_close * collar_pct / 100
+    if action == "BUY":
+        return to_tick(last_close + collar, ROUND_DOWN)
+    return to_tick(last_close - collar, ROUND_UP)
+
+
+def price_is_acceptable(
+    action: str, limit_price: Decimal, last_price: Decimal, max_ratio: Decimal, *, at_the_open: bool
+) -> bool:
+    """Gate 8: whether a limit is close enough to the last price.
+
+    At the open only a worse price than the last close is limited.
+    """
+    if not at_the_open:
+        deviation = abs(limit_price - last_price)
+    elif action == "BUY":
+        deviation = limit_price - last_price
+    else:
+        deviation = last_price - limit_price
+    return deviation <= last_price * max_ratio
+
+
+def brackets_fit(action: str, entry_price: Decimal, stop: Decimal, target: Decimal) -> bool:
+    """Whether the stop-loss and the target lie on the right sides of the entry."""
+    return stop < entry_price < target if action == "BUY" else target < entry_price < stop
+
+
+# ── Sizes ────────────────────────────────────────────────────────────────────
+
+
+def whole_shares(quantity: Decimal) -> Decimal:
+    """Round a signed quantity towards zero to whole shares."""
+    return quantity.to_integral_value(rounding=ROUND_DOWN)
+
+
+def largest_size(price: Decimal, *, max_shares: Decimal, max_amounts: Collection[Decimal]) -> Decimal:
+    """Gate 5: the most shares that one order may have, before rounding to whole shares."""
+    if price <= _ZERO:
+        return max_shares
+    return min(max_shares, *(amount / price for amount in max_amounts))
+
+
+def concentration_problem(exposure: Decimal, equity: Decimal | None, limit_pct: Decimal) -> str | None:
+    """Gate 6: why this much exposure to one symbol is refused, or ``None``."""
+    if equity is None or equity <= _ZERO:
+        return "equity_unknown"
+    return "concentration_limit" if exposure > equity * limit_pct / _HUNDRED else None
+
+
+def affordable_shares(free_capital: Decimal, price: Decimal) -> Decimal:
+    """The whole shares that free capital pays for."""
+    return Decimal(math.floor(max(free_capital, _ZERO) / price))
+
+
+# ── From the held to the wanted position ─────────────────────────────────────
+
+
+def extends_position(held: Decimal, wanted: Decimal) -> bool:
+    """Whether getting from *held* to *wanted* opens a position or adds to it. Both are signed."""
+    return held * wanted >= _ZERO and abs(wanted) > abs(held)
+
+
+def exit_goal(held: Decimal, wanted: Decimal) -> Decimal:
+    """Where an exit stops: at the smaller position, or at zero before the other side opens."""
+    return wanted if held * wanted > _ZERO else _ZERO
+
+
+# ── Days ─────────────────────────────────────────────────────────────────────
+
+
+def is_due(frequency: str, day: date, *, weekly_day: int, past_sessions: Collection[date]) -> bool:
+    """Whether a strategy with this frequency runs on *day*, which is a trading day.
+
+    Weekly means the first session on or after *weekly_day* of that week
+    (0 = Monday). Monthly means the first session of the month.
+    """
+    if frequency == "daily":
+        return True
+    weekly_first = day - timedelta(days=day.weekday() - weekly_day)
+    first = weekly_first if frequency == "weekly" else day.replace(day=1)
+    return first <= day and not any(first <= session < day for session in past_sessions)
+
+
+def new_sessions(frequency: str, day: date, *, weekly_day: int, past_sessions: Collection[date]) -> list[date]:
+    """Sessions whose bars a strategy sees for the first time on *day*, on which it is due."""
+    if frequency == "daily":
+        return sorted(past_sessions)[-1:]
+    if frequency == "weekly":
+        first = day - timedelta(days=day.weekday() - weekly_day + 7)
+    else:
+        first = (day.replace(day=1) - timedelta(days=1)).replace(day=1)
+    return sorted(session for session in past_sessions if session >= first)

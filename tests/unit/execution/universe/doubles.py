@@ -9,6 +9,8 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pandas as pd
 
+from src.core.bar_checks import BarChecker
+from src.core.config import DataConfig
 from src.execution.orders.prices import PriceBook
 
 
@@ -25,6 +27,7 @@ def morning_inputs(*, past_deadline: bool = False) -> dict[str, Any]:
         "schedule": schedule,
         "requests": MagicMock(daily_bars=AsyncMock(return_value=[])),
         "prices": PriceBook(gateway=MagicMock()),
+        "checker": BarChecker(DataConfig(), frozenset),
         "equity_provider": MagicMock(get_equity=AsyncMock(return_value=Decimal("100000"))),
     }
 

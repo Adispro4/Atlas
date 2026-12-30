@@ -284,7 +284,7 @@ class TestModuleAll:
     """Tests for __all__ exports."""
 
     def test_contains_expected_count(self) -> None:
-        assert len(__all__) == 31
+        assert len(__all__) == 32
 
     def test_contains_expected_names(self) -> None:
         expected = {
@@ -312,6 +312,7 @@ class TestModuleAll:
             "StateCorruptionError",
             "StateError",
             "StateTransitionError",
+            "StrategyBacktestError",
             "StressTestError",
             "SweepConfigurationError",
             "SweepExecutionError",
@@ -353,6 +354,7 @@ class TestModuleAll:
             "StateCorruptionError",
             "StateError",
             "StateTransitionError",
+            "StrategyBacktestError",
             "StressTestError",
             "SweepConfigurationError",
             "SweepExecutionError",

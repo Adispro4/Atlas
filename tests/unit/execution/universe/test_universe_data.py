@@ -54,6 +54,7 @@ def _load(store: Any, broker: _Broker, symbols: list[str], *, needed: float = 90
     inputs = morning_inputs() | {"requests": broker}
     remaining = iter([True] * checks)
     inputs["schedule"].can_retry = lambda: next(remaining, False)
+    inputs["schedule"].new_sessions.return_value = [LAST_SESSION]
     context = MagicMock()
     context.config.execution.min_fresh_data_pct = needed
     scheduler = UniverseRebalanceScheduler(
@@ -96,7 +97,10 @@ def test_new_symbol_gets_its_warm_up_and_todays_bar_is_not_stored(store: Parquet
     broker = _Broker(AAA=daily_bars(100.0, last=DAY, count=80))
     data = _load(store, broker, ["AAA"])
     assert broker.asked == [("AAA", WARMUP + 50)]
-    assert len(data["AAA"]) == 79
+    stored = store.read("AAA", "STK", "1 day")
+    assert stored is not None
+    assert len(stored) == 79
+    assert len(data["AAA"]) == WARMUP + 50  # a backtest hands over the same number
     assert store.read("AAA", "STK", "1 day").index[-1].date() == LAST_SESSION
 
 
@@ -143,6 +147,39 @@ def test_too_short_history_is_left_out(store: ParquetStore) -> None:
     assert list(_load(store, _Broker(), ["AAA", "BBB"], needed=50.0)) == ["BBB"]
 
 
+def test_one_symbol_with_a_jump_stops_the_whole_rebalance(
+    store: ParquetStore, caplog: pytest.LogCaptureFixture
+) -> None:
+    bars = daily_bars(100.0)
+    bars.iloc[-1, :4] = 60.0
+    store.write(bars, "AAA", "STK", "1 day")
+    store.write(daily_bars(), "BBB", "STK", "1 day")
+    assert _load(store, _Broker(), ["AAA", "BBB"], needed=50.0) is None
+    assert "momentum does not rebalance on 2026-12-29: daily bars to check: AAA moved by -40%" in caplog.text
+
+
+def test_placeholders_do_not_count_as_bars(store: ParquetStore) -> None:
+    bars = daily_bars()
+    store.write(bars.assign(synthetic=bars.index == bars.index[-1]), "AAA", "STK", "1 day")
+    assert _load(store, _Broker(), ["AAA"]) is None
+
+
+def test_after_a_split_the_whole_history_is_replaced_and_the_day_skipped(
+    store: ParquetStore, caplog: pytest.LogCaptureFixture
+) -> None:
+    store.write(daily_bars(100.0, last=date(2026, 12, 24), count=40), "AAA", "STK", "1 day")
+    broker = _Broker(AAA=[daily_bars(50.0, count=10), daily_bars(50.0, count=30)])
+    assert _load(store, broker, ["AAA"]) is None
+    assert broker.asked == [("AAA", 5), ("AAA", WARMUP + 50)]
+    assert "AAA are now 0.5 times the stored ones" in caplog.text
+    stored = store.read("AAA", "STK", "1 day")
+    assert stored is not None
+    assert len(stored) == 42
+    assert set(stored["close"]) == {50.0}
+    assert set(stored["volume"]) == {1000.0, 2000.0}  # the oldest bars, which IBKR did not send again, are converted
+    assert "AAA" in _load(store, _Broker(), ["AAA"])
+
+
 @settings(max_examples=60, deadline=None)
 @given(st.data())
 def test_prop_5_freshness_gate(data: st.DataObject) -> None:
@@ -182,8 +219,17 @@ def test_refresh_stores_todays_bar_only_after_the_close(
     time_machine.move_to(pd.Timestamp(f"2026-12-29T{hour}:00Z").to_pydatetime(), tick=False)
     store.write(daily_bars(last=date(2026, 12, 23)), "AAA", "STK", "1 day")
     task = EODRefreshTask(MagicMock(), MagicMock(), store, asyncio.Event())
-    assert task._missing_duration("AAA", "STK") == "6 D"
+    assert task._missing_duration("AAA", "STK") == "13 D"  # and a week that is known already
     assert task._missing_duration("BBB", "STK") == "1 D"
     bar = dict.fromkeys(("open", "high", "low", "close", "volume"), 100.0)
     task._write_bars([bar | {"date": "20261228"}, bar | {"date": "20261229"}], "AAA", "STK")
     assert store.read("AAA", "STK", "1 day").index[-1].date() == (DAY if stored else LAST_SESSION)
+
+
+def test_refresh_leaves_a_split_to_the_next_morning(store: ParquetStore) -> None:
+    store.write(daily_bars(100.0), "AAA", "STK", "1 day")
+    task = EODRefreshTask(MagicMock(), MagicMock(), store, asyncio.Event())
+    bar = dict.fromkeys(("open", "high", "low", "close", "volume"), 50.0)
+    days = pd.bdate_range("2026-12-21", "2026-12-28")
+    assert not task._write_bars([bar | {"date": f"{day:%Y%m%d}"} for day in days], "AAA", "STK")
+    assert set(store.read("AAA", "STK", "1 day")["close"]) == {100.0}

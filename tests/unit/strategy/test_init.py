@@ -219,6 +219,7 @@ def test_package_init_has_no_logic_symbols() -> None:
         "base",
         "base_universe",
         "models",
+        "universe_rules",
         "validation_gate",
     }
     pkg_attrs = set(vars(strategy_pkg).keys())

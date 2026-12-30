@@ -18,7 +18,7 @@ from src.cli.shared import (
     _validate_bar_size,
     _validate_sec_type,
 )
-from src.core.errors import IBKRConnectionError, MarketHoursError
+from src.core.errors import IBKRConnectionError, IBKRError, MarketHoursError
 from src.core.request_ids import RequestIdDispenser
 from src.data.historical.metadata import MetadataIndex
 from src.data.historical.models import ContractSpec, EquitySpec
@@ -302,6 +302,51 @@ def _cmd_download(args: argparse.Namespace, config: SystemConfig) -> int:
                 extra=_DOMAIN,
             )
 
+    return 0
+
+
+def _cmd_rates(args: argparse.Namespace, config: SystemConfig) -> int:
+    """Download the daily exchange rates that are not stored yet. Returns the exit code."""
+    from pydantic import ValidationError
+
+    from src.data.historical.exchange_rates import download_rates
+    from src.data.research_client import ResearchClient
+
+    start = _parse_date(args.start, "--start").date()
+    base, _, quote = args.pair.upper().partition(".")
+    store = ParquetStore(Path(config.storage.historical_data_path).resolve())
+    try:
+        with ResearchClient(config=config.ibkr, request_id_dispenser=RequestIdDispenser(start_id=1000)) as client:
+            download_rates(client, store, (base, quote), start)
+    except ValidationError:
+        logger.error("'%s' is not a currency pair like GBP.USD", args.pair, extra=_DOMAIN)
+        return 1
+    except IBKRError as exc:
+        logger.error("Exchange rates not downloaded: %s", exc, extra=_DOMAIN)
+        return 1
+    return 0
+
+
+def _cmd_accept_jump(args: argparse.Namespace, config: SystemConfig) -> int:
+    """Mark a price jump as real, or take the mark back. Returns the exit code."""
+    import sqlite3
+
+    from src.data.historical.accepted_jumps import accept_jump, withdraw_jump
+
+    day = _parse_date(args.day, "day").date()
+    database = Path(config.storage.strategy_registry_db)
+    try:
+        if args.withdraw:
+            if not withdraw_jump(database, args.symbol, day):
+                logger.error("No jump of %s on %s was marked as real", args.symbol, day, extra=_DOMAIN)
+                return 1
+            logger.info("The jump of %s on %s is no longer marked as real", args.symbol, day, extra=_DOMAIN)
+        else:
+            accept_jump(database, args.symbol, day)
+            logger.info("The jump of %s on %s is marked as real", args.symbol, day, extra=_DOMAIN)
+    except (sqlite3.Error, OSError) as exc:
+        logger.error("Cannot save the mark in %s: %s", database, exc, extra=_DOMAIN)
+        return 1
     return 0
 
 

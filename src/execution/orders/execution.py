@@ -25,7 +25,7 @@ import sqlite3
 from collections import deque
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
-from decimal import ROUND_DOWN, ROUND_HALF_UP, ROUND_UP, Decimal
+from decimal import Decimal
 from typing import TYPE_CHECKING, Any
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
@@ -34,6 +34,7 @@ from pydantic import ValidationError as _PydanticValidationError
 from src.core.const import ORPHAN_STRATEGY_NAME
 from src.core.errors import PrecisionError, StateTransitionError
 from src.core.events import ErrorEvent, ExecDetailsEvent, OrderStatusEvent
+from src.core.order_rules import brackets_fit, derived_entry_price, to_tick, whole_shares
 from src.core.precision import to_execution_decimal
 
 
@@ -639,11 +640,6 @@ _OCA_REDUCE_WITH_BLOCK: int = 2
 """IBKR's one-cancels-all type in which a partial fill of one order reduces the others."""
 
 
-def to_tick(price: Decimal, rounding: str = ROUND_HALF_UP) -> Decimal:
-    """Round a US stock price to what IBKR accepts: cents, or hundredths of a cent below $1."""
-    return price.quantize(Decimal("0.01") if price >= 1 else Decimal("0.0001"), rounding=rounding)
-
-
 @dataclass(frozen=True)
 class AuditedOrder:
     """One of our orders, as recorded in ``order_audit``."""
@@ -1042,7 +1038,7 @@ class ExecutionManager:
             FutureContract,
             OptionContract,
         )
-        from src.execution.orders.position_changes import PositionChange, whole_shares
+        from src.execution.orders.position_changes import PositionChange
         from src.execution.orders.risk import BracketPolicy
         from src.strategy.base import NAME_MAX_LENGTH, NAME_PATTERN, VALID_TIMEFRAMES
         from src.strategy.models import SignalOutput
@@ -1314,10 +1310,8 @@ class ExecutionManager:
             return to_tick(change.limit_price)
         if not change.before_open:
             return to_tick(change.last_price)
-        collar = change.last_price * to_execution_decimal(self._config.risk.entry_collar_pct) / 100
-        if action == "BUY":
-            return to_tick(change.last_price + collar, ROUND_DOWN)
-        return to_tick(change.last_price - collar, ROUND_UP)
+        collar_pct = to_execution_decimal(self._config.risk.entry_collar_pct)
+        return derived_entry_price(action, change.last_price, collar_pct)
 
     def _entry_tif(self, change: PositionChange) -> str:
         """How long an entry stays good. Without a strategy price it is only for the opening auction."""
@@ -1801,19 +1795,15 @@ class ExecutionManager:
             return [], OrderResult(status="validation_error", rejection_reason=reason)
 
         # Validate bracket price relationships
-        if action == "BUY":
-            if sl_decimal >= last_price or tp_decimal <= last_price:
-                reason = (
-                    f"Invalid bracket prices for BUY: "
-                    f"sl={sl_decimal} must be < last_price={last_price} < tp={tp_decimal}"
-                )
-                logger.warning("Bracket validation failed: %s", reason, extra=_DOMAIN)
-                return [], OrderResult(status="rejected", rejection_reason="invalid_bracket_prices")
-        elif action == "SELL" and (sl_decimal <= last_price or tp_decimal >= last_price):
-            reason = (
-                f"Invalid bracket prices for SELL: tp={tp_decimal} must be < last_price={last_price} < sl={sl_decimal}"
+        if not brackets_fit(action, last_price, sl_decimal, tp_decimal):
+            logger.warning(
+                "Bracket validation failed: %s at %s needs it between stop %s and target %s",
+                action,
+                last_price,
+                sl_decimal,
+                tp_decimal,
+                extra=_DOMAIN,
             )
-            logger.warning("Bracket validation failed: %s", reason, extra=_DOMAIN)
             return [], OrderResult(status="rejected", rejection_reason="invalid_bracket_prices")
 
         # Allocate 3 consecutive order IDs atomically

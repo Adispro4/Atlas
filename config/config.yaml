@@ -146,3 +146,5 @@ data:
     - "1 hour"
     - "4 hours"
     - "1 day"
+  max_daily_move_pct: 25                      # A larger move in a day may be wrong data: strategies skip the day
+  max_daily_move_pct_by_symbol: {}            # Other limits for single symbols, such as {TSLA: 40}

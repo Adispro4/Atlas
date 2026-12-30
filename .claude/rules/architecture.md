@@ -107,6 +107,10 @@ project-root/
 | `config.py` | Pydantic config model, YAML loading, validation (CV-01, CV-02) |
 | `const.py` | System-wide constants, enums not tied to a specific module |
 | `precision.py` | `to_execution_decimal()` and numeric boundary utilities |
+| `order_rules.py` | Prices, size limits, open or exit, and due days: the rules that live trading and the strategy backtest share. Change them here, never in one of the two |
+| `rebalance.py` | Target weights of a universe strategy to orders, shared in the same way |
+| `bar_checks.py` | Checks on daily bars before a strategy sees them: missing, impossible, large jump, split. Shared by live trading and the strategy backtest |
+| `currency.py` | Exchange rates by day, conversion, and profit split into price and currency. Shared by live trading and the backtest |
 | `contracts.py` | Unified contract model (Equity, Future, Option, FX) per CT-01 |
 | `logging.py` | Structured logger setup, dual-storage routing (LG-01) |
 | `errors.py` | Custom exception hierarchy, IBKR error classification table (GW-10) |
@@ -126,6 +130,7 @@ project-root/
 |------|---------------|
 | `base.py` | `BaseStrategy` abstract class (BT-01 interface) |
 | `base_universe.py` | `BaseUniverseStrategy` ABC — universe/factor strategy interface (US-01) |
+| `universe_rules.py` | Symbols allowed, and ATR brackets, of universe strategies. Shared by live trading and the strategy backtest |
 | `models.py` | Signal output Pydantic models |
 | `validation_gate.py` | Pydantic structural inspection (VG-01–VG-05) |
 | `implementations/` | Individual strategy `.py` files |
@@ -263,6 +268,9 @@ Decomposed into 5 cohesive subpackages plus 2 cross-cutting root modules. The ro
 | `_types.py` | Internal type aliases for the backtest package |
 | `monte_carlo.py` | Monte Carlo trade/equity simulation with ruin probability |
 | `walk_forward.py` | Walk-forward optimization with sliding IS/OOS windows (BT-08) |
+| `strategy_backtest.py` | Runs strategy classes over daily bars by the rules of live trading (`docs/specs/strategy-backtest/spec.md`) |
+| `daily_fills.py` | Whether and at what price an order fills on a daily bar, and what it costs. Used by `strategy_backtest.py` |
+| `simulated_account.py` | Positions, trades and equity of `strategy_backtest.py`, in each view currency |
 | `portfolio_simulator.py` | RealTest-inspired bar-by-bar portfolio simulation with ranking |
 | `trade_analysis.py` | MAE/MFE trade excursion analysis with entry-factor tagging |
 | `universe_adapter.py` | Universe strategy backtest adapter with turnover tracking (US-10) |
@@ -277,6 +285,8 @@ Decomposed into 5 cohesive subpackages plus 2 cross-cutting root modules. The ro
 | `historical/downloader.py` | IBKR historical data fetcher with pacing (DI-01–DI-08) |
 | `historical/normalizer.py` | Trading hours parsing, gap detection, placeholder insertion |
 | `historical/parquet_store.py` | Parquet read/write, append-and-rename |
+| `historical/accepted_jumps.py` | Price jumps marked as real (`research.py accept-jump`), read by live trading and the backtest |
+| `historical/exchange_rates.py` | Daily exchange rates from IBKR (`research.py rates`), stored under `CASH/GBP.USD` |
 | `historical/metadata.py` | SQLite metadata index for download state |
 | `historical/download_service.py` | Batch download orchestration |
 | `historical/market_hours.py` | Market hours utilities |
@@ -350,7 +360,7 @@ src/notifications/ ← imported by execution, dashboard
 
 | Database | Location | Accessed By | Purpose |
 |----------|----------|-------------|---------|
-| `strategy_registry.sqlite` | `./research/` | `research.py`, `src/backtest/` | Strategy lineage, backtest metrics |
+| `strategy_registry.sqlite` | `./research/` | `research.py`, `src/backtest/`. Live trading only reads the accepted jumps | Strategy lineage, backtest metrics, accepted price jumps |
 | `live_state.sqlite` | `./data/` | `live.py`, `src/execution/` | Positions, orders, PnL, PermIds |
 | `audit.sqlite` | `./data/` | `live.py`, `src/execution/` | Signal history, fills, risk events |
 

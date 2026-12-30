@@ -15,7 +15,6 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import logging
-import math
 import time
 import uuid
 from copy import deepcopy
@@ -29,22 +28,31 @@ from zoneinfo import ZoneInfo
 import numpy as np
 from pydantic import ValidationError as _PydanticValidationError
 
+from src.core.bar_checks import BarFinding, describe, scale_change, usable_bars
+from src.core.const import EXTRA_BARS
 from src.core.errors import ConfigurationError, IBKRConnectionError, IBKRError, PrecisionError, StateTransitionError
-from src.core.precision import to_execution_decimal
+from src.core.order_rules import affordable_shares
+from src.core.rebalance import DeltaOrder as _DeltaOrder
+from src.core.rebalance import RebalanceOrders as _DeltaComputationEngine
 from src.core.waiting import sleep_or_stop, sleep_until
 from src.execution.orchestration import schedule as schedule_module
+from src.strategy.universe_rules import AtrBracket as _BracketConfig
+from src.strategy.universe_rules import atr_bracket_of, atr_bracket_prices, within_universe
 
 
 if TYPE_CHECKING:
+    from collections.abc import Iterable
+
     import pandas as pd
 
+    from src.core.bar_checks import BarChecker
     from src.core.context import LiveContext
     from src.core.types import NotifierProtocol
     from src.data.historical.parquet_store import ParquetStore
     from src.execution.orchestration.broker_requests import BrokerRequests
     from src.execution.orchestration.capital import CapitalAllocator
     from src.execution.orchestration.schedule import MorningSchedule
-    from src.execution.orders.execution import ExecutionManager, OrderResult, VirtualPosition
+    from src.execution.orders.execution import ExecutionManager, OrderResult
     from src.execution.orders.prices import PriceBook
     from src.execution.orders.ranking import SignalRanker
     from src.execution.orders.risk import DrawdownMonitor
@@ -60,9 +68,6 @@ _DOMAIN: dict[str, str] = {"domain": "[STRATEGY.EXEC]"}
 _DATA_DOMAIN: dict[str, str] = {"domain": "[SYSTEM.DATA]"}
 _ZERO: Decimal = Decimal("0")
 """Reusable zero constant for Decimal comparisons and defaults."""
-
-_EXTRA_BARS = 50
-"""Bars downloaded for a new symbol beyond the strategy's warm-up."""
 
 _MAX_DOWNLOADS = 2
 """How often missing bars are asked for once enough symbols are complete."""
@@ -82,27 +87,6 @@ __all__: list[str] = ["EODRefreshTask", "UniverseRebalanceScheduler"]
 
 
 # ─── Internal Dataclasses ────────────────────────────────────────────────────
-
-
-@dataclass(frozen=True)
-class _BracketConfig:
-    """Resolved ATR-bracket parameters for a universe strategy."""
-
-    atr_period: int = 14
-    stop_loss_atr_multiplier: float = 2.0
-    take_profit_atr_multiplier: float = 3.0
-
-
-@dataclass(frozen=True)
-class _DeltaOrder:
-    """A single rebalance delta to submit through the execution manager."""
-
-    symbol: str
-    action: str  # "BUY" or "SELL"
-    quantity: Decimal  # absolute unsigned quantity
-    limit_price: Decimal  # last close
-    rebalance_id: str
-    target: Decimal = _ZERO  # shares to hold afterwards
 
 
 @dataclass
@@ -130,207 +114,13 @@ class _WaitingBuys:
     portfolio_target: PortfolioTarget
 
 
-# ─── Layer 2: Delta Computation Engine ───────────────────────────────────────
-
-
-class _DeltaComputationEngine:
-    """Converts a ``PortfolioTarget`` into a list of ``_DeltaOrder`` deltas.
-
-    Pure static computation — no I/O, no side-effects.  All arithmetic uses
-    ``decimal.Decimal`` per ``tech_constraints.md`` §1 (Money Path).
-    """
-
-    @staticmethod
-    def _build_exit_order(
-        symbol: str,
-        pos: VirtualPosition,
-        snapshot_prices: dict[str, float],
-        rebalance_id: str,
-    ) -> _DeltaOrder | None:
-        """Build a full-exit SELL order for *symbol*, or ``None`` to skip."""
-        current_qty = pos.quantity
-        if current_qty == _ZERO:
-            return None
-
-        abs_qty = abs(current_qty)
-
-        if symbol in snapshot_prices:
-            price_dec = to_execution_decimal(snapshot_prices[symbol])
-        else:
-            logger.warning(
-                "No snapshot price for exit symbol %s — using avg_entry_price %s",
-                symbol,
-                pos.avg_entry_price,
-                extra=_DOMAIN,
-            )
-            price_dec = pos.avg_entry_price
-            if price_dec <= _ZERO:
-                logger.error(
-                    "avg_entry_price for %s is non-positive (%s) — skipping exit",
-                    symbol,
-                    price_dec,
-                    extra=_DOMAIN,
-                )
-                return None
-
-        return _DeltaOrder(
-            symbol=symbol,
-            action="SELL",
-            quantity=abs_qty,
-            limit_price=price_dec,
-            rebalance_id=rebalance_id,
-        )
-
-    @staticmethod
-    def _compute_weighted_delta(
-        symbol: str,
-        weight: float,
-        snapshot_prices: dict[str, float],
-        portfolio_equity: Decimal,
-        current_positions: dict[str, VirtualPosition],
-        rebalance_id: str,
-    ) -> _DeltaOrder | None:
-        """Compute a delta order for *symbol* with a non-zero target weight.
-
-        Returns ``None`` when the symbol should be skipped (missing price,
-        non-positive price, zero delta, or floor-zero quantity).
-        """
-        weight_dec = to_execution_decimal(weight)
-
-        if symbol not in snapshot_prices:
-            logger.error("No snapshot price for %s — skipping", symbol, extra=_DOMAIN)
-            return None
-
-        price_dec = to_execution_decimal(snapshot_prices[symbol])
-        if price_dec <= _ZERO:
-            logger.error(
-                "Snapshot price for %s is non-positive (%s) — skipping",
-                symbol,
-                price_dec,
-                extra=_DOMAIN,
-            )
-            return None
-
-        target_shares = to_execution_decimal(float(math.floor(weight_dec * portfolio_equity / price_dec)))
-        current_qty = current_positions[symbol].quantity if symbol in current_positions else _ZERO
-        delta = target_shares - current_qty
-
-        if delta == _ZERO:
-            logger.debug(
-                "Zero delta for %s (target=%s, current=%s) — skipping",
-                symbol,
-                target_shares,
-                current_qty,
-                extra=_DOMAIN,
-            )
-            return None
-
-        abs_delta = abs(delta)
-        if abs_delta == _ZERO:
-            logger.warning("Floor produced zero quantity for %s — skipping", symbol, extra=_DOMAIN)
-            return None
-
-        action = "BUY" if delta > _ZERO else "SELL"
-        return _DeltaOrder(
-            symbol=symbol,
-            action=action,
-            quantity=abs_delta,
-            limit_price=price_dec,
-            rebalance_id=rebalance_id,
-            target=target_shares,
-        )
-
-    @staticmethod
-    def compute(
-        portfolio_target: PortfolioTarget,
-        snapshot_prices: dict[str, float],
-        portfolio_equity: Decimal,
-        current_positions: dict[str, VirtualPosition],
-        rebalance_id: str,
-    ) -> list[_DeltaOrder]:
-        """Compute rebalance deltas from target weights vs current positions.
-
-        Parameters
-        ----------
-        portfolio_target:
-            Target portfolio output from ``generate_portfolio()``.
-        snapshot_prices:
-            Symbol → last price mapping from snapshot collector.
-        portfolio_equity:
-            Current portfolio equity (Decimal, must be > 0).
-        current_positions:
-            Symbol → ``VirtualPosition`` from virtual ledger.
-        rebalance_id:
-            UUID linking all orders in this rebalance cycle.
-
-        Returns
-        -------
-        list[_DeltaOrder]
-            SELL orders first, then BUY orders (stable within group).
-        """
-        if portfolio_equity <= _ZERO:
-            logger.error(
-                "Portfolio equity is non-positive (%s) — aborting delta computation",
-                portfolio_equity,
-                extra=_DOMAIN,
-            )
-            return []
-
-        sells: list[_DeltaOrder] = []
-        buys: list[_DeltaOrder] = []
-        processed_symbols: set[str] = set()
-
-        for symbol, weight in portfolio_target.positions.items():
-            processed_symbols.add(symbol)
-
-            # Skip zero-weight with no current position.
-            if weight == 0.0 and symbol not in current_positions:
-                continue
-
-            # Full exit for zero-weight with existing position.
-            if weight == 0.0:
-                order = _DeltaComputationEngine._build_exit_order(
-                    symbol,
-                    current_positions[symbol],
-                    snapshot_prices,
-                    rebalance_id,
-                )
-                if order is not None:
-                    sells.append(order)
-                continue
-
-            # Normal weighted position delta.
-            order = _DeltaComputationEngine._compute_weighted_delta(
-                symbol,
-                weight,
-                snapshot_prices,
-                portfolio_equity,
-                current_positions,
-                rebalance_id,
-            )
-            if order is not None:
-                (sells if order.action == "SELL" else buys).append(order)
-
-        # Full-exit SELLs for symbols in ledger but absent from target.
-        for symbol, pos in current_positions.items():
-            if symbol in processed_symbols:
-                continue
-            order = _DeltaComputationEngine._build_exit_order(
-                symbol,
-                pos,
-                snapshot_prices,
-                rebalance_id,
-            )
-            if order is not None:
-                sells.append(order)
-
-        return sells + buys
-
-
 _DAILY_BAR_FINAL_ET = datetime_time(16, 15)
 """From then on, the daily bar of the current day counts as complete."""
 
 _MAX_GAP_DAYS = 365
+
+_OVERLAP_DAYS = 7
+"""Asked for again with the missing days, to see whether IBKR has adjusted the prices for a split."""
 
 
 def _parse_bar_date(text: str) -> datetime | None:
@@ -420,6 +210,17 @@ def _validate_bar(df: pd.DataFrame, symbol: str) -> bool:
         return False
 
     return True
+
+
+def _with_older_bars(stored: pd.DataFrame, received: pd.DataFrame, factor: float) -> pd.DataFrame:
+    """*received*, preceded by the *stored* bars that are older, on the new scale."""
+    import pandas as pd
+
+    older = stored[stored.index < received.index[0]]
+    prices = ["open", "high", "low", "close"]
+    older = older.assign(**{column: older[column] * factor for column in prices}, volume=older["volume"] / factor)
+    synthetic = older["synthetic"].eq(True) if "synthetic" in older.columns else False
+    return pd.concat([older.assign(synthetic=synthetic), received.assign(synthetic=False)])
 
 
 # ─── Layer 3: EODRefreshTask ────────────────────────────────────────────────
@@ -772,12 +573,12 @@ class EODRefreshTask:
             return self._write_bars(bars, symbol, sec_type)
 
     def _missing_duration(self, symbol: str, sec_type: str) -> str:
-        """How far back to ask, so that days without a refresh leave no gap."""
+        """How far back to ask, so that days without a refresh leave no gap and some known days come again."""
         stored = self._parquet_store.read(symbol, sec_type, "1 day")
         if stored is None or stored.empty:
             return "1 D"
         days = (datetime.now(UTC).date() - stored.index[-1].date()).days
-        return f"{min(max(days, 1), _MAX_GAP_DAYS)} D"
+        return f"{min(max(days, 1) + _OVERLAP_DAYS, _MAX_GAP_DAYS)} D"
 
     async def _collect_response(
         self,
@@ -878,6 +679,12 @@ class EODRefreshTask:
         df.index.name = "timestamp"
 
         if not _validate_bar(df, symbol):
+            return False
+
+        stored = self._parquet_store.read(symbol, sec_type, "1 day")
+        if stored is not None and scale_change(stored, df) is not None:
+            # The next morning's run downloads the whole history again and reports the split.
+            logger.warning("EOD refresh: %s looks split, so its new bars are not stored", symbol, extra=_DATA_DOMAIN)
             return False
 
         try:
@@ -1062,6 +869,7 @@ class UniverseRebalanceScheduler:
         prices: PriceBook,
         equity_provider: DrawdownMonitor,
         kill_switch_event: asyncio.Event,
+        checker: BarChecker,
         notifier: NotifierProtocol | None = None,
         portfolio_risk_policy: PortfolioRiskPolicy | None = None,
         theoretical_monitor: TheoreticalPerformanceMonitor | None = None,
@@ -1077,6 +885,9 @@ class UniverseRebalanceScheduler:
         self._prices = prices
         self._equity_provider = equity_provider
         self._kill_switch_event = kill_switch_event
+        self._checker = checker
+        self._splits: dict[tuple[str, date], BarFinding] = {}
+        """Splits by symbol and the morning on which they were noticed."""
         self._notifier = notifier
         self._portfolio_risk_policy = portfolio_risk_policy
         self._theoretical_monitor = theoretical_monitor
@@ -1337,7 +1148,8 @@ class UniverseRebalanceScheduler:
 
         Downloads what is missing and asks again for bars that are late.
         Returns ``None`` if too few symbols have the last close, because the
-        strategy would then rank an incomplete universe.
+        strategy would then rank an incomplete universe, and if the bars of
+        one symbol look wrong.
         """
         symbols, warmup = strategy.universe_symbols, strategy.min_warmup_bars
         needed_pct = self._context.config.execution.min_fresh_data_pct
@@ -1368,61 +1180,86 @@ class UniverseRebalanceScheduler:
                 missing,
                 extra=_DOMAIN,
             )
-        if enough:
+        findings = self._check_bars(strategy, data, day) if enough else []
+        if enough and not findings:
             return data
-        message = (
-            f"Universe strategy {strategy.name} does not rebalance on {day}: only {len(data)} of {len(symbols)} "
-            f"symbols have the close of {self._schedule.last_session}, and it needs {needed_pct:.0f}%"
+        reason = (
+            describe(findings)
+            if findings
+            else f"only {len(data)} of {len(symbols)} symbols have the close of {self._schedule.last_session}, "
+            f"and it needs {needed_pct:.0f}%"
         )
+        message = f"Universe strategy {strategy.name} does not rebalance on {day}: {reason}"
         logger.critical(message, extra=_DOMAIN)
-        self._record(strategy, "missed", reason=message)
+        self._record(strategy, "missed", reason=reason)
         if self._notifier is not None:
             with contextlib.suppress(OSError, RuntimeError, TypeError, AttributeError):
                 await self._notifier.send_alert("CRITICAL", "rebalance_skipped", message, strategy.name)
         return None
 
+    def _check_bars(self, strategy: _ActiveUniverseStrategy, symbols: Iterable[str], day: date) -> list[BarFinding]:
+        """What is wrong with the bars that are new to *strategy*, of the *symbols* that it would rank."""
+        sessions = self._schedule.new_sessions(strategy.rebalance_frequency, day)
+        findings = [self._splits[symbol, day] for symbol in strategy.universe_symbols if (symbol, day) in self._splits]
+        for symbol in symbols:
+            stored = self._parquet_store.read(symbol, "STK", "1 day")
+            if stored is not None:
+                findings += self._checker.findings(symbol, stored, sessions)
+        return findings
+
     def _completed_bars(self, symbol: str, warmup: int, day: date) -> pd.DataFrame | None:
-        """Stored bars before *day*, or ``None`` if they are too few or lack the last session."""
+        """Stored usable bars before *day*, or ``None`` if they are too few or lack the last session."""
         stored = self._parquet_store.read(symbol, "STK", "1 day")
         if stored is None or stored.empty:
             return None
-        bars = stored[stored.index < datetime(day.year, day.month, day.day, tzinfo=UTC)]
+        bars = usable_bars(stored[stored.index < datetime(day.year, day.month, day.day, tzinfo=UTC)])
         if len(bars) < warmup or bars.index[-1].date() != self._schedule.last_session:
             return None
-        close = float(bars["close"].iloc[-1])
-        if not (math.isfinite(close) and close > 0):
-            return None
-        if "synthetic" in bars.columns:  # downloads after the first have no such column
-            bars = bars.assign(synthetic=bars["synthetic"].eq(True))
-        return bars
+        return bars.iloc[-(warmup + EXTRA_BARS) :]  # the same number as in a backtest, however much is stored
 
     async def _download(self, symbols: list[str], warmup: int, day: date, shutdown_event: asyncio.Event) -> None:
-        """Bring the stored daily bars of *symbols* up to date, while there is time before the deadline."""
-        import pandas as pd
+        """Bring the stored daily bars of *symbols* up to date, while there is time before the deadline.
 
-        from src.core.contracts import EquityContract
-
+        If IBKR has adjusted the prices for a split, the whole history is
+        replaced, because old and new bars would be on different scales.
+        """
         for symbol in symbols:
             if not self._schedule.can_retry() or self._kill_switch_event.is_set() or shutdown_event.is_set():
                 return
             stored = self._parquet_store.read(symbol, "STK", "1 day")
-            sessions = warmup + _EXTRA_BARS
+            sessions = warmup + EXTRA_BARS
             if stored is not None and len(stored) >= warmup:
                 sessions = max((day - stored.index[-1].date()).days, 1)
-            try:
-                bars = await self._requests.daily_bars(EquityContract(symbol=symbol).to_ibapi_contract(), sessions)
-            except (IBKRError, TimeoutError) as exc:
-                logger.warning("No daily bars of %s yet: %s", symbol, exc or "no answer", extra=_DATA_DOMAIN)
-                continue
-            frame = pd.DataFrame([bar for bar in bars if bar["timestamp"].date() < day])
-            if frame.empty:
-                continue
-            frame = frame.set_index("timestamp")[["open", "high", "low", "close", "volume"]]
-            if _validate_bar(frame, symbol):
+            frame = await self._request_bars(symbol, sessions, day)
+            if stored is not None and frame is not None and (factor := scale_change(stored, frame)) is not None:
+                text = f"IBKR's prices of {symbol} are now {factor:.4g} times the stored ones, which points to a split"
+                logger.warning("%s. Downloading the whole history again.", text, extra=_DATA_DOMAIN)
+                self._splits[symbol, day] = BarFinding(symbol, frame.index[-1].date(), "split", text)
+                frame = await self._request_bars(symbol, max(len(stored), warmup + EXTRA_BARS), day)
+                if frame is not None:
+                    frame = _with_older_bars(stored, frame, factor)
+            if frame is not None:
                 try:
                     self._parquet_store.write(frame, symbol, "STK", "1 day")
                 except (OSError, ValueError):
                     logger.exception("Could not store the daily bars of %s", symbol, extra=_DATA_DOMAIN)
+
+    async def _request_bars(self, symbol: str, sessions: int, day: date) -> pd.DataFrame | None:
+        """Valid daily bars before *day* from IBKR, or ``None``."""
+        import pandas as pd
+
+        from src.core.contracts import EquityContract
+
+        try:
+            bars = await self._requests.daily_bars(EquityContract(symbol=symbol).to_ibapi_contract(), sessions)
+        except (IBKRError, TimeoutError) as exc:
+            logger.warning("No daily bars of %s yet: %s", symbol, exc or "no answer", extra=_DATA_DOMAIN)
+            return None
+        frame = pd.DataFrame([bar for bar in bars if bar["timestamp"].date() < day])
+        if frame.empty:
+            return None
+        frame = frame.set_index("timestamp")[["open", "high", "low", "close", "volume"]]
+        return frame if _validate_bar(frame, symbol) else None
 
     # ── Signal generation ────────────────────────────────────────────────
 
@@ -1488,28 +1325,7 @@ class UniverseRebalanceScheduler:
             strategy.consecutive_failures += 1
             return None
 
-        # Filter out-of-universe positions.
-        allowed = set(strategy.universe_symbols)
-        filtered: dict[str, float] = {}
-        for sym, weight in target.positions.items():
-            if sym not in allowed:
-                logger.warning(
-                    "Filtered out-of-universe position %s from %s",
-                    sym,
-                    strategy.name,
-                    extra=_DOMAIN,
-                )
-            else:
-                filtered[sym] = weight
-
-        # Build new PortfolioTarget with filtered positions.
-        target = _PortfolioTarget(
-            positions=filtered,
-            confidence=target.confidence,
-            metadata=target.metadata,
-            limit_prices=target.limit_prices,
-        )
-
+        target = within_universe(target, strategy.universe_symbols, strategy.name)
         strategy.consecutive_failures = 0
         logger.info(
             "generate_portfolio() for %s completed in %.3fs — %d positions",
@@ -1591,30 +1407,8 @@ class UniverseRebalanceScheduler:
           (b) Strategy ``bracket_policy`` property
           (c) ``"exempt"`` fallback
         """
-        overrides = self._context.config.execution.universe_bracket_overrides
-
-        if name in overrides:
-            ovr = overrides[name]
-            policy = ovr.bracket_policy
-            if policy == "atr_bracket":
-                config = _BracketConfig(
-                    atr_period=ovr.atr_period,
-                    stop_loss_atr_multiplier=ovr.stop_loss_atr_multiplier,
-                    take_profit_atr_multiplier=ovr.take_profit_atr_multiplier,
-                )
-                return "atr_bracket", config
-            return "exempt", None
-
-        # Strategy property.
-        try:
-            strat_policy = instance.bracket_policy
-        except AttributeError:
-            strat_policy = "exempt"
-
-        if strat_policy == "atr_bracket":
-            return "atr_bracket", _BracketConfig()
-
-        return "exempt", None
+        bracket = atr_bracket_of(instance, name, self._context.config.execution.universe_bracket_overrides)
+        return ("atr_bracket", bracket) if bracket is not None else ("exempt", None)
 
     def _resolve_bracket_policy(
         self,
@@ -1635,56 +1429,8 @@ class UniverseRebalanceScheduler:
         ohlcv_df: Any,
         bracket_config: _BracketConfig,
     ) -> tuple[float, float]:
-        """Compute ATR-based stop-loss and take-profit prices.
-
-        Falls back to sentinel values (0.01) if ATR computation fails.
-        """
-        from src.indicators.core import atr as compute_atr
-
-        try:
-            high = ohlcv_df["high"].values.astype(np.float64)
-            low = ohlcv_df["low"].values.astype(np.float64)
-            close = ohlcv_df["close"].values.astype(np.float64)
-
-            if len(high) < bracket_config.atr_period + 1:
-                logger.warning(
-                    "Insufficient data for ATR on %s (%d bars < %d+1) — using sentinel",
-                    symbol,
-                    len(high),
-                    bracket_config.atr_period,
-                    extra=_DOMAIN,
-                )
-                return 0.01, 0.01
-
-            atr_values = compute_atr(high, low, close, bracket_config.atr_period)
-            latest_atr = float(atr_values[-1])
-
-            if not math.isfinite(latest_atr) or latest_atr <= 0:
-                return 0.01, 0.01
-
-            sl_dist = latest_atr * bracket_config.stop_loss_atr_multiplier
-            tp_dist = latest_atr * bracket_config.take_profit_atr_multiplier
-
-            if action == "BUY":
-                sl = float(to_execution_decimal(price - sl_dist))
-                tp = float(to_execution_decimal(price + tp_dist))
-            else:
-                sl = float(to_execution_decimal(price + sl_dist))
-                tp = float(to_execution_decimal(price - tp_dist))
-
-            # Ensure > 0 for SignalMetadata validation.
-            sl = max(sl, 0.01)
-            tp = max(tp, 0.01)
-            return sl, tp
-
-        except (TypeError, ValueError, IndexError, KeyError, ArithmeticError) as exc:
-            logger.warning(
-                "ATR bracket computation failed for %s: %s — using sentinel",
-                symbol,
-                exc,
-                extra=_DOMAIN,
-            )
-            return 0.01, 0.01
+        """Compute ATR-based stop-loss and take-profit prices."""
+        return atr_bracket_prices(symbol, action, price, ohlcv_df, bracket_config)
 
     # ── Order submission ─────────────────────────────────────────────────
 
@@ -1812,7 +1558,7 @@ class UniverseRebalanceScheduler:
         free = self._capital_allocator.get_capital_summary(
             strategy_name
         ).available - self._execution_manager.reserved_capital(strategy_name, except_symbol=buy.symbol)
-        affordable = Decimal(math.floor(max(free, _ZERO) / buy.limit_price))
+        affordable = affordable_shares(free, buy.limit_price)
         if affordable >= buy.quantity:
             return buy
         logger.info(
@@ -2034,7 +1780,7 @@ class UniverseRebalanceScheduler:
         closes: dict[str, float] = {}
         for symbol, bars in universe_data.items():
             closes[symbol] = float(bars["close"].iloc[-1])
-            self._prices.update(symbol, closes[symbol], bars.index[-1].to_pydatetime())
+            self._prices.update_close(symbol, closes[symbol], bars.index[-1].to_pydatetime())
         await self._refresh_equity()
 
         # (6) Generate portfolio.

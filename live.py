@@ -191,10 +191,12 @@ async def _run_gateway(config: SystemConfig, config_path: Path) -> None:  # noqa
 
     import janus
 
+    from src.core.bar_checks import BarChecker
     from src.core.context import LiveContext
     from src.core.errors import IBKRError
     from src.core.precision import to_execution_decimal
     from src.core.request_ids import RequestIdDispenser
+    from src.data.historical.accepted_jumps import read_accepted_jumps
     from src.data.historical.parquet_store import ParquetStore
     from src.data.live.feed_manager import FeedManager
     from src.execution.orchestration.broker_requests import BrokerRequests
@@ -296,6 +298,8 @@ async def _run_gateway(config: SystemConfig, config_path: Path) -> None:  # noqa
             trading_hours = TradingHours()
             requests = BrokerRequests(gateway, context.request_id_dispenser)
             schedule = MorningSchedule(requests, trading_hours, config.execution)
+            registry = Path(config.storage.strategy_registry_db)
+            bar_checker = BarChecker(config.data, lambda: read_accepted_jumps(registry))
             risk_gate = RiskGate(
                 config=config,
                 rth_checker=trading_hours,
@@ -460,6 +464,7 @@ async def _run_gateway(config: SystemConfig, config_path: Path) -> None:  # noqa
                 prices=prices,
                 equity_provider=equity_provider,
                 kill_switch_event=kill_switch_event,
+                checker=bar_checker,
                 notifier=context.notifier,
             )
             eod_refresh_task = EODRefreshTask(
@@ -477,6 +482,8 @@ async def _run_gateway(config: SystemConfig, config_path: Path) -> None:  # noqa
                 prices=prices,
                 state_persistence=state_persistence,
                 instruments=config.execution.instruments,
+                checker=bar_checker,
+                notifier=context.notifier,
             )
             dispatcher = StrategyDispatcher(
                 daily_runner=daily_runner,

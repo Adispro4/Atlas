@@ -13,6 +13,7 @@ __all__: list[str] = [
     "BAR_PERIOD_SECONDS",
     "BAR_SIZE_MINUTES",
     "DURATION_STR_MAP",
+    "EXTRA_BARS",
     "FIRST_LIVE_REQUEST_ID",
     "KILL_SWITCH_DIR",
     "MAX_DURATION_MAP",
@@ -63,6 +64,9 @@ alphanumeric or underscore characters.  Length enforcement is via
 
 Source: contracts.md §2 — ``[a-z][a-z0-9_]*``, 1-64 chars.
 """
+
+EXTRA_BARS: Final[int] = 50
+"""Daily bars given to a strategy beyond its warm-up, live and in the strategy backtest."""
 
 NAME_MAX_LENGTH: Final[int] = 64
 """Maximum character length for a strategy name (contracts.md §2)."""

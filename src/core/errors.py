@@ -34,6 +34,7 @@ __all__: list[str] = [
     "StateCorruptionError",
     "StateError",
     "StateTransitionError",
+    "StrategyBacktestError",
     "StressTestError",
     "SweepConfigurationError",
     "SweepExecutionError",
@@ -458,6 +459,10 @@ class WalkForwardError(Exception):
     def __init__(self, message: str) -> None:
         self.message: str = message
         super().__init__(message)
+
+
+class StrategyBacktestError(Exception):
+    """A strategy backtest cannot run, or one of its strategies failed."""
 
 
 @dataclass(frozen=True)

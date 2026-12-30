@@ -112,6 +112,18 @@ def test_bracket_fills_in_the_auction_then_target_cancels_stop(broker: SimBroker
     assert client.named("commissionAndFeesReport")[0][0].commissionAndFees == 1.0
 
 
+def test_an_order_for_a_group_that_has_filled_is_rejected(broker: SimBroker) -> None:
+    client = Client().start()
+    contract = broker.contract("AAPL")
+    broker.open_market(AAPL=100.0)
+    client.placeOrder(1, contract, _order("SELL", 10, lmtPrice=99, ocaGroup="pair"))
+    client.placeOrder(2, contract, _order("SELL", 10, "STP", auxPrice=90, ocaGroup="pair"))
+    client.finish()
+    assert broker.position("AAPL") == -10
+    assert broker.working_orders() == []
+    assert [args[2] for args in client.named("error")] == [201]
+
+
 def test_opening_limit_that_misses_is_cancelled_with_its_children(broker: SimBroker) -> None:
     client = Client().start()
     _bracket(client, broker)
