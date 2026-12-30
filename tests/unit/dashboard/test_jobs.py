@@ -133,6 +133,17 @@ def test_a_job_that_fails_says_why(queue: JobQueue, arguments: tuple[str, ...], 
     assert error in done.error
 
 
+def test_the_reason_is_kept_when_a_job_ends_before_it_was_read(queue: JobQueue) -> None:
+    """A fast failure: its "failed" line and its end are seen in the same round of the queue."""
+    number = add(queue, "failed-event")
+    queue.tick()
+    queue._processes[number].wait(timeout=30)
+    queue.tick()
+
+    assert job(queue, number).status is JobStatus.FAILED
+    assert job(queue, number).error == "--start is required"
+
+
 def test_a_killed_process_is_failed_with_its_last_lines(queue: JobQueue, tmp_path: Path) -> None:
     number = add(queue, "wait", str(tmp_path / "never"))
     until_said(queue, number, "waiting")

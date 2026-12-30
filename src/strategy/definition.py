@@ -425,10 +425,13 @@ def problems_of(error: ValidationError) -> list[dict[str, str]]:
     for item in error.errors():
         # The type of a component stands in the path behind its field, which the form does not need.
         path: list[str] = []
+        after_type = False  # what follows a type is a field of it, also if it is called the same, such as "percent"
         for step in item["loc"]:
-            if (step in types and path) or (path == ["definition"] and step in {"single", "ranked"}):
-                continue
-            path.append(str(step))
+            after_type = not after_type and (
+                (step in types and bool(path)) or (path == ["definition"] and step in {"single", "ranked"})
+            )
+            if not after_type:
+                path.append(str(step))
         text = item["msg"].removeprefix("Value error, ")
         if item["type"] == "missing":
             text = "this is missing"

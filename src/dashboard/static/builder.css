@@ -26,41 +26,91 @@
 #builder-words p { overflow-wrap: anywhere; }
 #rule-preview:empty { display: none; }
 
-.fields-grid { display: flex; flex-wrap: wrap; align-items: flex-start; gap: var(--space) calc(var(--space) * 2); min-width: 0; }
-.item { display: flex; flex-direction: column; gap: 2px; min-width: 0; max-width: 100%; margin: 0; padding: 0; border: 0; }
-.item-wide { flex: 1 1 100%; }
-.item > label, .item > legend { padding: 0; font-weight: 600; font-size: 12px; }
-.item > small { color: var(--muted); font-size: 12px; max-width: 70ch; }
-.item > button { align-self: flex-start; }
+/* A field is its label and its control beside each other, with what is wrong below. */
+.item { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 6px; min-width: 0; max-width: 100%; margin: 0; padding: 0; }
+.item > label, .item-title { padding: 0; font-weight: 600; font-size: 12px; }
 .item input[type="text"], .item select, .item textarea, #wish-dialog input, #wish-dialog textarea {
   min-width: 0;
   max-width: 100%;
-  padding: 4px var(--space);
+  padding: 3px var(--space);
   border: 1px solid var(--line);
   border-radius: var(--radius);
   background: var(--surface);
   color: var(--text);
   font: inherit;
 }
+.item select { field-sizing: content; }
 .item input.short { width: 9ch; }
 .item input.symbol { width: 16ch; }
 .item input.name { width: min(100%, 40ch); }
 .item textarea { width: 100%; resize: vertical; }
-.component > select { align-self: flex-start; }
 .item [aria-invalid="true"] { border-color: var(--bad); }
-.item > .field-error, .side > .field-error, .card > .field-error { margin: 0; }
+.item > .field-error { flex: 0 0 100%; max-width: 40ch; margin: 0; }
+.pick > .field-error { width: 0; min-width: 100%; } /* it must not push the other fields of the line away */
+.side > .field-error, .card > .field-error { margin: 0; }
 .field-error span { display: block; }
 .field-error .quiet { color: var(--muted); font-weight: 400; }
-fieldset.item .check { display: inline-flex; margin-right: var(--space); }
-fieldset.item { display: block; }
+.several .check { display: inline-flex; gap: 4px; margin-right: var(--space); }
 
-/* What belongs to a component is indented with a thin line, however deep it goes. */
-.parts { display: flex; flex-wrap: wrap; align-items: flex-start; gap: var(--space) calc(var(--space) * 2); margin-top: 4px; padding-left: calc(var(--space) * 1.25); border-left: 1px solid var(--line); }
-.tools { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 4px; }
-.conditions { display: grid; grid-template-columns: minmax(0, 1fr); gap: calc(var(--space) * 1.5); margin: 0 0 var(--space); padding: 0; list-style: none; }
+/* The name, the symbol and the notes: labels above, side by side where there is room. */
+.stacked { display: flex; flex-wrap: wrap; align-items: flex-start; gap: var(--space) calc(var(--space) * 2); min-width: 0; }
+.stacked > .item { position: relative; flex-direction: column; align-items: flex-start; }
+.stacked > .item-text.item-wide { flex: 1 1 260px; }
+.stacked > .item textarea, .stacked > .item-wide input { align-self: stretch; }
+.stacked > .item > .field-error { flex: none; }
+.help { color: var(--muted); font-size: 12px; max-width: 70ch; }
+
+/* The rules: one line for each value or condition. */
+.rows, .own, .conditions { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space); min-width: 0; }
+.rows > .item { position: relative; }
+.rows > .item > label, .rows > .item > .item-title, .rows > .component > .line > .pick > label, .own > .component > .line > .pick > label { min-width: 9.5em; }
+.rows > .item-symbols input { flex: 1 1 220px; }
+.component { flex-direction: column; align-items: stretch; gap: 4px; }
+.line { position: relative; display: flex; flex-wrap: wrap; align-items: flex-start; gap: 4px calc(var(--space) * 2); min-width: 0; }
+.line .item > label, .line .item-title, .line .check { line-height: 28px; }
+.line .item > select, .line .item > input[type="text"], .line button { min-height: 28px; }
+/* A value within a value or a price stays in the line, inside a thin frame. */
+.line > .component { padding: 2px 6px; border: 1px solid var(--line); border-radius: var(--radius); }
+
+/* Only conditions within conditions are indented. */
+.nested { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space); padding-left: calc(var(--space) * 1.5); border-left: 2px solid var(--line); }
+.list { flex-direction: column; align-items: flex-start; gap: var(--space); }
+.list > .conditions { align-self: stretch; margin: 0; padding: 0; list-style: none; }
+
+/* Limits and help come with the focus, over what follows so that nothing moves. Limits stay with a problem.
+   The help of a chosen component comes for the keyboard only, the pointer has it as a tooltip. */
+.hint { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; color: var(--muted); font-size: 12px; }
+.item:focus-within > .limits, .item:has(> select:focus-visible) > .about {
+  top: 100%;
+  left: 0;
+  z-index: 2;
+  width: max-content;
+  max-width: 100%;
+  height: auto;
+  padding: 2px var(--space);
+  clip-path: none;
+  white-space: normal;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  box-shadow: var(--shadow);
+  pointer-events: none;
+}
+/* Within a line it stands below its own field, and grows to the left so that it never widens the page. */
+.line .item:not(.pick) { position: relative; }
+.line .item:not(.pick):focus-within > .limits { left: auto; right: 0; max-width: 220px; }
+.line .item.has-problem > .limits, .item.has-problem > .limits { position: static; flex: 0 0 100%; width: auto; max-width: 40ch; height: auto; clip-path: none; white-space: normal; padding: 0; border: 0; box-shadow: none; background: none; }
+
+/* The menu of a condition, at the end of its line. */
+.menu { position: absolute; top: 0; right: 0; }
+.line:has(> .menu) { padding-right: 40px; }
+.menu > button { min-width: 32px; font-weight: 700; }
+.menu-panel { position: absolute; top: calc(100% + 2px); right: 0; z-index: 3; display: grid; gap: 4px; width: max-content; max-width: 260px; padding: var(--space); background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius); box-shadow: 0 4px 12px rgb(0 0 0 / 0.2); }
+.menu-panel[hidden] { display: none; }
+.menu-panel button { text-align: left; }
 
 /* The long and the short side are the one level of cards within a card. */
-.side { flex: 1 1 100%; min-width: 0; padding: var(--space) calc(var(--space) * 1.5); border: 1px solid var(--line); border-radius: var(--radius); }
+.side { min-width: 0; padding: var(--space) calc(var(--space) * 1.5); border: 1px solid var(--line); border-radius: var(--radius); }
 .side.on { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space); }
 .side-switch { font-weight: 650; }
 
@@ -81,12 +131,11 @@ fieldset.item { display: block; }
 @media (max-width: 800px) {
   .idea-cell { white-space: normal; }
   .card { padding: calc(var(--space) * 1.5); }
-  .parts { padding-left: var(--space); column-gap: var(--space); }
+  .side { padding: var(--space); }
+  .nested { padding-left: var(--space); }
+  .line { column-gap: var(--space); }
+  .rows > .component > .line > .pick > label, .own > .component > .line > .pick > label { min-width: 0; }
 }
 
 /* Text for screen readers inside a scrolling table must not widen the page. */
 .table-box { position: relative; }
-
-/* The help of a component inside another one, and of a symbol, is only read out. It would fill the page. */
-.parts .component > small, .item-symbol > small { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
-.component { position: relative; }

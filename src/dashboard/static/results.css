@@ -9,8 +9,10 @@
 .num { text-align: right; white-space: nowrap; }
 .nowrap { white-space: nowrap; }
 td.wrap { min-width: 180px; white-space: normal; }
-.runs-table th[scope="row"] { min-width: 160px; color: var(--text); font-size: 14px; font-weight: 400; white-space: normal; }
+.runs-table th[scope="row"] { min-width: 140px; color: var(--text); font-size: 14px; font-weight: 400; white-space: normal; }
 .runs-table th[scope="row"] .muted { font-weight: 400; }
+/* Two lines at most for a period. */
+.runs-table td.period { min-width: 124px; }
 .missing { font-weight: 600; }
 .missing::before { content: "! "; color: var(--warning); }
 
@@ -20,6 +22,7 @@ td.wrap { min-width: 180px; white-space: normal; }
 .strategy-fields .field-weight { flex: 0 1 140px; }
 .row-info { margin-top: var(--space); }
 .row-info ul { margin: 0 0 var(--space); padding-left: calc(var(--space) * 2); }
+.row-info details { margin-bottom: var(--space); }
 .data-lines { font-size: 12px; }
 summary { cursor: pointer; }
 

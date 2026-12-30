@@ -38,6 +38,13 @@ def test_the_field_of_each_fault_is_named_without_types() -> None:
     }
 
 
+def test_a_field_that_is_called_like_its_type_is_named() -> None:
+    stop, target = {"type": "percent", "percent": 0}, {"type": "amount", "amount": -1}
+    definition = single(long=side(above(CLOSE, number(1)), stop=stop, target=target))
+
+    assert set(problems(definition)) == {"definition.long.stop.percent", "definition.long.target.amount"}
+
+
 SHARED: list[tuple[dict[str, Any], str, str]] = [
     ({"kind": "single", "name": "x"}, "definition", "it can never trade"),
     (single("Bad name"), "definition", "small letters"),

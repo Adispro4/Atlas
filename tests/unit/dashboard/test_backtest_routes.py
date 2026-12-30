@@ -218,6 +218,7 @@ def test_a_run_left_running_is_not_shown_as_running(client: TestClient, folder: 
     assert "Unknown, started outside the dashboard" in client.get("/backtests").text
     page = client.get(f"/backtests/{run_id}")
     assert 'id="run-progress"' in page.text
+    assert "did not finish" not in page.text
     assert client.get(f"/parts/backtests/{run_id}/progress").status_code == 200
     with closing(sqlite3.connect(folder.database)) as connection, connection:
         connection.execute("UPDATE backtest_runs SET status = 'finished' WHERE run_id = ?", (run_id,))
@@ -331,6 +332,24 @@ def test_the_chart_marks_the_trades_and_says_when_prices_changed(client: TestCli
     page = client.get(f"/backtests/{run_id}/excursions").json()
     assert page["points"] == []
     assert "no stored prices" in page["note"]
+
+
+def test_only_the_price_chart_is_left_to_the_script_of_price_charts(client: TestClient, folder: Folder) -> None:
+    """``price-chart.js`` draws every element with ``data-src``, and fails on one that is not its chart."""
+    page = client.get(f"/backtests/{run(folder, buyer())}").text
+    [source] = re.findall(r'data-src="([^"]*)"', page)
+    assert "/bars?symbol=" in source
+    assert 'data-from="' in page
+
+
+def test_prices_of_no_recorded_provider_are_not_said_to_come_from_unknown(client: TestClient, folder: Folder) -> None:
+    run_id = run(folder, buyer())
+    assert (
+        client.get(f"/backtests/{run_id}/bars?symbol=AAA").json()["note"] == "Daily prices, over the days of the run."
+    )
+    page = client.get(f"/backtests/{run_id}")
+    assert "<td>Not recorded</td>" in page.text
+    assert "<td>unknown</td>" not in page.text
 
 
 def test_the_equity_table_is_paged(client: TestClient, folder: Folder) -> None:
@@ -449,6 +468,11 @@ def test_weights_above_the_whole_and_a_strategy_twice_are_refused(
     assert queued(client) == []
 
 
+def test_a_form_without_a_chosen_strategy_gives_no_money_away(client: TestClient, folder: Folder) -> None:
+    build(folder)
+    assert "of the money is given" not in client.get("/backtests/new").text
+
+
 def test_all_of_the_money_may_be_given(client: TestClient, dashboard: Dashboard, folder: Folder) -> None:
     build(folder)
     values = form({"name": "dip", "shown": "dip", "version": "1", "weight": "100"})
@@ -463,11 +487,62 @@ def test_missing_prices_and_rates_are_refused_with_a_download(
     shutil.rmtree(folder.root / "historical" / "CASH")
     values = form({"name": "far", "shown": "far", "version": "1"})
     response = post(client, dashboard, "/backtests/start", values)
-    assert "CCC: no daily prices stored" in response.text
+    assert response.text.count("CCC: no daily prices stored") == 1
     assert "/backtests/confirm/download" in response.text
     assert "/backtests/confirm/rates" in response.text
     assert "Download the exchange rates first." in response.text
     assert queued(client) == []
+
+
+@pytest.mark.parametrize(
+    ("fields", "message"),
+    [
+        ({"start": "2026-03-13"}, None),
+        ({"start": "2026-03-14"}, "the stored prices end before the start."),
+    ],
+)
+def test_prices_that_end_before_the_start_are_said_once(
+    client: TestClient, dashboard: Dashboard, folder: Folder, fields: dict[str, str], message: str | None
+) -> None:
+    build(folder)
+    values = form({"name": "dip", "shown": "dip", "version": "1"}, **fields)
+    text = post(client, dashboard, "/parts/backtests/check", values).text
+    if message is None:
+        assert "end before the start" not in text
+    else:
+        assert text.count("end before the start") == 1
+        assert "AAA: daily prices from 3 Nov 2025 to 13 Mar 2026." in text
+
+
+def test_too_few_days_for_the_strategy_is_said_once(client: TestClient, dashboard: Dashboard, folder: Folder) -> None:
+    draft = read_draft(
+        {
+            "symbol": "AAA",
+            "definition": single("slower", long=side(above(CLOSE, {"type": "sma", "days": 200, "source": CLOSE}))),
+        }
+    )
+    save_draft(draft, DefinitionStore(folder.database), implementations=folder.implementations)
+    values = form({"name": "slower", "shown": "slower", "version": "1"})
+    text = post(client, dashboard, "/backtests/start", values).text
+    assert text.count("the strategy needs more than") == 1
+    assert "/backtests/confirm/download" in text
+    assert queued(client) == []
+
+
+def test_the_download_buttons_in_the_form_show_their_dialog(
+    client: TestClient, dashboard: Dashboard, folder: Folder
+) -> None:
+    """The form swaps nothing, and HTMX hands that down to a button unless the button says otherwise."""
+    build(folder, "far", "CCC")
+    shutil.rmtree(folder.root / "historical" / "CASH")
+    values = form({"name": "far", "shown": "far", "version": "1"})
+    for text in (
+        client.get("/backtests/new?strategy=far").text,
+        post(client, dashboard, "/parts/backtests/check", values).text,
+    ):
+        buttons = re.findall(r"<button[^>]*/backtests/confirm/[^>]*>", text)
+        assert len(buttons) == 2
+        assert all('hx-swap="innerHTML"' in button for button in buttons)
 
 
 def test_too_few_days_before_the_start_warns_but_starts(
@@ -549,6 +624,11 @@ def test_run_again_of_a_strategy_written_as_code(client: TestClient, dashboard: 
     assert (strategy.name, strategy.symbol, strategy.weight) == ("buyer", "AAA", 0.25)
     (folder.root / "src" / "strategy" / "implementations" / "buyer.py").unlink()
     assert "is not there any more" in client.get(f"/backtests/new?run={run_id}").text
+
+
+def test_the_form_is_not_taken_for_a_run(client: TestClient, folder: Folder) -> None:
+    """``/backtests/new`` must be answered by the form, and not by the page of a result."""
+    assert "New backtest" in client.get("/backtests/new").text
 
 
 def test_a_start_without_the_token_is_refused(client: TestClient, folder: Folder) -> None:

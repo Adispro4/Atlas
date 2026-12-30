@@ -30,7 +30,7 @@
   {% endif %}
   {% if row.download %}
   <p><button type="button" class="button" id="download-{{ key }}" hx-get="/backtests/confirm/download"
-             hx-vals='{{ {"symbols": row.download[0], "start": row.download[1]} | tojson }}' hx-target="#dialog-area">Download these prices from IBKR…</button></p>
+             hx-vals='{{ {"symbols": row.download[0], "start": row.download[1]} | tojson }}' hx-target="#dialog-area" hx-swap="innerHTML">Download these prices from IBKR…</button></p>
   {% endif %}
   {% endif %}
 </div>

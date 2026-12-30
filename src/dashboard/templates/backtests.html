@@ -50,7 +50,7 @@
         <tr>
           <th scope="row"><a href="/backtests/{{ row.run.run_id }}">{{ row.run.title }}</a>
             {% if row.run.label %}<span class="muted block">{{ row.run.names | join(", ") }}</span>{% endif %}</th>
-          <td>{{ row.period }}</td>
+          <td class="period">{{ row.period }}</td>
           <td><span class="run-{{ row.status }}">{{ row.words }}</span></td>
           {% for figure in row.figures %}<td class="num">{{ figure }}</td>{% endfor %}
           <td>{{ row.run.created_at | local_time }}</td>

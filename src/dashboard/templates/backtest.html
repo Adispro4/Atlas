@@ -55,7 +55,7 @@
         <button type="button" data-curve="profit" aria-pressed="false">Profit in {{ money_in }}</button>
       </div>
     </header>
-    <div id="curves" class="plot plot-curves" data-src="/backtests/{{ run.run_id }}/curves" role="img"
+    <div id="curves" class="plot plot-curves" data-from="/backtests/{{ run.run_id }}/curves" role="img"
          aria-label="Equity curve of the portfolio with its drawdown below. The values are in the table under the chart."></div>
     <p id="curves-note" class="muted">Loading the chart.</p>
     <div id="curve-keys" class="keys" role="group" aria-label="Show a strategy"></div>
@@ -104,7 +104,7 @@
   <section class="card">
     <header class="card-head"><h2>Best and worst point of each trade</h2></header>
     <p>How far each trade went for you and against you before it closed, in percent of the entry price. A stop-loss that is too tight, or a target that is too far, can show here.</p>
-    <div id="excursions" class="plot plot-scatter" data-src="/backtests/{{ run.run_id }}/excursions" role="img"
+    <div id="excursions" class="plot plot-scatter" data-from="/backtests/{{ run.run_id }}/excursions" role="img"
          aria-label="Scatter of the best and worst point of each trade. The same values are in the table of trades."></div>
     <p id="excursions-note" class="muted">Loading the chart.</p>
     <p class="muted">Taken from daily prices. The days of entry and exit count in full, so both points can look a little further than they were.</p>
@@ -127,7 +127,7 @@
     <h3>Costs and limits</h3>
     <dl class="facts">{% for name, value in settings_lines %}<dt>{{ name }}</dt><dd>{{ value }}</dd>{% endfor %}</dl>
     <h3>Prices</h3>
-    {{ ui.data_table("Prices used", ["Symbol", "From", "First day", "Last day"], symbol_rows, "Not recorded, because the run did not finish.") }}
+    {{ ui.data_table("Prices used", ["Symbol", "From", "First day", "Last day"], symbol_rows, "Recorded when the run has finished." if running else "Not recorded, because the run did not finish.") }}
     <h3>Atlas version</h3>
     <p class="path">{{ code_version }}</p>
     <details><summary>The whole request</summary><pre class="output" tabindex="0" aria-label="The request">{{ request_text }}</pre></details>

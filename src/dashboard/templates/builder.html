@@ -15,21 +15,21 @@
 <div class="builder">
   <form id="builder-form" class="builder-form" novalidate autocomplete="off">
     <div id="builder-fields"><p class="muted">Loading the form.</p></div>
-    <section class="card builder-save">
-      <div id="builder-problems" class="field-error" tabindex="-1"></div>
-      <div class="form-actions">
-        <button type="submit" id="save-button" class="button button-primary">Save</button>
-        <button type="button" id="wish-button" class="button">Something is missing</button>
-      </div>
-      <p id="save-status" role="status"></p>
-    </section>
   </form>
 
-  <aside class="builder-side" aria-label="The strategy in words and its versions">
+  <aside class="builder-side" aria-label="The strategy in words, saving and its versions">
     <section class="card">
       <header class="card-head"><h2>In words</h2></header>
       <p id="words-status" class="muted" role="status">Checking.</p>
       <div id="builder-words"></div>
+    </section>
+    <section class="card builder-save">
+      <div id="builder-problems" class="field-error" tabindex="-1"></div>
+      <div class="form-actions">
+        <button type="submit" form="builder-form" id="save-button" class="button button-primary">Save</button>
+        <button type="button" id="wish-button" class="button">Something is missing</button>
+      </div>
+      <p id="save-status" role="status"></p>
     </section>
     {% if versions %}
     <section class="card">

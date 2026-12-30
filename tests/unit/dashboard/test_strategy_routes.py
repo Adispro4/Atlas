@@ -172,8 +172,8 @@ def test_a_complete_draft_is_answered_with_sentences(client: TestClient, token: 
         (lambda d: d["definition"]["long"].pop("stop"), "definition.long.stop", "this is missing"),
         (lambda d: d["definition"]["long"].update(close_after=2.5), "definition.long.close_after", "whole number"),
         (lambda d: d["definition"]["long"].update(close_after="x"), "definition.long.close_after", "whole number"),
-        (lambda d: d["definition"]["size"].update(percent=None), "definition.size", "enter a number"),
-        (lambda d: d["definition"]["size"].update(percent=0), "definition.size", "greater than 0"),
+        (lambda d: d["definition"]["size"].update(percent=None), "definition.size.percent", "enter a number"),
+        (lambda d: d["definition"]["size"].update(percent=0), "definition.size.percent", "greater than 0"),
         (
             lambda d: d["definition"]["long"]["stop"].clear(),
             "definition.long.stop",
@@ -632,3 +632,45 @@ def test_the_wishes_table_is_added_to_a_database_that_has_none(dashboard: Dashbo
     reopened = type(dashboard.database)(dashboard.database.path)
 
     assert reopened.wishes() == []
+
+
+# ── The page of the builder ──────────────────────────────────────────────
+
+
+def test_save_stands_in_the_side_column_and_still_sends_the_form(client: TestClient, token: dict[str, str]) -> None:
+    _save(client, token, _draft())
+
+    text = client.get("/strategies/ko_pullback").text
+
+    words = text.index('id="builder-words"')
+    button = text.index('<button type="submit" form="builder-form" id="save-button"')
+    assert text.index("</form>") < words < button < text.index('class="versions"')
+    for part in ("builder-problems", "save-status", "wish-button"):
+        assert words < text.index(f'id="{part}"') < text.index('class="versions"')
+
+
+def test_a_problem_page_of_the_builder_has_no_form_and_no_script(
+    client: TestClient, token: dict[str, str], store: DefinitionStore
+) -> None:
+    path = store._database
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(b"not a database" * 100)
+
+    for address in ("/strategies/ko_pullback", "/strategies/new?copy=ko_pullback"):
+        response = client.get(address)
+
+        assert response.status_code == 200
+        assert "cannot be read" in response.text
+        assert 'id="builder-data"' not in response.text
+        assert "builder.js" not in response.text
+        assert 'id="save-button"' not in response.text
+
+
+def test_a_version_that_can_no_longer_be_read_opens_in_the_builder(client: TestClient, store: DefinitionStore) -> None:
+    definition = {"kind": "single", "name": "old", "long": {"when": {"type": "gone"}}}
+    store.save(StoredDefinition("old", 0, "single", "KO", "daily", definition))
+
+    response = client.get("/strategies/old")
+
+    assert response.status_code == 200
+    assert _page_data(response.text)["draft"]["definition"] == definition

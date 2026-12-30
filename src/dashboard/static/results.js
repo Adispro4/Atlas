@@ -64,7 +64,7 @@
 
   async function fetchJson(element, note) {
     try {
-      const response = await fetch(element.dataset.src, { headers: { Accept: "application/json" } });
+      const response = await fetch(element.dataset.from, { headers: { Accept: "application/json" } });
       if (!response.ok) {
         throw new Error(String(response.status));
       }
@@ -124,6 +124,7 @@
           });
         }
       });
+      apart(labels, lines.flatMap((line) => line[state.show].filter((value) => value !== null)));
       const layout = Object.assign(baseLayout(), {
         margin: { l: 56, r: 12, t: 24, b: 32 },
         hovermode: "x unified",
@@ -139,6 +140,20 @@
       window.Plotly.react(element, traces, layout, options);
       for (const button of keys.children) {
         button.setAttribute("aria-pressed", String(state.pinned.has(Number(button.dataset.index))));
+      }
+    }
+
+    // Names of lines that end close together are moved up, so that none hides another.
+    function apart(labels, values) {
+      const span = values.reduce((most, value) => Math.max(most, value), 0) - values.reduce((least, value) => Math.min(least, value), 0);
+      // The upper plot has about two thirds of the height, and a name is 18 pixels high.
+      const pixels = span > 0 ? (element.clientHeight * 0.6) / span : 0;
+      let taken = -Infinity;
+      for (const label of [...labels].sort((a, b) => a.y - b.y)) {
+        const own = label.y * pixels;
+        const place = Math.max(own, taken + 18);
+        label.yshift = place - own;
+        taken = place;
       }
     }
 

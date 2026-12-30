@@ -2,6 +2,7 @@
 
 // Draws the form of the builder from components_schema(), keeps the draft as one object, and has it
 // checked after each change. No component is named here: a new one appears by itself.
+// Each value and each condition is one line. Only conditions within conditions are indented.
 // Other scripts of the page use window.strategyBuilder and the event "strategy:checked".
 (function () {
   const source = document.getElementById("builder-data");
@@ -28,6 +29,8 @@
   const touched = new Set();
   const stash = new Map(); // what was switched off, so that switching it on again brings it back
   const spots = new Map(); // path -> {error, controls}
+  const folded = new Map(); // path -> a function that shows the folded field in full
+  const unfolded = new WeakMap(); // holder -> names of its fields that are shown in full
   let savePressed = false;
   let problems = [];
   let checkedOk = false;
@@ -62,6 +65,8 @@
   const specsOf = (group) => schema.components[group === "conditions" ? "condition" : group];
   const specOf = (group, type) => specsOf(group).find((spec) => spec.type === type);
   const isComponent = (kind) => kind in schema.components;
+  const isObject = (value) => typeof value === "object" && value !== null && !Array.isArray(value);
+  const readable = () => isObject(draft.definition) && ["single", "ranked"].includes(draft.definition.kind);
   const kindFields = () => schema.strategies[draft.definition.kind];
   const ranked = () => kindFields().some((field) => field.kind === "symbols");
 
@@ -75,11 +80,12 @@
       if (value === undefined || value === null) {
         continue;
       }
+      // A version written by hand can hold anything. What does not fit is left for the check to name.
       if (isComponent(field.kind)) {
         completeComponent(field.kind, value);
-      } else if (field.kind === "conditions") {
+      } else if (field.kind === "conditions" && Array.isArray(value)) {
         value.forEach((item) => completeComponent("condition", item));
-      } else if (field.kind === "side") {
+      } else if (field.kind === "side" && isObject(value)) {
         complete(value, schema.strategies.side);
       }
     }
@@ -87,6 +93,9 @@
   }
 
   function completeComponent(group, value) {
+    if (!isObject(value)) {
+      return;
+    }
     const spec = specOf(group, value.type);
     if (spec) {
       complete(value, spec.fields);
@@ -236,7 +245,135 @@
     return el("div", { class: cls, "data-path": path }, ...children);
   }
 
-  function renderField(field, holder, path) {
+  // A text that is shown only now and then: limits with the focus or a problem, help with the focus.
+  // It is always read out.
+  function hintFor(kind, control, id, text) {
+    if (!text) {
+      return null;
+    }
+    control.setAttribute("aria-describedby", [control.getAttribute("aria-describedby"), id].filter(Boolean).join(" "));
+    return el("small", { class: `hint ${kind}`, id }, text);
+  }
+
+  // ── Folding ────────────────────────────────────────────────────────
+
+  function same(one, other) {
+    if (!isObject(one) || !isObject(other)) {
+      return JSON.stringify(one) === JSON.stringify(other);
+    }
+    const names = new Set([...Object.keys(one), ...Object.keys(other)]);
+    return [...names].every((name) => same(one[name], other[name]));
+  }
+
+  // What a value says in a few words: its choices, or else its name.
+  function summary(value) {
+    const spec = specOf("value", value.type);
+    const chosen = spec.fields.filter((field) => field.kind === "choice").map((field) => capital(String(value[field.name])));
+    return chosen.join(" ") || spec.label;
+  }
+
+  // The words of the button that stands for a field which has its default, or null if it is shown in full.
+  function foldedWords(field, holder) {
+    const held = holder[field.name];
+    if (field.kind === "value" && isObject(field.default) && isObject(held) && same(held, field.default)) {
+      return `${field.title.toLowerCase()} ${summary(held)}`;
+    }
+    if (field.kind === "symbol" && !field.required && field.default === "" && !held) {
+      return `Other ${field.title.toLowerCase()}`;
+    }
+    return null;
+  }
+
+  // Folding changes what is shown and never the draft.
+  function foldable(field, holder, path, owner) {
+    const names = unfolded.get(holder) || new Set();
+    unfolded.set(holder, names);
+    const words = names.has(field.name) ? null : foldedWords(field, holder);
+    if (words === null) {
+      names.add(field.name); // what was shown once does not close under the hands
+      return renderField(field, holder, path, owner);
+    }
+    const open = () => {
+      folded.delete(path);
+      names.add(field.name);
+      place.replaceWith(renderField(field, holder, path, owner));
+    };
+    const control = button(words, `fold-${idOf(path)}`, () => {
+      open();
+      showProblems();
+      document.getElementById(`${isComponent(field.kind) ? "c" : "f"}-${idOf(path)}`)?.focus();
+    }, { "aria-expanded": "false" });
+    const place = wrapper(path, "item folded", control);
+    folded.set(path, open);
+    return place;
+  }
+
+  // ── The menu of a condition ────────────────────────────────────────
+
+  let openMenu = null; // {box, trigger, panel}
+
+  function closeMenu(focus) {
+    if (!openMenu) {
+      return;
+    }
+    const { trigger, panel } = openMenu;
+    openMenu = null;
+    panel.hidden = true;
+    trigger.setAttribute("aria-expanded", "false");
+    if (focus) {
+      trigger.focus();
+    }
+  }
+
+  function menu(path, name, tools) {
+    const panel = el("div", { class: "menu-panel", id: `panel-${idOf(path)}`, role: "group", "aria-label": name, hidden: true }, ...tools);
+    const box = el("div", { class: "menu" });
+    const trigger = button("\u22ef", `menu-${idOf(path)}`, () => {
+      const wasOpen = openMenu?.box === box;
+      closeMenu(false);
+      if (wasOpen) {
+        return;
+      }
+      openMenu = { box, trigger, panel };
+      panel.hidden = false;
+      trigger.setAttribute("aria-expanded", "true");
+    }, { "aria-label": name, title: name, "aria-expanded": "false", "aria-controls": panel.id });
+    box.append(trigger, panel);
+    box.addEventListener("keydown", (event) => {
+      const moves = { ArrowDown: 1, ArrowUp: -1 };
+      if (openMenu?.box !== box || !(event.key in moves)) {
+        return;
+      }
+      event.preventDefault();
+      const items = tools.filter((tool) => !tool.disabled);
+      const at = items.indexOf(document.activeElement);
+      const next = at < 0 ? (moves[event.key] > 0 ? 0 : items.length - 1) : (at + moves[event.key] + items.length) % items.length;
+      items[next]?.focus();
+    });
+    box.addEventListener("focusout", (event) => {
+      if (openMenu?.box === box && event.relatedTarget && !box.contains(event.relatedTarget)) {
+        closeMenu(false);
+      }
+    });
+    return box;
+  }
+
+  document.addEventListener("click", (event) => {
+    if (openMenu && !openMenu.box.contains(event.target)) {
+      closeMenu(false);
+    }
+  });
+  document.addEventListener("keydown", (event) => {
+    if (openMenu && event.key === "Escape") {
+      event.preventDefault();
+      closeMenu(true);
+    }
+  });
+
+  // ── The fields ─────────────────────────────────────────────────────
+
+  // "owner" is the group of the component that the field belongs to, or nothing.
+  function renderField(field, holder, path, owner) {
     if (isComponent(field.kind)) {
       return componentField(field, holder, path);
     }
@@ -250,9 +387,10 @@
     if (field.kind === "several_choices") {
       const boxes = field.choices.map((choice, number) => {
         const box = el("input", { type: "checkbox", id: `${id}-${number}` });
-        box.checked = (holder[field.name] || []).includes(choice);
+        box.checked = [].concat(holder[field.name] || []).includes(choice);
         box.addEventListener("change", () => {
-          const chosen = field.choices.filter((item) => (item === choice ? box.checked : (holder[field.name] || []).includes(item)));
+          const before = [].concat(holder[field.name] || []);
+          const chosen = field.choices.filter((item) => (item === choice ? box.checked : before.includes(item)));
           if (chosen.length) {
             holder[field.name] = chosen;
           } else {
@@ -264,9 +402,9 @@
       });
       const error = spot(path, boxes);
       return el(
-        "fieldset",
-        { class: "item item-wide", "data-path": path },
-        el("legend", {}, field.title),
+        "div",
+        { class: "item several", "data-path": path, role: "group", "aria-labelledby": `${id}-title` },
+        el("span", { class: "item-title", id: `${id}-title` }, field.title),
         ...boxes.map((box, number) => el("label", { class: "check" }, box, field.choices[number])),
         error,
       );
@@ -276,15 +414,19 @@
       return wrapper(path, "item", el("p", { class: "field-error" }, `This page cannot show the field "${field.title}".`));
     }
     const control = field.kind === "choice" ? select(field, holder, path) : scalar(field, holder, path);
-    const hints = [field.help, limits(field), field.kind === "symbols" ? "Separated by commas or spaces." : ""];
+    // What a name or a list needs is always in sight. Within a component, help comes with the focus.
+    const lasting = !owner && ["text", "symbols"].includes(field.kind);
+    const notes = [field.help, field.kind === "symbols" ? "Separated by commas or spaces." : ""];
     if (field.name === "name" && data.opened) {
-      hints.push("A new name saves it as a new strategy. This one stays.");
+      notes.push("A new name saves it as a new strategy. This one stays.");
     }
-    const hint = hints.filter(Boolean).join(" ");
-    const help = hint ? el("small", { id: `help-${idOf(path)}` }, hint) : null;
-    if (help) {
+    const note = notes.filter(Boolean).join(" ");
+    let help = null;
+    if (lasting && note) {
+      help = el("small", { class: "help", id: `help-${idOf(path)}` }, note);
       control.setAttribute("aria-describedby", help.id);
     }
+    const hint = hintFor("limits", control, `hint-${idOf(path)}`, [lasting ? "" : note, limits(field)].filter(Boolean).join(" "));
     const wide = field.kind === "symbols" || LONG_TEXTS.has(field.name) || field.name === "name";
     return wrapper(
       path,
@@ -292,11 +434,12 @@
       el("label", { for: id }, title(field)),
       control,
       help,
+      hint,
       spot(path, [control]),
     );
   }
 
-  // A component in a field: the choice of one, and below it its own fields.
+  // A component in a field: the choice of one, with its own fields.
   function componentField(field, holder, path, tools) {
     const optional = !field.required && field.default === null;
     const present = holder[field.name] !== undefined && holder[field.name] !== null;
@@ -305,7 +448,7 @@
         holder[field.name] = copy(stash.get(path)) || {};
         changed(path, true, `c-${idOf(path)}`);
       });
-      return wrapper(path, "item item-wide", add, spot(path, [add]));
+      return wrapper(path, "item", add, spot(path, [add]));
     }
     const remove = optional
       ? button(`Remove "${field.title}"`, `remove-${idOf(path)}`, () => {
@@ -314,16 +457,21 @@
           changed(path, true, `add-${idOf(path)}`);
         })
       : null;
-    return slot(field.kind, field.title, holder, field.name, path, [remove, ...(tools || [])]);
+    return slot(field.kind, field.title, holder, field.name, path, [...(tools || []), remove].filter(Boolean));
+  }
+
+  // The numbers of a condition within its lists, such as "1.2".
+  function place(path) {
+    return path.split(".").filter((part) => /^\d+$/.test(part)).map((part) => Number(part) + 1).join(".");
   }
 
   function slot(group, label, holder, key, path, tools) {
     const value = holder[key];
-    const spec = value && value.type ? specOf(group, value.type) : null;
+    const spec = isObject(value) && value.type ? specOf(group, value.type) : null;
     const id = `c-${idOf(path)}`;
     const control = el("select", { id });
     if (!spec) {
-      control.append(el("option", { value: "" }, value && value.type ? `Not known: ${value.type}` : "Choose\u2026"));
+      control.append(el("option", { value: "" }, isObject(value) && value.type ? `Not known: ${value.type}` : "Choose\u2026"));
     }
     for (const item of specsOf(group)) {
       control.append(el("option", { value: item.type }, item.label));
@@ -336,51 +484,62 @@
     });
 
     const error = spot(path, [control]);
-    const parts = el("div", { class: "parts" });
-    if (spec) {
-      parts.append(...spec.fields.map((field) => renderField(field, value, `${path}.${field.name}`)));
-    }
-    const bar = el("div", { class: "tools" });
-    if (group === "condition" && spec) {
-      for (const around of wrappers()) {
-        bar.append(
-          button(`Wrap in "${around.label}"`, `wrap-${around.type}-${idOf(path)}`, () => {
-            const field = around.fields[0];
-            const before = holder[key];
-            holder[key] = { type: around.type, [field.name]: field.kind === "conditions" ? [before] : before };
-            changed(path, true, id);
-          }),
-        );
-      }
-      if (inner(value)) {
-        bar.append(
-          button("Unwrap", `unwrap-${idOf(path)}`, () => {
-            holder[key] = inner(holder[key]);
-            changed(path, true, id);
-          }),
-        );
+    const hint = hintFor("about", control, `help-${idOf(path)}`, spec?.help);
+    const line = el("div", { class: "line" }, el("div", { class: "item pick" }, el("label", { for: id }, label), control, hint, error));
+    const own = el("div", { class: "own" });
+    const nested = el("div", { class: "nested" });
+    for (const field of spec ? spec.fields : []) {
+      const inside = `${path}.${field.name}`;
+      if (field.kind === "condition" || field.kind === "conditions") {
+        nested.append(renderField(field, value, inside, group));
+      } else if (group === "condition" && isComponent(field.kind)) {
+        own.append(foldable(field, value, inside, group)); // each value of a condition has its own line
+      } else {
+        line.append(foldable(field, value, inside, group));
       }
     }
-    bar.append(...tools.filter(Boolean));
-    let help = null;
-    if (spec && spec.help) {
-      help = el("small", { id: `help-${idOf(path)}` }, spec.help);
-      control.setAttribute("aria-describedby", `${control.getAttribute("aria-describedby")} ${help.id}`);
+
+    const items = [];
+    if (group === "condition") {
+      if (spec) {
+        for (const around of wrappers()) {
+          items.push(
+            button(`Wrap in "${around.label}"`, `wrap-${around.type}-${idOf(path)}`, () => {
+              const field = around.fields[0];
+              const before = holder[key];
+              holder[key] = { type: around.type, [field.name]: field.kind === "conditions" ? [before] : before };
+              changed(path, true, id);
+            }),
+          );
+        }
+        if (inner(value)) {
+          items.push(
+            button("Unwrap", `unwrap-${idOf(path)}`, () => {
+              holder[key] = inner(holder[key]);
+              changed(path, true, id);
+            }),
+          );
+        }
+      }
+      items.push(...tools);
+      if (items.length) {
+        const number = place(path);
+        line.append(menu(path, `Change ${typeof key === "number" ? `condition ${number}` : label.toLowerCase()}`, items));
+      }
+    } else {
+      line.append(...tools);
     }
     return wrapper(
       path,
-      "item item-wide component",
-      el("label", { for: id }, label),
-      control,
-      help,
-      error,
-      parts.childElementCount ? parts : null,
-      bar.childElementCount ? bar : null,
+      "item component",
+      line,
+      own.childElementCount ? own : null,
+      nested.childElementCount ? nested : null,
     );
   }
 
   function conditionList(field, holder, path) {
-    const list = holder[field.name] || [];
+    const list = Array.isArray(holder[field.name]) ? holder[field.name] : [];
     const addId = `add-${idOf(path)}`;
     const add = button("Add condition", addId, () => {
       holder[field.name] = [...list, {}];
@@ -391,37 +550,28 @@
         const next = [...list];
         [next[number], next[number + step]] = [next[number + step], next[number]];
         holder[field.name] = next;
-        changed(path, true, `c-${idOf(path)}-${number + step}`);
+        changed(path, true, `menu-${idOf(path)}-${number + step}`);
       };
-      const name = `condition ${number + 1}`;
       const tools = [
-        button("Move up", `up-${idOf(path)}-${number}`, move(-1), { disabled: number === 0, "aria-label": `Move ${name} up` }),
-        button("Move down", `down-${idOf(path)}-${number}`, move(1), {
-          disabled: number === list.length - 1,
-          "aria-label": `Move ${name} down`,
+        button("Move up", `up-${idOf(path)}-${number}`, move(-1), { disabled: number === 0 }),
+        button("Move down", `down-${idOf(path)}-${number}`, move(1), { disabled: number === list.length - 1 }),
+        button("Remove", `remove-${idOf(path)}-${number}`, () => {
+          holder[field.name] = list.filter((_, other) => other !== number);
+          const left = list.length - 1;
+          changed(path, true, left ? `c-${idOf(path)}-${Math.min(number, left - 1)}` : addId);
         }),
-        button(
-          "Remove",
-          `remove-${idOf(path)}-${number}`,
-          () => {
-            holder[field.name] = list.filter((_, other) => other !== number);
-            const left = list.length - 1;
-            changed(path, true, left ? `c-${idOf(path)}-${Math.min(number, left - 1)}` : addId);
-          },
-          { "aria-label": `Remove ${name}` },
-        ),
       ];
       return el("li", {}, slot("condition", `Condition ${number + 1}`, list, number, `${path}.${number}`, tools));
     });
     const error = spot(path, [add]);
-    return wrapper(path, "item item-wide", el("ol", { class: "conditions" }, ...rows), error, add);
+    return wrapper(path, "item list", el("ol", { class: "conditions" }, ...rows), error, add);
   }
 
   function sideBlock(field, holder, path) {
-    const side = holder[field.name];
+    const side = isObject(holder[field.name]) ? holder[field.name] : null;
     const id = `f-${idOf(path)}`;
     const box = el("input", { type: "checkbox", id });
-    box.checked = Boolean(side);
+    box.checked = side !== null;
     box.addEventListener("change", () => {
       if (box.checked) {
         holder[field.name] = copy(stash.get(path)) || complete({}, schema.strategies.side);
@@ -434,29 +584,31 @@
     const error = spot(path, [box]);
     const block = el(
       "div",
-      { class: `side${side ? " on" : ""}`, "data-path": path },
+      { class: `side${side ? " on" : ""}`, "data-path": path, role: "group", "aria-label": `${field.title} rules` },
       el("label", { class: "check side-switch" }, box, `${field.title} rules`),
       error,
     );
     if (side) {
       block.append(
-        el("div", { class: "fields-grid" }, ...schema.strategies.side.map((item) => renderField(item, side, `${path}.${item.name}`))),
+        el("div", { class: "rows" }, ...schema.strategies.side.map((item) => renderField(item, side, `${path}.${item.name}`))),
       );
     }
     return block;
   }
 
-  function card(heading, ...children) {
+  function card(heading, layout, ...children) {
     return el(
       "section",
       { class: "card" },
       el("header", { class: "card-head" }, el("h2", {}, heading)),
-      el("div", { class: "fields-grid" }, ...children),
+      el("div", { class: layout }, ...children),
     );
   }
 
   function draw() {
+    openMenu = null;
     spots.clear();
+    folded.clear();
     const definition = draft.definition;
     const own = Object.fromEntries(schema.strategies.draft.map((field) => [field.name, field]));
     const fields = kindFields();
@@ -466,22 +618,38 @@
 
     const what = card(
       ranked() ? "A ranked list" : "One symbol",
+      "stacked",
       ...byName("name").map(render),
       ...(ranked() ? [] : [fromDraft("symbol"), fromDraft("schedule")]),
     );
-    const rules = card("Rules", ...fields.filter((field) => field.name !== "name").map(render));
+    const rules = card("Rules", "rows", ...fields.filter((field) => field.name !== "name").map(render));
     rules.setAttribute("data-path", "definition");
     rules.querySelector("header").after(spot("definition", []));
-    const about = card("Notes", ...["idea", "note", "created_by", "batch"].map(fromDraft));
+    const about = card("Notes", "stacked", ...["idea", "note", "created_by", "batch"].map(fromDraft));
     fieldsBox.replaceChildren(what, rules, about);
     showProblems();
   }
 
   // ── Checking ───────────────────────────────────────────────────────
 
+  // No problem may stay out of sight: a folded field that one is about is shown in full.
+  function unfoldProblems() {
+    for (let found = true; found; ) {
+      found = false;
+      for (const [path, open] of folded) {
+        if (problems.some((problem) => problem.field === path || problem.field.startsWith(`${path}.`))) {
+          open();
+          found = true;
+        }
+      }
+    }
+  }
+
   function showProblems() {
+    unfoldProblems();
     for (const { error, controls } of spots.values()) {
       error.replaceChildren();
+      error.parentElement?.classList.remove("has-problem");
       controls.forEach((control) => control.removeAttribute("aria-invalid"));
     }
     problemsBox.replaceChildren();
@@ -494,6 +662,7 @@
       const quiet = !savePressed && QUIET.has(problem.text) && !touched.has(problem.field);
       const line = el("span", { class: quiet ? "quiet" : null }, capital(problem.text));
       (found ? found.error : problemsBox).append(line);
+      found?.error.parentElement?.classList.add("has-problem");
       if (found && !quiet) {
         found.controls.forEach((control) => control.setAttribute("aria-invalid", "true"));
       }
@@ -645,34 +814,45 @@
 
   // ── Start ──────────────────────────────────────────────────────────
 
-  complete(draft, schema.strategies.draft.filter((field) => field.kind !== "strategy"));
-  complete(draft.definition, kindFields());
-  if (data.fresh) {
-    const side = kindFields().find((field) => field.kind === "side");
-    if (side) {
-      draft.definition[side.name] = complete({}, schema.strategies.side);
+  function start() {
+    complete(draft, schema.strategies.draft.filter((field) => field.kind !== "strategy"));
+    complete(draft.definition, kindFields());
+    if (data.fresh) {
+      const side = kindFields().find((field) => field.kind === "side");
+      if (side) {
+        draft.definition[side.name] = complete({}, schema.strategies.side);
+      }
     }
-  }
-  // A side or a rule that is not there is left out, as when it is switched off.
-  for (const [name, value] of Object.entries(draft.definition)) {
-    if (value === null) {
-      delete draft.definition[name];
-    } else if (value && typeof value === "object") {
-      for (const [inside, held] of Object.entries(value)) {
-        if (held === null) {
-          delete value[inside];
+    // A side or a rule that is not there is left out, as when it is switched off.
+    for (const [name, value] of Object.entries(draft.definition)) {
+      if (value === null) {
+        delete draft.definition[name];
+      } else if (isObject(value)) {
+        for (const [inside, held] of Object.entries(value)) {
+          if (held === null) {
+            delete value[inside];
+          }
         }
       }
     }
-  }
-  saved = JSON.stringify(draft);
-  draw();
+    saved = JSON.stringify(draft);
+    draw();
 
-  window.strategyBuilder = { draft: () => copy(draft), valid: () => checkedOk };
-  // After the scripts that listen have started.
-  if (document.readyState === "complete") {
-    check();
+    window.strategyBuilder = { draft: () => copy(draft), valid: () => checkedOk };
+    // After the scripts that listen have started.
+    if (document.readyState === "complete") {
+      check();
+    } else {
+      document.addEventListener("DOMContentLoaded", check, { once: true });
+    }
+  }
+
+  if (readable()) {
+    start();
   } else {
-    document.addEventListener("DOMContentLoaded", check, { once: true });
+    saved = JSON.stringify(draft);
+    saveButton.disabled = true;
+    fieldsBox.replaceChildren(el("p", { class: "notice notice-bad" }, "This version can no longer be read, so the form cannot show it."));
+    wordsStatus.textContent = "There is nothing to check.";
   }
 })();

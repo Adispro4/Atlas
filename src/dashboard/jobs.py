@@ -486,13 +486,17 @@ class JobQueue:
         updates = dict(follow.updates)
         follow.updates.clear()
         if ended:
-            updates.update(self._ending(job, follow, end))
+            updates.update(self._ending(job, follow, end, updates.get("error")))
             del self._follows[job.id]
         if updates:
             self._update(job.id, **updates)
 
-    def _ending(self, job: Job, follow: _Follow, end: int | None) -> dict[str, object]:
-        """The columns of a job whose process is gone. *end* is its exit code, if it wrote one."""
+    def _ending(self, job: Job, follow: _Follow, end: int | None, said: object) -> dict[str, object]:
+        """The columns of a job whose process is gone.
+
+        *end* is its exit code, if it wrote one. *said* is the reason from the output
+        that was read in this round, which is not in the database yet.
+        """
         stop_asked = job.status is JobStatus.STOPPING or (self.job_folder(job.id) / "stop").exists()
         if end == 0:
             status = JobStatus.STOPPED if follow.last_event == "stopped" else JobStatus.FINISHED
@@ -503,7 +507,7 @@ class JobQueue:
         values: dict[str, object] = {"status": status, "finished_at": _now(), "exit_code": end}
         if status is JobStatus.FAILED:
             stored = self.get(job.id)
-            error = stored.error if stored is not None else None
+            error = said if isinstance(said, str) else stored.error if stored is not None else None
             last = "\n".join(readable_line(line) for line in self.tail(job.id, _ERROR_LINES))
             if end is None:
                 error = f"{_LOST}\n{last}".strip()

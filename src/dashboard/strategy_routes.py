@@ -26,7 +26,7 @@ from src.core.definitions import DefinitionStore
 from src.dashboard.actions import ActionRefused, request_info
 from src.dashboard.navigation import Page, Section
 from src.dashboard.security import error_response
-from src.dashboard.strategy_changes import changes_between
+from src.dashboard.strategy_changes import Change, changes_between
 from src.dashboard.strategy_templates import TEMPLATES, template_draft
 from src.strategy.building import check_draft, save_draft
 from src.strategy.definition import components_schema
@@ -170,14 +170,30 @@ def strategies(request: Request, by: str = "", batch: str = "", deleted: str = "
 # ── The builder ──────────────────────────────────────────────────────────
 
 
-def _builder(dashboard: Dashboard, title: str, data: dict[str, Any], **context: object) -> HTMLResponse:
-    defaults: dict[str, object] = {"versions": [], "notices": [], "problem": None}
+@dataclass(frozen=True)
+class _Version:
+    item: StoredDefinition
+    changes: list[Change]
+    shown: bool
+
+
+def _builder(
+    dashboard: Dashboard,
+    title: str,
+    data: dict[str, Any],
+    *,
+    versions: list[_Version] | None = None,
+    notices: list[str] | None = None,
+    problem: str | None = None,
+) -> HTMLResponse:
     return dashboard.page(
         "builder.html",
         "/strategies",
         title=title,
         data={"schema": components_schema(), **data},
-        **{**defaults, **context},
+        versions=versions or [],
+        notices=notices or [],
+        problem=problem,
     )
 
 
@@ -245,13 +261,6 @@ def new_strategy(
         empty = {"definition": {"kind": kind}}
         return _builder(dashboard, "New strategy", {"draft": empty, "fresh": True, "opened": None, "copied_from": None})
     return dashboard.page("builder_start.html", "/strategies", templates=TEMPLATES)
-
-
-@dataclass(frozen=True)
-class _Version:
-    item: StoredDefinition
-    changes: list[Any]
-    shown: bool
 
 
 @router.get("/strategies/{name}")

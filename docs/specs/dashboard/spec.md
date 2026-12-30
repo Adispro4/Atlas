@@ -578,9 +578,9 @@ It is merged into `SystemConfig` at load, so the code behind it keeps reading `e
 - [ ] 4. `[opus]` Components, definition, and the two classes that trade it. Critical, because they decide what is traded. With another symbol in conditions, in the backtest and in `live.py`. Commands to list, check, save and describe. R60, R62, R63, R83, R104, R105. *Built, except that `live.py` still refuses a strategy that reads another symbol. That follows the London work, which changes the same files. A ranked list cannot name another symbol yet*
 - [x] 5. `[opus]` Same trades in the backtest and through `live.py`; time of one run measured. R60. *`tests/e2e/test_built_strategies.py`. Ten years of one daily strategy take 3 to 4 seconds in the cloud*
 - [x] 6. `[sonnet]` Jobs: queue, progress, stop, recovery. R7, R8
-- [ ] 7. `[sonnet]` Builder: form, checks, text, versions, templates, wishes. R56, R57, R59, R61
-- [ ] 8. `[sonnet]` Import by provider, prices kept apart, comparison of providers. R88 to R90 (*import, storage, comparison and the Data page built; signals that would differ, and the Strategies page, not yet*). Then the Data and Strategies pages, preview on the chart. R9, R14, R58
-- [ ] 9. `[sonnet]` New backtest and Result pages. R10, R11, R67, R68
+- [x] 7. `[sonnet]` Builder: form, checks, text, versions, templates, wishes. R56, R57, R59, R61
+- [ ] 8. `[sonnet]` Import by provider, prices kept apart, comparison of providers. R88 to R90 (*import, storage, comparison and the Data page built; the Strategies page and the preview built too; signals that would differ not yet*). Then the Data and Strategies pages, preview on the chart. R9, R14, R58
+- [x] 9. `[sonnet]` New backtest and Result pages. R10, R11, R67, R68
 - [ ] 10. `[sonnet]` Compare and reference runs. R12
 - [ ] 11. `[opus]` Candidate and fingerprint through all steps, search and walk-forward on the live rules. An error here would falsify every later result. R64, R70, R71, R84, R96
 - [ ] 11a. `[sonnet]` The other single steps, the full cycle, and their pages. R13, R85 to R87, R95, R96

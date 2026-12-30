@@ -67,7 +67,7 @@
       <p class="{{ 'missing' if form.rates[1] else 'muted' }}">{{ form.rates[0] }}</p>
       {% if form.rates[1] %}
       <p><button type="button" class="button" id="download-rates" hx-get="/backtests/confirm/rates"
-                 hx-vals='{{ {"start": form.rates_start} | tojson }}' hx-target="#dialog-area">Download exchange rates from IBKR…</button></p>
+                 hx-vals='{{ {"start": form.rates_start} | tojson }}' hx-target="#dialog-area" hx-swap="innerHTML">Download exchange rates from IBKR…</button></p>
       {% endif %}
     </div>
     <p id="error-rates" class="field-error"></p>
