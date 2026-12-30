@@ -18,7 +18,7 @@ from src.cli.shared import (
     _validate_bar_size,
     _validate_sec_type,
 )
-from src.core.errors import IBKRConnectionError, IBKRError, MarketHoursError
+from src.core.errors import IBKRConnectionError, IBKRError
 from src.core.request_ids import RequestIdDispenser
 from src.data.historical.metadata import MetadataIndex
 from src.data.historical.models import ContractSpec, EquitySpec
@@ -238,7 +238,6 @@ def _cmd_download(args: argparse.Namespace, config: SystemConfig) -> int:
     # Resolve storage paths
     storage_root = Path(config.storage.historical_data_path).resolve()
     metadata_db_path = storage_root / "metadata.sqlite"
-    live_state_db_path = Path(config.storage.live_state_db).resolve()
 
     # Construct service
     request_id_dispenser = RequestIdDispenser(start_id=1000)
@@ -247,7 +246,6 @@ def _cmd_download(args: argparse.Namespace, config: SystemConfig) -> int:
             ibkr_config=config.ibkr,
             storage_root=storage_root,
             metadata_db_path=metadata_db_path,
-            live_state_db_path=live_state_db_path,
             request_id_dispenser=request_id_dispenser,
             progress_callback=_progress_callback,
         )
@@ -263,13 +261,6 @@ def _cmd_download(args: argparse.Namespace, config: SystemConfig) -> int:
             start_date=start_date,
             end_date=end_date,
         )
-    except MarketHoursError as exc:
-        logger.error(
-            "Download blocked by market hours safety gate: %s",
-            exc.message,
-            extra=_DOMAIN,
-        )
-        return 1
     except IBKRConnectionError as exc:
         logger.error(
             "TWS connection failed: %s",
@@ -422,7 +413,6 @@ def _cmd_update(args: argparse.Namespace, config: SystemConfig) -> int:
     )
 
     total_failures = 0
-    live_state_db_path = Path(config.storage.live_state_db).resolve()
 
     for (sec_type, exchange, currency, bar_size), contracts in groups.items():
         group_result = _update_contract_group(
@@ -434,7 +424,6 @@ def _cmd_update(args: argparse.Namespace, config: SystemConfig) -> int:
             contracts=contracts,
             storage_root=storage_root,
             metadata_db_path=metadata_db_path,
-            live_state_db_path=live_state_db_path,
             end_date=now_midnight,
         )
         if group_result < 0:
@@ -498,7 +487,6 @@ def _update_contract_group(
     contracts: list[dict[str, Any]],
     storage_root: Path,
     metadata_db_path: Path,
-    live_state_db_path: Path,
     end_date: datetime,
 ) -> int:
     """Update a single group of contracts sharing the same key fields.
@@ -560,7 +548,6 @@ def _update_contract_group(
             ibkr_config=config.ibkr,
             storage_root=storage_root,
             metadata_db_path=metadata_db_path,
-            live_state_db_path=live_state_db_path,
             request_id_dispenser=request_id_dispenser,
             progress_callback=_progress_callback,
         )
@@ -575,9 +562,6 @@ def _update_contract_group(
         result = service.run_batch_tuples(
             tuples=batch_tuples,
         )
-    except MarketHoursError as exc:
-        logger.error("Download blocked by market hours safety gate: %s", exc.message, extra=_DOMAIN)
-        return -1
     except IBKRConnectionError as exc:
         logger.error("TWS connection failed: %s", exc.message, extra=_DOMAIN)
         return -1

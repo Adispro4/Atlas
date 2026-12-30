@@ -24,6 +24,7 @@ ibkr:
   client_id_live: 1
   client_id_paper: 2
   client_id_dry_run: 3
+  client_id_research: 4
   heartbeat_timeout_sec: 10
   outbound_msg_rate_limit: 50
   trading_mode: "paper"  # "live" | "paper" | "dry_run"
@@ -171,7 +172,7 @@ ranking:
 Exception: CLI display functions in `src/cli/` and entry point pre-logging bootstrap messages are exempt from the `print()` prohibition.
 
 ### Dual Storage
-- Rotating JSON text files (`logs/system.jsonl`): 90-day rolling, structured JSON lines.
+- Rotating JSON text files, one for each process (`logs/live_{mode}.jsonl`, `logs/research.jsonl`): 90-day rolling, structured JSON lines.
 - SQLite audit table (`audit.sqlite`): indefinite retention, queryable signal/order history.
 
 ### Domain Tags (exhaustive)

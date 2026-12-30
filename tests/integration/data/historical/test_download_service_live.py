@@ -10,11 +10,6 @@ TWS / IB Gateway paper connection:
      float64 OHLCV columns, positive prices).
   4. Progress callbacks fire with monotonically increasing percentages.
 
-The ``check_download_safety()`` gate is patched to a no-op since we cannot
-control when these tests run (market may be open with live positions).
-The goal is to exercise the *service pipeline*, not the safety gate (already
-tested in unit tests).
-
 All tests are decorated with ``@pytest.mark.live_connection`` and are
 automatically skipped unless ``--run-live`` is passed or ``IBKR_LIVE_TESTS=1``
 is set (Task 8.2 conftest hook).
@@ -39,7 +34,6 @@ import zoneinfo
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
-from unittest.mock import patch
 
 import pandas as pd
 import pytest
@@ -80,7 +74,6 @@ _BAR_SIZE: str = "1 day"
 _CANONICAL_COLUMNS: frozenset[str] = frozenset({"open", "high", "low", "close", "volume"})
 
 # Patch target for the safety gate (bypass market hours check).
-_SAFETY_GATE_PATCH: str = "src.data.historical.download_service.check_download_safety"
 
 
 # ---------------------------------------------------------------------------
@@ -151,12 +144,6 @@ def metadata_db_path(tmp_path: Path) -> Path:
 
 
 @pytest.fixture
-def live_state_db_path(tmp_path: Path) -> Path:
-    """Absolute path to a temporary live_state SQLite file."""
-    return tmp_path / "live_state.sqlite"
-
-
-@pytest.fixture
 def request_id_dispenser() -> RequestIdDispenser:
     """A fresh RequestIdDispenser starting at a test-safe offset."""
     return RequestIdDispenser(start_id=8000)
@@ -172,14 +159,12 @@ def test_service_single_symbol_download(
     ibkr_config: IBKRConfig,
     storage_root: Path,
     metadata_db_path: Path,
-    live_state_db_path: Path,
     request_id_dispenser: RequestIdDispenser,
 ) -> None:
     """StandaloneDownloadService.run_batch() downloads data and creates Parquet.
 
     Exercises the complete service lifecycle:
       1. Construct service with real config + tmp storage.
-      2. Patch check_download_safety to no-op (market hours irrelevant).
       3. Call run_batch() with 1 AAPL EquitySpec, bar_size="1 day", 7 days.
       4. Assert BatchResult metadata is correct.
       5. Assert Parquet file exists with canonical schema.
@@ -190,20 +175,18 @@ def test_service_single_symbol_download(
         ibkr_config=ibkr_config,
         storage_root=storage_root,
         metadata_db_path=metadata_db_path,
-        live_state_db_path=live_state_db_path,
         request_id_dispenser=request_id_dispenser,
     )
 
     spec: EquitySpec = _make_aapl_spec()
     start, end = _date_range()
 
-    with patch(_SAFETY_GATE_PATCH):
-        result: BatchResult = service.run_batch(
-            specs=[spec],
-            bar_size=_BAR_SIZE,
-            start_date=start,
-            end_date=end,
-        )
+    result: BatchResult = service.run_batch(
+        specs=[spec],
+        bar_size=_BAR_SIZE,
+        start_date=start,
+        end_date=end,
+    )
 
     # --- BatchResult assertions ---
     assert result.total_contracts == 1, (
@@ -267,7 +250,6 @@ def test_service_progress_events_fired(
     ibkr_config: IBKRConfig,
     storage_root: Path,
     metadata_db_path: Path,
-    live_state_db_path: Path,
     request_id_dispenser: RequestIdDispenser,
 ) -> None:
     """StandaloneDownloadService emits ProgressEvent callbacks during download.
@@ -288,7 +270,6 @@ def test_service_progress_events_fired(
         ibkr_config=ibkr_config,
         storage_root=storage_root,
         metadata_db_path=metadata_db_path,
-        live_state_db_path=live_state_db_path,
         request_id_dispenser=request_id_dispenser,
         progress_callback=_collect_progress,
     )
@@ -296,13 +277,12 @@ def test_service_progress_events_fired(
     spec: EquitySpec = _make_aapl_spec()
     start, end = _date_range()
 
-    with patch(_SAFETY_GATE_PATCH):
-        result: BatchResult = service.run_batch(
-            specs=[spec],
-            bar_size=_BAR_SIZE,
-            start_date=start,
-            end_date=end,
-        )
+    result: BatchResult = service.run_batch(
+        specs=[spec],
+        bar_size=_BAR_SIZE,
+        start_date=start,
+        end_date=end,
+    )
 
     # The download must succeed for progress assertions to be meaningful.
     assert result.total_contracts == 1
@@ -346,7 +326,6 @@ def test_service_multi_symbol_four_hour_batch(
     ibkr_config: IBKRConfig,
     storage_root: Path,
     metadata_db_path: Path,
-    live_state_db_path: Path,
     request_id_dispenser: RequestIdDispenser,
 ) -> None:
     """StandaloneDownloadService downloads 3 tickers with 4-hour bars in one batch.
@@ -376,20 +355,18 @@ def test_service_multi_symbol_four_hour_batch(
         ibkr_config=ibkr_config,
         storage_root=storage_root,
         metadata_db_path=metadata_db_path,
-        live_state_db_path=live_state_db_path,
         request_id_dispenser=request_id_dispenser,
         progress_callback=progress_events.append,
     )
 
     start, end = _date_range()
 
-    with patch(_SAFETY_GATE_PATCH):
-        result: BatchResult = service.run_batch(
-            specs=specs,
-            bar_size=_FOUR_HOUR_BAR_SIZE,
-            start_date=start,
-            end_date=end,
-        )
+    result: BatchResult = service.run_batch(
+        specs=specs,
+        bar_size=_FOUR_HOUR_BAR_SIZE,
+        start_date=start,
+        end_date=end,
+    )
 
     # --- BatchResult top-level assertions ---
     assert result.total_contracts == len(_BATCH_SYMBOLS), (

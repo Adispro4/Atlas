@@ -7,7 +7,6 @@ Covers all requirement traces for StandaloneDownloadService:
 - Req 4.2: Symbol validation (reject empty, unsafe, oversized)
 - Req 4.3: Batch size enforcement (>500 raises ValueError)
 - Req 4.6: Empty batch handling (return empty BatchResult, no connect)
-- Req 11.1: Market hours gate (MarketHoursError, no connect)
 
 All tests use mocked collaborators — no live TWS connection required.
 """
@@ -24,7 +23,7 @@ from hypothesis import HealthCheck, given, settings
 from hypothesis import strategies as st
 
 from src.core.config import IBKRConfig
-from src.core.errors import IBKRConnectionError, MarketHoursError
+from src.core.errors import IBKRConnectionError
 from src.core.request_ids import RequestIdDispenser
 from src.data.historical.download_service import (
     _MAX_BATCH_SIZE,
@@ -63,12 +62,6 @@ def metadata_db_path(tmp_path: Path) -> Path:
 
 
 @pytest.fixture
-def live_state_db_path(tmp_path: Path) -> Path:
-    """Return an absolute temporary live_state DB path."""
-    return tmp_path / "live_state.sqlite"
-
-
-@pytest.fixture
 def dispenser() -> RequestIdDispenser:
     """Return a fresh RequestIdDispenser."""
     return RequestIdDispenser(start_id=5000)
@@ -79,7 +72,6 @@ def service(
     ibkr_config: IBKRConfig,
     storage_root: Path,
     metadata_db_path: Path,
-    live_state_db_path: Path,
     dispenser: RequestIdDispenser,
 ) -> StandaloneDownloadService:
     """Return a fully constructed StandaloneDownloadService."""
@@ -87,7 +79,6 @@ def service(
         ibkr_config=ibkr_config,
         storage_root=storage_root,
         metadata_db_path=metadata_db_path,
-        live_state_db_path=live_state_db_path,
         request_id_dispenser=dispenser,
     )
 
@@ -126,7 +117,6 @@ class TestConstruction:
         ibkr_config: IBKRConfig,
         storage_root: Path,
         metadata_db_path: Path,
-        live_state_db_path: Path,
         dispenser: RequestIdDispenser,
     ) -> None:
         """Service accepts an optional progress_callback callable."""
@@ -135,7 +125,6 @@ class TestConstruction:
             ibkr_config=ibkr_config,
             storage_root=storage_root,
             metadata_db_path=metadata_db_path,
-            live_state_db_path=live_state_db_path,
             request_id_dispenser=dispenser,
             progress_callback=callback,
         )
@@ -145,7 +134,6 @@ class TestConstruction:
         self,
         storage_root: Path,
         metadata_db_path: Path,
-        live_state_db_path: Path,
         dispenser: RequestIdDispenser,
     ) -> None:
         """Constructor raises TypeError for non-IBKRConfig config."""
@@ -154,7 +142,6 @@ class TestConstruction:
                 ibkr_config="not_a_config",  # type: ignore[arg-type]
                 storage_root=storage_root,
                 metadata_db_path=metadata_db_path,
-                live_state_db_path=live_state_db_path,
                 request_id_dispenser=dispenser,
             )
 
@@ -162,7 +149,6 @@ class TestConstruction:
         self,
         ibkr_config: IBKRConfig,
         metadata_db_path: Path,
-        live_state_db_path: Path,
         dispenser: RequestIdDispenser,
     ) -> None:
         """Constructor raises ValueError for relative storage_root."""
@@ -171,7 +157,6 @@ class TestConstruction:
                 ibkr_config=ibkr_config,
                 storage_root=Path("relative/path"),
                 metadata_db_path=metadata_db_path,
-                live_state_db_path=live_state_db_path,
                 request_id_dispenser=dispenser,
             )
 
@@ -179,7 +164,6 @@ class TestConstruction:
         self,
         ibkr_config: IBKRConfig,
         storage_root: Path,
-        live_state_db_path: Path,
         dispenser: RequestIdDispenser,
     ) -> None:
         """Constructor raises ValueError for relative metadata_db_path."""
@@ -188,7 +172,6 @@ class TestConstruction:
                 ibkr_config=ibkr_config,
                 storage_root=storage_root,
                 metadata_db_path=Path("relative.sqlite"),
-                live_state_db_path=live_state_db_path,
                 request_id_dispenser=dispenser,
             )
 
@@ -196,7 +179,6 @@ class TestConstruction:
         self,
         ibkr_config: IBKRConfig,
         metadata_db_path: Path,
-        live_state_db_path: Path,
         dispenser: RequestIdDispenser,
     ) -> None:
         """Constructor raises TypeError for non-Path storage_root."""
@@ -205,7 +187,6 @@ class TestConstruction:
                 ibkr_config=ibkr_config,
                 storage_root="/string/path",  # type: ignore[arg-type]
                 metadata_db_path=metadata_db_path,
-                live_state_db_path=live_state_db_path,
                 request_id_dispenser=dispenser,
             )
 
@@ -214,7 +195,6 @@ class TestConstruction:
         ibkr_config: IBKRConfig,
         storage_root: Path,
         metadata_db_path: Path,
-        live_state_db_path: Path,
     ) -> None:
         """Constructor raises TypeError for non-RequestIdDispenser."""
         with pytest.raises(TypeError, match="request_id_dispenser must be a RequestIdDispenser"):
@@ -222,7 +202,6 @@ class TestConstruction:
                 ibkr_config=ibkr_config,
                 storage_root=storage_root,
                 metadata_db_path=metadata_db_path,
-                live_state_db_path=live_state_db_path,
                 request_id_dispenser="not_a_dispenser",  # type: ignore[arg-type]
             )
 
@@ -231,7 +210,6 @@ class TestConstruction:
         ibkr_config: IBKRConfig,
         storage_root: Path,
         metadata_db_path: Path,
-        live_state_db_path: Path,
         dispenser: RequestIdDispenser,
     ) -> None:
         """Constructor raises TypeError for non-callable progress_callback."""
@@ -240,7 +218,6 @@ class TestConstruction:
                 ibkr_config=ibkr_config,
                 storage_root=storage_root,
                 metadata_db_path=metadata_db_path,
-                live_state_db_path=live_state_db_path,
                 request_id_dispenser=dispenser,
                 progress_callback="not_callable",  # type: ignore[arg-type]
             )
@@ -429,7 +406,6 @@ class TestRunBatchEarlyRejection:
         specs_at_limit = [sample_equity_spec] * _MAX_BATCH_SIZE
 
         with (
-            patch("src.data.historical.download_service.check_download_safety"),
             patch("src.data.research_client.ResearchClient") as mock_client_cls,
             patch("src.data.historical.download_service.HistoricalDownloader") as mock_dl_cls,
         ):
@@ -462,30 +438,6 @@ class TestRunBatchEarlyRejection:
 
         assert result.total_contracts == _MAX_BATCH_SIZE
 
-    def test_market_hours_block_raises_without_connecting(
-        self,
-        service: StandaloneDownloadService,
-        sample_equity_spec: EquitySpec,
-    ) -> None:
-        """MarketHoursError propagates before any TWS connection is made."""
-        with (
-            patch(
-                "src.data.historical.download_service.check_download_safety",
-                side_effect=MarketHoursError("Market open AND positions active"),
-            ),
-            patch("src.data.research_client.ResearchClient") as mock_client_cls,
-            pytest.raises(MarketHoursError, match="Market open"),
-        ):
-            service.run_batch(
-                specs=[sample_equity_spec],
-                bar_size="1 day",
-                start_date=datetime(2024, 1, 1, tzinfo=UTC),
-                end_date=datetime(2024, 3, 1, tzinfo=UTC),
-            )
-
-        # ResearchClient must NEVER have been instantiated
-        mock_client_cls.assert_not_called()
-
 
 # ---------------------------------------------------------------------------
 # run_batch tests — successful delegation (Req 1.1)
@@ -502,7 +454,6 @@ class TestRunBatchDelegation:
     ) -> None:
         """Successful run delegates to download_batch() and disconnects."""
         with (
-            patch("src.data.historical.download_service.check_download_safety"),
             patch("src.data.research_client.ResearchClient") as mock_client_cls,
             patch("src.data.historical.download_service.HistoricalDownloader") as mock_dl_cls,
         ):
@@ -551,7 +502,6 @@ class TestRunBatchDelegation:
         bar_size = "5 mins"
 
         with (
-            patch("src.data.historical.download_service.check_download_safety"),
             patch("src.data.research_client.ResearchClient") as mock_client_cls,
             patch("src.data.historical.download_service.HistoricalDownloader") as mock_dl_cls,
         ):
@@ -604,7 +554,6 @@ class TestRunBatchDelegation:
         end = datetime(2024, 6, 1, tzinfo=UTC)
 
         with (
-            patch("src.data.historical.download_service.check_download_safety"),
             patch("src.data.research_client.ResearchClient") as mock_client_cls,
             patch("src.data.historical.download_service.HistoricalDownloader") as mock_dl_cls,
         ):
@@ -649,7 +598,6 @@ class TestRunBatchDelegation:
         ibkr_config: IBKRConfig,
         storage_root: Path,
         metadata_db_path: Path,
-        live_state_db_path: Path,
         dispenser: RequestIdDispenser,
         sample_equity_spec: EquitySpec,
     ) -> None:
@@ -659,13 +607,11 @@ class TestRunBatchDelegation:
             ibkr_config=ibkr_config,
             storage_root=storage_root,
             metadata_db_path=metadata_db_path,
-            live_state_db_path=live_state_db_path,
             request_id_dispenser=dispenser,
             progress_callback=callback,
         )
 
         with (
-            patch("src.data.historical.download_service.check_download_safety"),
             patch("src.data.research_client.ResearchClient") as mock_client_cls,
             patch("src.data.historical.download_service.HistoricalDownloader") as mock_dl_cls,
         ):
@@ -704,7 +650,6 @@ class TestRunBatchDelegation:
     ) -> None:
         """None progress_callback is passed as None to download_batch()."""
         with (
-            patch("src.data.historical.download_service.check_download_safety"),
             patch("src.data.research_client.ResearchClient") as mock_client_cls,
             patch("src.data.historical.download_service.HistoricalDownloader") as mock_dl_cls,
         ):
@@ -752,7 +697,6 @@ class TestRunBatchConnectionFailure:
     ) -> None:
         """IBKRConnectionError from connect() propagates to caller."""
         with (
-            patch("src.data.historical.download_service.check_download_safety"),
             patch("src.data.research_client.ResearchClient") as mock_client_cls,
         ):
             mock_client = MagicMock()
@@ -779,7 +723,6 @@ class TestRunBatchConnectionFailure:
         the try block.
         """
         with (
-            patch("src.data.historical.download_service.check_download_safety"),
             patch("src.data.research_client.ResearchClient") as mock_client_cls,
         ):
             mock_client = MagicMock()
@@ -813,7 +756,6 @@ class TestRunBatchGuaranteedDisconnect:
     ) -> None:
         """disconnect() called after successful download_batch completion."""
         with (
-            patch("src.data.historical.download_service.check_download_safety"),
             patch("src.data.research_client.ResearchClient") as mock_client_cls,
             patch("src.data.historical.download_service.HistoricalDownloader") as mock_dl_cls,
         ):
@@ -852,7 +794,6 @@ class TestRunBatchGuaranteedDisconnect:
     ) -> None:
         """disconnect() called even when download_batch raises an exception."""
         with (
-            patch("src.data.historical.download_service.check_download_safety"),
             patch("src.data.research_client.ResearchClient") as mock_client_cls,
             patch("src.data.historical.download_service.HistoricalDownloader") as mock_dl_cls,
         ):
@@ -880,7 +821,6 @@ class TestRunBatchGuaranteedDisconnect:
     ) -> None:
         """disconnect() called even when HistoricalDownloader construction fails."""
         with (
-            patch("src.data.historical.download_service.check_download_safety"),
             patch("src.data.research_client.ResearchClient") as mock_client_cls,
             patch(
                 "src.data.historical.download_service.HistoricalDownloader",
@@ -908,7 +848,6 @@ class TestRunBatchGuaranteedDisconnect:
     ) -> None:
         """disconnect() called even when MetadataIndex construction fails."""
         with (
-            patch("src.data.historical.download_service.check_download_safety"),
             patch("src.data.research_client.ResearchClient") as mock_client_cls,
             patch(
                 "src.data.historical.download_service.MetadataIndex",
@@ -1087,14 +1026,12 @@ class TestProperty3BatchSizeEnforcement:
         )
         storage_root = tmp_path / "data"
         metadata_db_path = tmp_path / "metadata.sqlite"
-        live_state_db_path = tmp_path / "live_state.sqlite"
         dispenser = RequestIdDispenser(start_id=9000)
 
         service = StandaloneDownloadService(
             ibkr_config=ibkr_config,
             storage_root=storage_root,
             metadata_db_path=metadata_db_path,
-            live_state_db_path=live_state_db_path,
             request_id_dispenser=dispenser,
         )
 
@@ -1164,14 +1101,12 @@ class TestProperty4GuaranteedDisconnect:
         )
         storage_root = tmp_path / "data"
         metadata_db_path = tmp_path / "metadata.sqlite"
-        live_state_db_path = tmp_path / "live_state.sqlite"
         dispenser = RequestIdDispenser(start_id=9000)
 
         service = StandaloneDownloadService(
             ibkr_config=ibkr_config,
             storage_root=storage_root,
             metadata_db_path=metadata_db_path,
-            live_state_db_path=live_state_db_path,
             request_id_dispenser=dispenser,
         )
 
@@ -1189,7 +1124,6 @@ class TestProperty4GuaranteedDisconnect:
         mock_client.fetch_contract_details.return_value = []
 
         patches = [
-            patch("src.data.historical.download_service.check_download_safety"),
             patch("src.data.research_client.ResearchClient", return_value=mock_client),
         ]
 
@@ -1259,14 +1193,12 @@ class TestProperty4GuaranteedDisconnect:
         )
         storage_root = tmp_path / "data"
         metadata_db_path = tmp_path / "metadata.sqlite"
-        live_state_db_path = tmp_path / "live_state.sqlite"
         dispenser = RequestIdDispenser(start_id=9000)
 
         service = StandaloneDownloadService(
             ibkr_config=ibkr_config,
             storage_root=storage_root,
             metadata_db_path=metadata_db_path,
-            live_state_db_path=live_state_db_path,
             request_id_dispenser=dispenser,
         )
 
@@ -1296,7 +1228,6 @@ class TestProperty4GuaranteedDisconnect:
         )
 
         with (
-            patch("src.data.historical.download_service.check_download_safety"),
             patch("src.data.research_client.ResearchClient", return_value=mock_client),
             patch(
                 "src.data.historical.download_service.HistoricalDownloader",
@@ -1348,14 +1279,12 @@ class TestProperty5ResultCountEqualsInputCount:
         )
         storage_root = tmp_path / "data"
         metadata_db_path = tmp_path / "metadata.sqlite"
-        live_state_db_path = tmp_path / "live_state.sqlite"
         dispenser = RequestIdDispenser(start_id=9000)
 
         service = StandaloneDownloadService(
             ibkr_config=ibkr_config,
             storage_root=storage_root,
             metadata_db_path=metadata_db_path,
-            live_state_db_path=live_state_db_path,
             request_id_dispenser=dispenser,
         )
 
@@ -1386,7 +1315,6 @@ class TestProperty5ResultCountEqualsInputCount:
         )
 
         with (
-            patch("src.data.historical.download_service.check_download_safety"),
             patch("src.data.research_client.ResearchClient", return_value=mock_client),
             patch(
                 "src.data.historical.download_service.HistoricalDownloader",
@@ -1425,14 +1353,12 @@ class TestProperty5ResultCountEqualsInputCount:
         )
         storage_root = tmp_path / "data"
         metadata_db_path = tmp_path / "metadata.sqlite"
-        live_state_db_path = tmp_path / "live_state.sqlite"
         dispenser = RequestIdDispenser(start_id=9000)
 
         service = StandaloneDownloadService(
             ibkr_config=ibkr_config,
             storage_root=storage_root,
             metadata_db_path=metadata_db_path,
-            live_state_db_path=live_state_db_path,
             request_id_dispenser=dispenser,
         )
 
@@ -1479,7 +1405,6 @@ class TestProperty5ResultCountEqualsInputCount:
         )
 
         with (
-            patch("src.data.historical.download_service.check_download_safety"),
             patch("src.data.research_client.ResearchClient", return_value=mock_client),
             patch(
                 "src.data.historical.download_service.HistoricalDownloader",
@@ -1541,14 +1466,12 @@ class TestProperty6PerSymbolFailureIsolation:
         )
         storage_root = tmp_path / "data"
         metadata_db_path = tmp_path / "metadata.sqlite"
-        live_state_db_path = tmp_path / "live_state.sqlite"
         dispenser = RequestIdDispenser(start_id=9000)
 
         service = StandaloneDownloadService(
             ibkr_config=ibkr_config,
             storage_root=storage_root,
             metadata_db_path=metadata_db_path,
-            live_state_db_path=live_state_db_path,
             request_id_dispenser=dispenser,
         )
 
@@ -1606,7 +1529,6 @@ class TestProperty6PerSymbolFailureIsolation:
         )
 
         with (
-            patch("src.data.historical.download_service.check_download_safety"),
             patch("src.data.research_client.ResearchClient", return_value=mock_client),
             patch(
                 "src.data.historical.download_service.HistoricalDownloader",
@@ -1651,14 +1573,12 @@ class TestProperty6PerSymbolFailureIsolation:
         )
         storage_root = tmp_path / "data"
         metadata_db_path = tmp_path / "metadata.sqlite"
-        live_state_db_path = tmp_path / "live_state.sqlite"
         dispenser = RequestIdDispenser(start_id=9000)
 
         service = StandaloneDownloadService(
             ibkr_config=ibkr_config,
             storage_root=storage_root,
             metadata_db_path=metadata_db_path,
-            live_state_db_path=live_state_db_path,
             request_id_dispenser=dispenser,
         )
 
@@ -1710,7 +1630,6 @@ class TestProperty6PerSymbolFailureIsolation:
         )
 
         with (
-            patch("src.data.historical.download_service.check_download_safety"),
             patch("src.data.research_client.ResearchClient", return_value=mock_client),
             patch(
                 "src.data.historical.download_service.HistoricalDownloader",
@@ -1796,7 +1715,6 @@ class TestRunBatchTuples:
         tuples = [(sample_equity_spec, "5 mins", start, end)]
 
         with (
-            patch("src.data.historical.download_service.check_download_safety"),
             patch("src.data.research_client.ResearchClient") as mock_client_cls,
             patch("src.data.historical.download_service.HistoricalDownloader") as mock_dl_cls,
         ):
@@ -1845,7 +1763,6 @@ class TestRunBatchTuples:
         ]
 
         with (
-            patch("src.data.historical.download_service.check_download_safety"),
             patch("src.data.research_client.ResearchClient") as mock_client_cls,
             patch("src.data.historical.download_service.HistoricalDownloader") as mock_dl_cls,
         ):
@@ -1885,7 +1802,6 @@ class TestRunBatchTuples:
         tuples = [(sample_equity_spec, "1 day", datetime(2024, 1, 1, tzinfo=UTC), datetime(2024, 3, 1, tzinfo=UTC))]
 
         with (
-            patch("src.data.historical.download_service.check_download_safety"),
             patch("src.data.research_client.ResearchClient") as mock_client_cls,
             patch("src.data.historical.download_service.HistoricalDownloader") as mock_dl_cls,
         ):

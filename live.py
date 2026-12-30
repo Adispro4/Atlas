@@ -5,7 +5,7 @@ with dispatcher, heartbeat monitor, and strategy dispatch (Phase 5).
 
 Usage::
 
-    python live.py --config config/config_paper.yaml
+    python live.py --config config/config.yaml
 
 Sequence:
   1. Parse --config CLI argument.
@@ -13,8 +13,9 @@ Sequence:
   3. Load and validate config via load_and_validate_config().
   4. Call configure_logging() immediately after validation.
   5. Check for KILLSWITCH_{MODE} lockfile -- exit(1) if present.
-  6. Register SIGINT/SIGTERM handlers for graceful shutdown.
-  7. Create LiveContext, IBKRGateway, run via asyncio.run().
+  6. Claim the files, port and client ID of the account -- exit(1) if another process has them.
+  7. Register SIGINT/SIGTERM handlers for graceful shutdown.
+  8. Create LiveContext, IBKRGateway, run via asyncio.run().
 """
 
 from __future__ import annotations
@@ -29,6 +30,7 @@ from typing import Any
 
 from src.core.config import SystemConfig, load_and_validate_config, resolve_config_path
 from src.core.const import FIRST_LIVE_REQUEST_ID, KILL_SWITCH_DIR
+from src.core.errors import ConfigurationError
 from src.core.logging import configure_logging
 
 
@@ -204,6 +206,7 @@ async def _run_gateway(config: SystemConfig, config_path: Path) -> None:  # noqa
     from src.execution.orchestration.daily_runner import DailyRunner
     from src.execution.orchestration.dispatcher import StrategyDispatcher
     from src.execution.orchestration.drift import DriftMonitor
+    from src.execution.orchestration.run_window import hold_run_windows
     from src.execution.orchestration.schedule import MorningSchedule
     from src.execution.orders.broker_events import BrokerEventProcessor
     from src.execution.orders.execution import ExecutionManager, VirtualLedger
@@ -572,6 +575,7 @@ async def _run_gateway(config: SystemConfig, config_path: Path) -> None:  # noqa
                     shutdown_manager.set_dispatcher_task(sd_task)
                     us_task = tg.create_task(universe_scheduler.run(shutdown_event))  # noqa: F841
                     eod_task = tg.create_task(eod_refresh_task.run(shutdown_event))  # noqa: F841
+                    tg.create_task(hold_run_windows(config, shutdown_event, kill_switch_event))
 
                     # Feature 9.2: API server + position monitor
                     api_task = tg.create_task(api_server.serve())  # noqa: F841
@@ -691,12 +695,20 @@ def main() -> None:
 
     # 3. Configure logging immediately after config validation (Req 13.2)
     log_dir = Path(config.storage.log_dir).resolve()
-    configure_logging(
-        log_dir=log_dir,
-        level=config.logging.level,
-        max_mb=config.logging.rotate_max_mb,
-        retention_days=config.logging.retention_days,
-    )
+    mode = config.ibkr.trading_mode
+    try:
+        configure_logging(
+            log_dir=log_dir,
+            level=config.logging.level,
+            max_mb=config.logging.rotate_max_mb,
+            retention_days=config.logging.retention_days,
+            # A command such as "flatten" runs beside the trading process, so it has a log of its own.
+            name=f"live_{mode}" if args.command is None else f"live_{mode}_command",
+            shared_name=args.command is not None,
+        )
+    except ConfigurationError as exc:
+        print(f"Fatal: {exc}", file=sys.stderr)
+        sys.exit(1)
 
     # 4. Dispatch: CLI command or gateway lifecycle
     if args.command in ("flatten", "reduce"):
@@ -709,6 +721,16 @@ def main() -> None:
     # Check kill switch lockfile for gateway mode (Req 13.3)
     _check_kill_switch(config)
 
+    from src.execution.account_files import AccountFiles
+
+    account_files = AccountFiles(config)
+    try:
+        account_files.claim()
+    except ConfigurationError as exc:
+        logger.critical("Refusing to start: %s", exc, extra=_DOMAIN)
+        print(f"Fatal: {exc}", file=sys.stderr)
+        sys.exit(1)
+
     # Run the async gateway lifecycle (Req 13.4)
     # Signal handlers are now registered inside _run_gateway() via ShutdownManager
     logger.info(
@@ -718,7 +740,10 @@ def main() -> None:
         config.ibkr.port,
         extra=_DOMAIN,
     )
-    asyncio.run(_run_gateway(config, config_path))
+    try:
+        asyncio.run(_run_gateway(config, config_path))
+    finally:
+        account_files.release()
 
 
 if __name__ == "__main__":

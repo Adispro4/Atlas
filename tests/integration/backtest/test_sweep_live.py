@@ -133,7 +133,6 @@ def _download_data(config: SystemConfig, storage_root: Path, metadata_db_path: P
     Uses StandaloneDownloadService with the real IBKR connection.
     Raises IBKRConnectionError if TWS is unreachable.
     """
-    live_state_db_path = storage_root / "live_state.sqlite"
     request_id_dispenser = RequestIdDispenser(start_id=5000)
 
     specs = [
@@ -154,7 +153,6 @@ def _download_data(config: SystemConfig, storage_root: Path, metadata_db_path: P
         ibkr_config=config.ibkr,
         storage_root=storage_root,
         metadata_db_path=metadata_db_path,
-        live_state_db_path=live_state_db_path,
         request_id_dispenser=request_id_dispenser,
     )
 

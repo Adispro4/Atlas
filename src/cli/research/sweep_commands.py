@@ -217,7 +217,6 @@ def _auto_download_for_sweep(
 
     storage_root = Path(config.storage.historical_data_path).resolve()
     metadata_db_path = storage_root / "metadata.sqlite"
-    live_state_db_path = Path(config.storage.live_state_db).resolve()
 
     # Determine date range
     effective_start = start_date if start_date else datetime(2020, 1, 1, tzinfo=UTC)
@@ -239,7 +238,6 @@ def _auto_download_for_sweep(
         ibkr_config=config.ibkr,
         storage_root=storage_root,
         metadata_db_path=metadata_db_path,
-        live_state_db_path=live_state_db_path,
         request_id_dispenser=request_id_dispenser,
     )
 

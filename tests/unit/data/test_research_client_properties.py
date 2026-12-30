@@ -141,8 +141,7 @@ def _build_bar(raw: dict[str, Any]) -> Any:
 
 class TestProperty1ClientIdSelection:
     """Property 1: For ANY valid IBKRConfig, the client ID passed to
-    EClient.connect() must equal client_id_paper when trading_mode='paper'
-    and client_id_live when trading_mode='live'.
+    EClient.connect() must be client_id_research, whatever the trading mode.
 
     Validates: Requirement 1.1
     """
@@ -150,12 +149,11 @@ class TestProperty1ClientIdSelection:
     @given(config=_ibkr_configs)
     @settings(max_examples=200, deadline=None)
     def test_property_1_client_id_selection(self, config: IBKRConfig) -> None:
-        """EClient.connect() receives the correct client_id for the given trading_mode."""
+        """EClient.connect() receives the client ID that belongs to research."""
         dispenser = RequestIdDispenser(start_id=1000)
         client = ResearchClient(config=config, request_id_dispenser=dispenser)
 
-        # Expected client ID based on trading_mode
-        expected_client_id = config.client_id_paper if config.trading_mode == "paper" else config.client_id_live
+        expected_client_id = config.client_id_research
 
         # We need to mock enough of the connect() flow to capture the client_id
         # that gets passed to EClient.connect() without actually connecting.

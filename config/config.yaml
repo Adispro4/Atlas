@@ -13,13 +13,16 @@
 ibkr:
   host: "127.0.0.1"
   port: 7497                        # TWS paper: 7497, TWS live: 7496, Gateway: 4001/4002
-  client_id_live: 1
+  client_id_live: 1                 # Each process connects to TWS with an ID of its own
   client_id_paper: 2
+  client_id_dry_run: 3
+  client_id_research: 4             # Downloads by research.py
   heartbeat_timeout_sec: 10
   outbound_msg_rate_limit: 50       # IBKR hard limit: 50 msgs/sec
   trading_mode: "paper"             # "live" | "paper"
 
-# File paths for all persistent storage
+# File paths for all persistent storage. The databases belong to this account alone:
+# live trading has files of its own (config_live.yaml.example).
 storage:
   historical_data_path: "${DATA_DIR}/historical"
   strategy_registry_db: "./research/strategy_registry.sqlite"
@@ -136,6 +139,10 @@ execution:
   daily_wake_time_et: "09:00"                 # New York time at which strategies run, on the last close
   order_submission_deadline_et: "09:20"       # Later than this, nothing is sent for the open (at most 09:25)
   weekly_rebalance_day: 0                     # Weekly strategies: 0 = Monday, or the next session
+
+# Operator API of this trading process, on 127.0.0.1 only
+monitoring:
+  api_port: 8421                              # A port of its own for each trading process
 
 # Data ingestion layer
 data:

@@ -42,7 +42,7 @@ A feature is specified only after its dependencies are built, unless Adam decide
 |-------|-------------|------------------|------------|
 | 2.1 | **Research Connection Client** | Minimal synchronous ibapi connection for `research.py` (connect, request, collect, disconnect). No janus, no async — simple blocking `EClient` usage. | 1.1 |
 | 2.2 | **Historical Data Downloader** | `src/data/historical/downloader.py`, `src/data/historical/parquet_store.py`, `src/data/historical/metadata.py` | 1.1, 2.1 |
-| 2.3 | **Data Download Standalone** | `research.py` CLI entry point, `src/data/historical/download_service.py`, `src/data/historical/resolver.py`, `src/data/historical/progress.py`, `src/data/historical/market_hours.py`, `src/core/errors.MarketHoursError` | 2.2 |
+| 2.3 | **Data Download Standalone** | `research.py` CLI entry point, `src/data/historical/download_service.py`, `src/data/historical/resolver.py`, `src/data/historical/progress.py` | 2.2 |
 | 2.4 | **Data Normalization & Gap Detection** | `src/data/historical/normalizer.py`, gap log schema | 2.2, 2.3 |
 
 ### Phase 3 — Backtesting Engine (Requires data + strategy interface)
@@ -70,7 +70,7 @@ A feature is specified only after its dependencies are built, unless Adam decide
 | 4.3 | **Live Market Data Feed & Bar Aggregator** | `src/data/live/feed_manager.py`, `BarAccumulator`, MTF aggregation | 4.1, 1.3 |
 | 4.4 | **Execution Manager & Risk Gate** | `src/execution/orders/execution.py`, `src/execution/orders/risk.py`, 10-gate validation, bracket enforcement | 4.1, 4.2, 1.2 |
 | 4.5 | **Virtual Ledger & State Persistence** | `src/execution/state/state.py`, `strategy_positions` table, `strategy_trades` table | 4.4 |
-| 4.6 | **Boot Reconciliation** | Position + order reconciliation (SR-01, SR-02), PermId mapping, `session_state` dirty-flag schema (consumed by Feature 2.3 download safety gate and crash detection via `logs/incidents/`) | 4.1, 4.5 |
+| 4.6 | **Boot Reconciliation** | Position + order reconciliation (SR-01, SR-02), PermId mapping, `session_state` dirty-flag schema (crash detection via `logs/incidents/`) | 4.1, 4.5 |
 
 ### Phase 5 — Live Strategy Execution (Requires gateway + execution + data)
 

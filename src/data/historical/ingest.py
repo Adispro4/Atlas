@@ -1122,12 +1122,6 @@ class DataIngester:
 
         merged = pd.concat([existing_df, incoming_df]).sort_index()
 
-        # Delete the existing file so ParquetStore.write() does not
-        # re-read it internally — the merge was already done above.
-        existing_path = self._store.get_file_path(config.symbol, config.sec_type, config.bar_size)
-        if existing_path is not None:
-            existing_path.unlink()
-
         return merged, None
 
     def _overwrite_overlap(
@@ -1255,36 +1249,38 @@ class DataIngester:
                     error_message=f"All {original_count} rows rejected during validation at {resolved_path}",
                 )
 
-            # Step 7: Overlap policy
-            df_to_write, overlap_error = self._apply_overlap_policy(config, valid_df)
-            if overlap_error is not None:
-                return IngestResult(
-                    success=False,
-                    rows_imported=0,
-                    rows_rejected=0,
-                    parquet_path=None,
-                    normalization_result=None,
-                    warnings=warnings,
-                    error_message=overlap_error,
-                )
+            # One lock from reading the stored bars to the last write, so no download slips in between.
+            with self._store.locked(config.symbol, config.sec_type, config.bar_size):
+                # Step 7: Overlap policy
+                df_to_write, overlap_error = self._apply_overlap_policy(config, valid_df)
+                if overlap_error is not None:
+                    return IngestResult(
+                        success=False,
+                        rows_imported=0,
+                        rows_rejected=0,
+                        parquet_path=None,
+                        normalization_result=None,
+                        warnings=warnings,
+                        error_message=overlap_error,
+                    )
 
-            # Step 8: Write to Parquet
-            bak = getattr(self, "_overwrite_backup_path", None)
-            try:
-                parquet_path = self._store.write(df_to_write, config.symbol, config.sec_type, config.bar_size)
-            except Exception:
-                # Restore backup on write failure (overwrite path only)
+                # Step 8: Write to Parquet
+                bak = getattr(self, "_overwrite_backup_path", None)
+                try:
+                    parquet_path = self._store.write(df_to_write, config.symbol, config.sec_type, config.bar_size)
+                except Exception:
+                    # Restore backup on write failure (overwrite path only)
+                    if bak is not None and bak.exists():
+                        bak.rename(bak.with_suffix(""))
+                    raise
+                # Clean up overwrite backup on success
                 if bak is not None and bak.exists():
-                    bak.rename(bak.with_suffix(""))
-                raise
-            # Clean up overwrite backup on success
-            if bak is not None and bak.exists():
-                bak.unlink()
-            self._overwrite_backup_path = None
+                    bak.unlink()
+                self._overwrite_backup_path = None
 
-            # Step 9: Metadata + normalization
-            normalization_result, extra_warnings = self._update_metadata(config, valid_df, parquet_path)
-            warnings.extend(extra_warnings)
+                # Step 9: Metadata + normalization
+                normalization_result, extra_warnings = self._update_metadata(config, valid_df, parquet_path)
+                warnings.extend(extra_warnings)
 
             # Step 10: Return success
             rows_rejected = original_count - len(valid_df)

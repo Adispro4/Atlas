@@ -72,6 +72,7 @@ class IBKRConfig(BaseModel):
     client_id_live: int = Field(default=1, ge=0)
     client_id_paper: int = Field(default=2, ge=0)
     client_id_dry_run: int = Field(default=3, ge=0)
+    client_id_research: int = Field(default=4, ge=0)
     heartbeat_timeout_sec: int = Field(default=10, ge=4)
     outbound_msg_rate_limit: int = Field(default=50, ge=1)
     trading_mode: Literal["live", "paper", "dry_run"] = "paper"
@@ -81,22 +82,23 @@ class IBKRConfig(BaseModel):
 
     @model_validator(mode="after")
     def _validate_client_ids_distinct(self) -> "IBKRConfig":
-        """Ensure client_id_live, client_id_paper, and client_id_dry_run are pairwise distinct.
+        """Ensure that the client IDs of live, paper, dry run and research differ.
 
-        Tri-process isolation (architecture.md §1) requires separate client IDs
-        so live, paper, and dry_run processes do not conflict on the same TWS/Gateway.
+        IBKR refuses a second connection with the same ID, so research needs its
+        own to download while Atlas trades.
         """
         ids: dict[str, int] = {
             "client_id_live": self.client_id_live,
             "client_id_paper": self.client_id_paper,
             "client_id_dry_run": self.client_id_dry_run,
+            "client_id_research": self.client_id_research,
         }
         seen: dict[int, str] = {}
         for name, value in ids.items():
             if value in seen:
                 msg = (
                     f"{seen[value]} ({value}) and {name} ({value}) must differ — "
-                    f"tri-process isolation requires distinct client IDs per process"
+                    f"each process needs a client ID of its own"
                 )
                 raise ValueError(msg)
             seen[value] = name
