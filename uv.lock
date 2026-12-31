@@ -917,6 +917,7 @@ dev = [
     { name = "import-linter" },
     { name = "mypy" },
     { name = "pandas-ta" },
+    { name = "psutil" },
     { name = "pytest" },
     { name = "pytest-cov" },
     { name = "ruff" },
@@ -927,6 +928,7 @@ excel = [
 ]
 research = [
     { name = "exchange-calendars" },
+    { name = "openpyxl" },
     { name = "vectorbt" },
 ]
 
@@ -944,10 +946,12 @@ requires-dist = [
     { name = "mypy", marker = "extra == 'dev'", specifier = "==1.14.1" },
     { name = "numpy", specifier = "==2.2.6" },
     { name = "openpyxl", marker = "extra == 'excel'", specifier = ">=3.1.0,<4.0" },
+    { name = "openpyxl", marker = "extra == 'research'", specifier = ">=3.1.0,<4.0" },
     { name = "pandas", specifier = "==2.3.3" },
     { name = "pandas-ta", marker = "extra == 'dev'", specifier = "==0.4.71b0" },
     { name = "plotly", specifier = ">=7.1.0" },
     { name = "protobuf", specifier = "==5.29.5" },
+    { name = "psutil", marker = "extra == 'dev'", specifier = ">=7.0" },
     { name = "pyarrow", specifier = "==18.1.0" },
     { name = "pydantic", specifier = "==2.11.3" },
     { name = "pytest", marker = "extra == 'dev'", specifier = "==8.3.5" },

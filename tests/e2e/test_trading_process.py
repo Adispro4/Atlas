@@ -2,13 +2,13 @@
 
 from __future__ import annotations
 
-import signal
 import time
 from contextlib import closing
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 from zoneinfo import ZoneInfo
 
+import psutil
 import pytest
 
 from src.core.releases import open_read_only
@@ -151,8 +151,10 @@ def test_a_day_with_start_restart_and_stop(pc: Pc) -> None:
 
 def test_the_kill_switch_closes_everything_and_blocks_the_next_start(pc: Pc) -> None:
     pc.buy()
+    pc.sim.call("close_market")  # its orders wait, so that there is time to look
     assert "closes all positions" in pc.trading.trigger_kill_switch()
-    assert pc.trading.look(fresh=True).state is ProcessState.CLOSING
+    pc.until(ProcessState.CLOSING)
+    pc.sim.call("open_market", AAPL=101.0)
     pc.wait(lambda: pc.held() == {}, "all positions to be closed")
     assert pc.until(ProcessState.HALTED).running is False
     child = pc.trading._child
@@ -173,6 +175,7 @@ def test_the_kill_switch_sends_both_messages(pc: Pc, monkeypatch: pytest.MonkeyP
     monkeypatch.setenv("ATLAS_TEST_TELEGRAM_URL", telegram.url)
     try:
         pc.buy()
+        telegram.wait_for(1)
         pc.trading.trigger_kill_switch()
         pc.wait(lambda: pc.held() == {}, "all positions to be closed")
         pc.until(ProcessState.HALTED, seconds=60)
@@ -212,7 +215,7 @@ def test_a_process_that_hangs_or_dies(pc: Pc, monkeypatch: pytest.MonkeyPatch) -
     pc.buy()
     child = pc.trading._child
     assert child is not None
-    child.send_signal(signal.SIGSTOP)
+    psutil.Process(child.pid).suspend()
     try:
         assert pc.trading.look(fresh=True).state is ProcessState.RUNNING, "it may only be busy"
         pc.harness.set_time("2026-12-29T10:45:00")

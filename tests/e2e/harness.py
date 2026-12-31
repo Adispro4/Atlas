@@ -7,7 +7,9 @@ and a clock. ``run()`` is one Atlas process. Call it again to restart Atlas.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import copy
+import gc
 import shutil
 import socket
 import sqlite3
@@ -399,6 +401,7 @@ class Workspace:
         return 0
 
     def _restore_after_crash(self) -> None:
+        _close_databases(self.folder / "data")
         shutil.rmtree(self.folder / "data")
         (self.folder / "data_at_crash").rename(self.folder / "data")
 
@@ -457,6 +460,16 @@ def hurry(monkeypatch: pytest.MonkeyPatch) -> None:
     # Nothing arrives late from the simulated broker, so do not wait for it.
     monkeypatch.setitem(BootReconciler.__init__.__kwdefaults__, "position_grace_period_sec", 0.1)
     monkeypatch.setattr(position_monitor, "SETTLE_SECONDS", 0.1)
+
+
+def _close_databases(folder: Path) -> None:
+    """Close what a crashed Atlas left open in *folder*. Windows deletes no open file."""
+    for found in gc.get_objects():
+        if isinstance(found, sqlite3.Connection):
+            with contextlib.suppress(sqlite3.ProgrammingError):  # closed already, or of another thread
+                files = [Path(row[2]) for row in found.execute("PRAGMA database_list") if row[2]]
+                if any(file.is_relative_to(folder.resolve()) for file in files):
+                    found.close()
 
 
 class Harness(Workspace):

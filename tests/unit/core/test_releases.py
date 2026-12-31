@@ -191,9 +191,11 @@ def test_the_code_hash_follows_the_imports_of_the_strategy(atlas_copy: Path) -> 
 
 
 def test_line_endings_do_not_count(atlas_copy: Path) -> None:
-    before = shared_code_hash(SOURCE)
     path = atlas_copy / "src/core/order_rules.py"
-    path.write_bytes(path.read_bytes().replace(b"\n", b"\r\n"))
+    text = path.read_bytes().replace(b"\r\n", b"\n")  # git may have written it with either
+    path.write_bytes(text)
+    before = shared_code_hash(SOURCE)
+    path.write_bytes(text.replace(b"\n", b"\r\n"))
     assert shared_code_hash(SOURCE) == before
 
 

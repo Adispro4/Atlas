@@ -139,6 +139,7 @@ def test_the_size_limit(client: TestClient, dashboard: Dashboard) -> None:
         (b"{}", {"Content-Type": "text/plain"}, 415),
         (b"a=1", {"Content-Type": "application/x-www-form-urlencoded"}, 415),
     ],
+    ids=["cut-off", "not-text", "too-deep", "plain-text", "form"],
 )
 def test_only_json_is_read(
     client: TestClient,

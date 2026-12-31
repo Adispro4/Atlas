@@ -211,6 +211,7 @@ class StandaloneDownloadService:
         )
 
         client.connect()
+        metadata: MetadataIndex | None = None
 
         try:
             # Step 4: Construct collaborators with the live connection.
@@ -268,6 +269,8 @@ class StandaloneDownloadService:
                 extra=_DOMAIN,
             )
             client.disconnect()
+            if metadata is not None:
+                metadata.close()
 
     def run_batch_tuples(
         self,
@@ -335,6 +338,7 @@ class StandaloneDownloadService:
         )
 
         client.connect()
+        metadata: MetadataIndex | None = None
 
         try:
             store = ParquetStore(self._storage_root)
@@ -383,6 +387,8 @@ class StandaloneDownloadService:
                 extra=_DOMAIN,
             )
             client.disconnect()
+            if metadata is not None:
+                metadata.close()
 
     # ------------------------------------------------------------------
     # Post-download normalization

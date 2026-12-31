@@ -525,7 +525,7 @@ def test_an_estimate_counts_and_times_but_saves_nothing(lab: Lab) -> None:
         StepRequest(strategy="dip", start=START, ranges=RANGES), lab.config(), implementations=lab.implementations
     )
 
-    assert (found["combinations"], found["left_out"], found["processes"]) == (9, 0, tries.process_count(None))
+    assert (found["combinations"], found["left_out"], found["processes"]) == (9, 0, min(9, tries.process_count(None)))
     assert found["seconds"] >= 0
     assert lab.research.steps("dip") == []
     assert lab.periods.unseen_from("dip") is None

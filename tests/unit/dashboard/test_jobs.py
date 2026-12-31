@@ -338,6 +338,16 @@ def test_a_folder_of_an_earlier_database_is_emptied(queue: JobQueue) -> None:
     assert until_ended(queue, number).exit_code == 4
 
 
+def _link(link: Path, folder: Path) -> None:
+    """A link to *folder*. On Windows a junction, because a symbolic link needs special rights there."""
+    if sys.platform == "win32":
+        import _winapi
+
+        _winapi.CreateJunction(str(folder), str(link))
+    else:
+        link.symlink_to(folder, target_is_directory=True)
+
+
 def test_clean_up_removes_old_rows_and_only_folders_of_jobs(database: OwnDatabase, tmp_path: Path) -> None:
     queue = make_queue(database, keep_jobs=2, keep_days=90)
     ids = [add(queue, "result") for _ in range(4)]
@@ -352,7 +362,7 @@ def test_clean_up_removes_old_rows_and_only_folders_of_jobs(database: OwnDatabas
     # A link where a folder of a job would be is not followed.
     (queue.folder / str(ids[0]) / "input.txt").unlink(missing_ok=True)
     (queue.folder / str(ids[0])).rmdir()
-    (queue.folder / str(ids[0])).symlink_to(outside, target_is_directory=True)
+    _link(queue.folder / str(ids[0]), outside)
 
     queue.clean_up()
 
