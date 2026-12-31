@@ -133,7 +133,7 @@ The moment is `open`, `trigger` (the price rose to a buy stop, so the high came 
 
 **Live.** `entry_price()` returns the limit in all cases. Without a limit the parent is a `STP` order. The parent order gets its type and `auxPrice` in the two construction functions, so there stays one place that builds entries. `_submit()` saves `limit_price` for `STP LMT` too. `check_risk()` passes `entry_stop` to the gate, which uses the limit in Gates 5 to 7 when it is set. `PriceBook` values stay as they are for everything else.
 
-**Weekly orders.** A good-till-date order was considered. It would have to survive shutdowns, which cancel entries, and Atlas would have to know the last session of the week. Sending a day order again each morning survives restarts, uses the existing path, and needs no new kind of order. `is_unfilled_stop_entry(strategy, symbol, since)` reads the audit rows since the weekly run.
+**Weekly orders.** A good-till-date order was considered. It would have to survive shutdowns, which cancel entries if `leave_orders_on_exchange` is off, and Atlas would have to know the last session of the week. Sending a day order again each morning survives restarts, uses the existing path, and needs no new kind of order. `is_unfilled_stop_entry(strategy, symbol, since)` reads the audit rows since the weekly run.
 
 **Strategy backtest.** It decides, sizes and checks a stop entry with the functions of live trading (`StopEntryRule` in `src/core/order_rules.py`) and fills it with the shared fill rule. A repeated weekly entry sees the bars of the weekly run, as live does. After a changed limit setting, `research.py recheck` ignores the new limit prices, and reports a difference if a fill or a size changes.
 

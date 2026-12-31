@@ -199,7 +199,7 @@ The market of the symbol decides (`src/core/markets.py`).
 
 - `entry_price()` and `_entry_tif()` in `execution.py` decide entries, and nothing else does. Every entry of a `1 day` strategy is good for one day, whatever the lifecycle policy.
 - An exit has no price, so a gap cannot trap the position. The stop and target are cancelled first; they cannot trigger before the open. An exit that has not filled 5 minutes after the open becomes a normal exit.
-- A stop entry that does not trigger ends with the day, is saved as `not_triggered`, and is no failure. It is an entry everywhere: the kill switch, the daily halt and a shutdown cancel it, and it never counts as a stop-loss (that is a `STP` with a `parent_id`).
+- A stop entry that does not trigger ends with the day, is saved as `not_triggered`, and is no failure. It is an entry everywhere: the kill switch and the daily halt cancel it, a shutdown only with `shutdown.leave_orders_on_exchange: false` (the default leaves it working until the close), and it never counts as a stop-loss (that is a `STP` with a `parent_id`).
 - A weekly strategy's stop entry is sent again each morning by asking the strategy again on the bars of the weekly run, until any of it fills, the strategy holds a position, or the next weekly run (`DailyRunner._to_send_again()`).
 - A reversal closes at the open. The new side follows after that fill as a `DAY` limit, still priced from the last close.
 - In the last 5 minutes before the open nothing is sent or cancelled (`too_close_to_the_open`).

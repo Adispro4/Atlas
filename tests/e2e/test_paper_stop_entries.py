@@ -102,13 +102,15 @@ def test_sent_before_the_open(tws: PaperTws) -> None:
         assert tws.run(script, timeout=_MORNING_SECONDS) == 0
     finally:
         _report(tws)
-    assert {order.symbol for order in tws.account.open_orders()} <= {"AAPL"}, "the waiting entry is cancelled"
+    # ``leave_orders_on_exchange`` is on: an entry may still fill after Atlas has ended, until the close.
+    assert {order.symbol for order in tws.account.open_orders()} == {"AAPL", "MSFT"}
     assert held["AAPL"] == 1
 
 
 def test_in_the_session_with_a_limit(tws: PaperTws) -> None:
     """L1 to L3: levels just above the market, below it, and far above it."""
     near = ("KO", "INTC", "CSCO")
+    tws.config["shutdown"]["leave_orders_on_exchange"] = False
 
     async def script(atlas: Atlas) -> None:
         await tws.ready(atlas)
@@ -137,7 +139,7 @@ def test_in_the_session_with_a_limit(tws: PaperTws) -> None:
         assert tws.run(script, timeout=_TRIGGER_SECONDS + 240) == 0
     finally:
         _report(tws)
-    assert "AAPL" not in {order.symbol for order in tws.account.open_orders()}, "the waiting entry is cancelled"
+    assert "AAPL" not in {order.symbol for order in tws.account.open_orders()}, "the end cancels the waiting entry"
 
 
 def test_in_the_session_without_a_limit(tws: PaperTws) -> None:
