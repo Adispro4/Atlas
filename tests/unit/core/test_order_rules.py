@@ -18,6 +18,7 @@ from src.core.order_rules import (
     extends_position,
     is_due,
     largest_size,
+    new_sessions_of_other,
     price_is_acceptable,
     sessions_held,
     shares_for_capital,
@@ -128,3 +129,28 @@ def test_due_days() -> None:
     assert is_due("weekly", tuesday, weekly_day=0, past_sessions=past)  # Monday was a holiday
     assert is_due("monthly", monday, weekly_day=0, past_sessions=past)
     assert not is_due("monthly", tuesday, weekly_day=0, past_sessions={thursday, monday})
+
+
+@pytest.mark.parametrize(
+    ("frequency", "day", "own", "theirs", "expected"),
+    [
+        ("daily", 9, [7, 8], [7, 8], [8]),
+        ("daily", 9, [4, 7], [4, 7, 8], [7, 8]),  # a holiday here: both are new
+        ("daily", 9, [7, 8], [4, 7], [7]),  # a holiday there: its last bar is used again
+        ("daily", 9, [7, 8], [], []),
+        ("weekly", 14, [7, 8, 9, 10, 11], [4, 8, 9, 10, 11], [8, 9, 10, 11]),
+        ("weekly", 14, [7, 8, 9, 10, 11], [3, 4], [4]),
+    ],
+)
+def test_new_sessions_of_another_market(
+    frequency: str, day: int, own: list[int], theirs: list[int], expected: list[int]
+) -> None:
+    """In September 2026, whose 7th is a Monday."""
+    found = new_sessions_of_other(
+        frequency,
+        date(2026, 9, day),
+        weekly_day=0,
+        own_sessions=[date(2026, 9, one) for one in own],
+        their_sessions={date(2026, 9, one) for one in theirs},
+    )
+    assert found == [date(2026, 9, one) for one in expected]

@@ -254,18 +254,20 @@ class RunPlan:
     """The exact form of each strategy, in the same order."""
     symbols: dict[str, StoredSymbol]
     sessions: dict[str, list[date]]
-    """Of each market in use, by name, from the first day of its bars to the last day of the run."""
+    """Of the market of each symbol, by name, from the first day of its bars to the last day of the run."""
     first_day: date
     initial_equity: Decimal
     """In the base currency."""
     notices: list[str]
+    markets: frozenset[str]
+    """Those in which the strategies trade. Of the others they only read symbols."""
     past: TradedPast | None = None
     """What the account did on the same days, if the run goes over the days that a release traded."""
 
     @property
     def days(self) -> list[date]:
-        """Every day on which one of the markets was open."""
-        return all_days(self.sessions)
+        """Every day on which one of the markets was open in which the strategies trade."""
+        return all_days({name: own for name, own in self.sessions.items() if name in self.markets})
 
 
 class RunStore:
@@ -726,16 +728,20 @@ def plan_run(
     }
     _check_bars(bar_days, request.provider)
     newest_allowed = today - timedelta(days=1)
-    have_bars = {day for of_symbol in bar_days.values() for day in of_symbol}
+    traded = {symbol for item in strategies for symbol in item.symbols}
+    have_bars = {day for symbol in traded for day in bar_days[symbol]}
     markets = {market_of_strategy(item, config.execution) for item in strategies}
+    read = {config.execution.market_of(symbol) for symbol in symbols_read}
     kept_aside = None
     if first_unseen is not None:
         kept_aside = _kept_aside(request.start, min(max(have_bars), newest_allowed), markets, first_unseen)
         newest_allowed = min(newest_allowed, kept_aside - timedelta(days=1))
     wanted_end = min(request.end or newest_allowed, newest_allowed)
     oldest = min(request.start, *(days[0] for days in bar_days.values()))
-    sessions: dict[str, list[date]] = {market.name: sessions_of(market, oldest, wanted_end) for market in markets}
-    days = all_days(sessions)
+    sessions: dict[str, list[date]] = {
+        market.name: sessions_of(market, oldest, wanted_end) for market in markets | read
+    }
+    days = all_days({market.name: sessions[market.name] for market in markets})
     last = next((i for i in range(len(days) - 1, -1, -1) if days[i] in have_bars), -1)
     days, after = days[: last + 1], days[last + 1 :]
     sessions = {name: own[: bisect_right(own, days[-1])] if days else [] for name, own in sessions.items()}
@@ -766,11 +772,10 @@ def plan_run(
         notices.append(f"ends on {days[-1]}, not {request.end}: there are no later daily bars of finished days")
 
     sessions = {name: own[max(bisect_left(own, days[first]) - warmup, 0) :] for name, own in sessions.items()}
-    symbols = {}
-    for symbol, data in stored.items():
-        begin = sessions[config.execution.market_of(symbol).name][0]
-        kept = data.bars[[begin <= day <= days[-1] for day in _days(data.bars)]]
-        symbols[symbol] = StoredSymbol(kept, data.provider, data.currency)
+    symbols = {
+        symbol: _between(data, sessions[config.execution.market_of(symbol).name][0], days[-1])
+        for symbol, data in stored.items()
+    }
 
     if request.initial_equity is not None:
         initial_equity = to_execution_decimal(request.initial_equity)
@@ -781,10 +786,16 @@ def plan_run(
         forms=forms,
         symbols=symbols,
         sessions=sessions,
+        markets=frozenset(market.name for market in markets),
         first_day=days[first],
         initial_equity=initial_equity,
         notices=notices,
     )
+
+
+def _between(data: StoredSymbol, first: date, last: date) -> StoredSymbol:
+    kept = data.bars[[first <= day <= last for day in _days(data.bars)]]
+    return StoredSymbol(kept, data.provider, data.currency)
 
 
 def _check_bars(bar_days: dict[str, list[date]], provider: str) -> None:
@@ -914,15 +925,17 @@ def _warmed_up(
     day: date,
     config: SystemConfig,
 ) -> bool:
-    """Whether every strategy has its warm-up in the bars of the last *warmup* sessions of its market before *day*."""
+    """Whether every strategy has its warm-up in the bars of the last *warmup* sessions before *day*.
+
+    The sessions are those of the market of each symbol.
+    """
     for item in strategies:
-        own = sessions[market_of_strategy(item, config.execution).name]
-        index = bisect_left(own, day)
-        oldest = own[max(index - warmup, 0)] if index else day
-        ready = [
-            sum(oldest <= bar < day for bar in bar_days[symbol]) >= item.strategy.min_warmup_bars
-            for symbol in [*item.symbols, *item.extra_symbols]
-        ]
+        ready = []
+        for symbol in [*item.symbols, *item.extra_symbols]:
+            own = sessions[config.execution.market_of(symbol).name]
+            index = bisect_left(own, day)
+            oldest = own[max(index - warmup, 0)] if index else day
+            ready.append(sum(oldest <= bar < day for bar in bar_days[symbol]) >= item.strategy.min_warmup_bars)
         universe = isinstance(item.strategy, BaseUniverseStrategy)
         needed_pct = config.execution.min_fresh_data_pct if universe else 100.0
         if 100.0 * sum(ready) / len(ready) < needed_pct:

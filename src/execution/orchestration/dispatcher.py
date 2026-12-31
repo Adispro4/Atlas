@@ -759,6 +759,7 @@ class StrategyDispatcher:
         df: pd.DataFrame,
         last_price: float | None,
         position: PositionView | None = None,
+        other_bars: Mapping[str, pd.DataFrame] | None = None,
     ) -> None:
         """Ask the strategy what it wants, with full gating, timing, and validation.
 
@@ -864,7 +865,7 @@ class StrategyDispatcher:
             # boundary — it uses the asyncio default ThreadPoolExecutor, not
             # the ibapi thread.
             result = await asyncio.wait_for(
-                asyncio.get_event_loop().run_in_executor(None, ask_strategy, active.instance, df, position),
+                asyncio.get_event_loop().run_in_executor(None, ask_strategy, active.instance, df, position, other_bars),
                 timeout=hard_timeout,
             )
             elapsed_ns = time.perf_counter_ns() - start_ns
@@ -1152,7 +1153,7 @@ class StrategyDispatcher:
             for tf, count in timeframe_counts.items():
                 self._signal_ranker.set_active_count(tf, count)
 
-    async def _activate_single_strategy(  # noqa: PLR0911, PLR0912, PLR0915
+    async def _activate_single_strategy(  # noqa: PLR0911, PLR0912
         self,
         strategy_name: str,
         task_group: asyncio.TaskGroup,
@@ -1167,14 +1168,6 @@ class StrategyDispatcher:
         strat_name, strategy_instance = strategy_name, item.strategy
         strat_timeframe = strategy_instance.timeframe
         strat_warmup = strategy_instance.min_warmup_bars
-        if strategy_instance.extra_symbols:
-            logger.error(
-                "Strategy '%s' is not activated: it reads bars of %s, which live trading does not supply yet",
-                strat_name,
-                ", ".join(strategy_instance.extra_symbols),
-                extra=_STRATEGY_DOMAIN,
-            )
-            return
 
         # ── Step 5: Duplicate name check ─────────────────────────────
         if strat_name in activated_names:
@@ -1212,7 +1205,9 @@ class StrategyDispatcher:
                 logger.error("Strategy '%s' has no daily runner", strat_name, extra=_STRATEGY_DOMAIN)
                 return
             stop = [event for event in (self._kill_switch_event, self._shutdown_event) if event is not None]
-            instrument = await self._daily_runner.find_instrument(strat_name, *stop)
+            instrument = await self._daily_runner.find_instrument(
+                strat_name, *stop, reads=strategy_instance.extra_symbols
+            )
             if instrument is None:
                 return
         elif not _INTRADAY_ENABLED:

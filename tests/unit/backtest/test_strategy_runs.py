@@ -689,11 +689,29 @@ def test_the_warm_up_counts_the_sessions_of_the_market(folder: Folder) -> None:
     assert folder.one("first_day", run_id) == "2026-02-18"
 
 
-def test_a_strategy_of_two_markets_fails_the_run(folder: Folder) -> None:
+def test_a_strategy_may_read_a_symbol_of_another_market(folder: Folder) -> None:
+    """Only the days of the market in which it trades count."""
     london_buyer(folder)
-    folder.write_strategy("tuned", TUNED.replace('["BBB"]', '["LDN"]'))
+    same_close = 'self.other_bars["BBB"].index[-1] == data.index[-1]'
+    assert same_close in TUNED
+    source = TUNED.replace(same_close, 'len(self.other_bars["LDN"])').replace('["BBB"]', '["LDN"]')
+    folder.write_strategy("tuned", source)
 
     run_id, ended = folder.run(StrategyRun(name="tuned", symbol="AAA"))
 
+    assert ended == "finished", folder.one("error", run_id)
+    days = "SELECT DISTINCT day FROM backtest_equity WHERE run_id = ? ORDER BY day"
+    assert [row[0] for row in folder.rows(days, run_id)] == [
+        day.isoformat() for day in sessions_of(US, date(2026, 2, 2), date(2026, 3, 13))
+    ]
+    assert repeat_run(run_id, "tuned", folder.settings()) is None
+
+
+def test_a_strategy_that_trades_in_two_markets_fails_the_run(folder: Folder) -> None:
+    london_buyer(folder)
+    folder.write_strategy("pair", UNIVERSE.replace('"BBB"', '"LDN"'))
+
+    run_id, ended = folder.run(StrategyRun(name="pair"))
+
     assert ended == "failed"
-    assert "uses symbols from London and New York" in folder.one("error", run_id)
+    assert "trades symbols from London and New York" in folder.one("error", run_id)

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import functools
 import math
 from dataclasses import replace
 from datetime import date, timedelta
@@ -1198,21 +1199,84 @@ def test_each_strategy_trades_as_it_does_on_its_own() -> None:
 
 
 class Reader(Scripted):
-    """Reads the bars of X too."""
+    """Reads the bars of another symbol too."""
 
-    extra_symbols = property(lambda _self: ["X"])
+    reads = "X"
+    extra_symbols = property(lambda self: [self.reads])
+
+
+def read_by(symbol: str, reads: str, start: date, last: date, **options: Any) -> dict[date, date]:
+    """The newest bar of *reads* that a strategy trading *symbol* is shown on each day that it decides."""
+    seen: list[date] = []
+    strategy = Reader("reader", lambda _bars: HOLD)
+    strategy.reads = reads
+    strategy.generate_signals = lambda _bars: seen.append(strategy.other_bars[reads].index[-1].date()) or HOLD  # type: ignore[method-assign, func-returns-value]
+    result = run_markets([TradedStrategy(strategy, 1.0, symbol, **options)], date(2026, 8, 3), start, last)
+    asked = [record.day for record in result.signals if record.outcome != "missed"]
+    return dict(zip(asked, seen, strict=True))
+
+
+def test_each_strategy_reads_the_last_session_that_had_closed_in_the_other_market() -> None:
+    """31 August is a holiday in London only, 7 September in New York only."""
+    week = date(2026, 8, 28), date(2026, 9, 9)
+    aug, sep = functools.partial(date, 2026, 8), functools.partial(date, 2026, 9)
+    assert read_by("L", "X", *week) == {
+        aug(28): aug(27),
+        sep(1): aug(31),  # which London did not trade
+        sep(2): sep(1),
+        sep(3): sep(2),
+        sep(4): sep(3),
+        sep(7): sep(4),
+        sep(8): sep(4),  # New York was closed on the 7th
+        sep(9): sep(8),
+    }
+    # London has opened when New York decides, so its bar of that day is not finished.
+    assert read_by("X", "L", *week) == {
+        aug(28): aug(27),
+        aug(31): aug(28),
+        sep(1): aug(28),
+        sep(2): sep(1),
+        sep(3): sep(2),
+        sep(4): sep(3),
+        sep(8): sep(7),
+        sep(9): sep(8),
+    }
 
 
 @pytest.mark.parametrize(
-    "item",
+    ("without", "reasons"),
     [
-        TradedStrategy(TwoBasket({}), 1.0),
-        TradedStrategy(Reader("reader", script()), 1.0, "L"),
+        # Thursday the 3rd: the strategy misses it on Friday.
+        (date(2026, 9, 3), {date(2026, 9, 4): "no daily bar of X for 2026-09-03"}),
+        # The last session before Labor Day is the newest one on two mornings.
+        (
+            date(2026, 9, 4),
+            {
+                date(2026, 9, 7): "no daily bar of X for 2026-09-04",
+                date(2026, 9, 8): "no daily bar of X for 2026-09-04",
+            },
+        ),
+        # A holiday in London: the bar of Friday is not the newest one on Tuesday, but new to the strategy.
+        (date(2026, 8, 28), {date(2026, 9, 1): "daily bars to check: X has no bar of 2026-08-28"}),
     ],
-    ids=["universe", "extra-symbol"],
 )
-def test_a_strategy_with_symbols_of_two_markets_is_refused(item: TradedStrategy) -> None:
+def test_a_missing_bar_of_the_other_market_skips_the_day(without: date, reasons: dict[date, str]) -> None:
+    item = TradedStrategy(Reader("reader", script()), 1.0, "L")
+    start, last = date(2026, 8, 27), date(2026, 9, 9)
+    result = run_markets([item], date(2026, 8, 3), start, last, without={"X": without})
+    assert {record.day: record.reason for record in result.signals if record.outcome == "missed"} == reasons
+
+
+def test_the_other_market_adds_no_days_to_the_run() -> None:
+    result = run_markets(
+        [TradedStrategy(Reader("reader", script()), 1.0, "L")], date(2026, 8, 3), date(2026, 8, 28), date(2026, 9, 2)
+    )
+    assert [day.day for day in result.portfolio] == [date(2026, 8, 28), date(2026, 9, 1), date(2026, 9, 2)]
+
+
+def test_a_strategy_that_trades_in_two_markets_is_refused() -> None:
+    item = TradedStrategy(TwoBasket({}), 1.0)
     tester = StrategyBacktester(london_config("L", "Y"), ExchangeRates({}), initial_equity=Decimal(1000))
     bars = {symbol: frame([FLAT, FLAT]) for symbol in "XLY"}
-    with pytest.raises(StrategyBacktestError, match="uses symbols from London and New York"):
+    with pytest.raises(StrategyBacktestError, match="trades symbols from London and New York"):
         tester.run([item], bars, calendars(MONDAY, date(2026, 1, 9)), MONDAY)

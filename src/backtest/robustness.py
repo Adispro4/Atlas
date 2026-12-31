@@ -205,10 +205,16 @@ def _whole_period(
         symbol: [stamp.date() for stamp in usable_bars(symbols[symbol].bars).index]
         for symbol in sorted(candidate.symbols)
     }
+    needed: dict[str, tuple[date, date]] = {}
+    for symbol in days:
+        needed[symbol] = first, last
+        if (other := config.execution.market_of(symbol)) is not market:  # which the strategy only reads
+            theirs = [day for day in sessions_of(other, start, end) if day < last]
+            needed[symbol] = (theirs[0], theirs[-1]) if theirs else (last, last)
     uncovered = [
         f"{symbol} has {f'daily bars from {own[0]} to {own[-1]} only' if own else 'no daily bars'}"
         for symbol, own in days.items()
-        if not own or own[0] > first or own[-1] < last
+        if not own or own[0] > needed[symbol][0] or own[-1] < needed[symbol][1]
     ]
     if uncovered:
         return _Period(None, f"the prices do not cover {first} to {last}: {'; '.join(uncovered)}")

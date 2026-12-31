@@ -431,6 +431,12 @@ async def _run_gateway(config: SystemConfig, config_path: Path) -> None:  # noqa
                 market.name: MorningSchedule(requests, trading_hours, config.execution, rates, market)
                 for market in markets
             }
+            # Of the symbols that strategies only read. A market without trades needs no morning run.
+            calendars = schedules | {
+                market.name: MorningSchedule(requests, trading_hours, config.execution, market=market)
+                for market in releases.markets_read
+                if market.name not in schedules
+            }
             for schedule in schedules.values():
                 try:
                     await schedule.refresh()
@@ -561,6 +567,7 @@ async def _run_gateway(config: SystemConfig, config_path: Path) -> None:  # noqa
             # ── Feature 5.1: Strategy Dispatcher ─────────────────────
             daily_runner = DailyRunner(
                 schedules=schedules,
+                calendars=calendars,
                 requests=requests,
                 finder=finder,
                 prices=prices,

@@ -128,6 +128,8 @@ class _Wanted:
     """The symbols that a strategy trades or reads, and the daily bars it needs before it starts."""
 
     symbols: tuple[str, ...]
+    traded: tuple[str, ...]
+    """Those that it does not only read. Their market says on which days it runs."""
     needed: int | None = None
     ranked: bool = False
 
@@ -323,18 +325,18 @@ class _Checker:
             return
         row.notes.append(f"Written as code. It runs with today's {written} and the numbers of that run.")
         saved = next((item for item in self.source_rows if item["strategy"] == name), None)
-        symbols = [*saved["symbols"], *saved["extra_symbols"]] if saved else [str(entry.get("symbol") or "")]
-        row.wanted = _Wanted(tuple(symbol for symbol in symbols if symbol))
+        traded = tuple(saved["symbols"]) if saved else tuple(filter(None, [str(entry.get("symbol") or "")]))
+        row.wanted = _Wanted((*traded, *(saved["extra_symbols"] if saved else ())), traded)
 
     @staticmethod
     def _data(row: _Row, draft: StrategyDraft) -> None:
         row.description = draft.describe()
         definition = draft.definition
         if definition.kind == "ranked":
-            symbols, ranked = list(definition.symbols), True
+            row.wanted = _Wanted(definition.symbols, definition.symbols, definition.bars_needed, ranked=True)
         else:
-            symbols, ranked = [draft.symbol, *definition.other_symbols], False
-        row.wanted = _Wanted(tuple(symbols), definition.bars_needed, ranked)
+            symbols = draft.symbol, *definition.other_symbols
+            row.wanted = _Wanted(symbols, symbols[:1], definition.bars_needed)
 
     def stored(self, provider: str, symbol: str) -> _Stored:
         """The daily bars of *symbol* from *provider*, read once."""
@@ -518,10 +520,11 @@ def _check_period(form: _Form, checker: _Checker, start: date, end: date | None)
     except (sqlite3.Error, ValueError) as exc:
         form.errors["strategies"] = f"The days that are kept aside cannot be read: {exc}"
         return
-    symbols = [symbol for row in form.rows if row.wanted for symbol in row.wanted.symbols]
-    complete = all(row.wanted for row in form.rows) and all(
-        checker.stored(form.provider, symbol).days for symbol in symbols
+    complete = all(
+        row.wanted and all(checker.stored(form.provider, symbol).days for symbol in row.wanted.symbols)
+        for row in form.rows
     )
+    symbols = [symbol for row in form.rows if row.wanted for symbol in row.wanted.traded]
     have = {day for symbol in symbols for day in checker.stored(form.provider, symbol).days} if complete else set()
     found = [day for day in fixed if day is not None]
     expected = None in fixed
@@ -566,18 +569,18 @@ def _two_markets(execution: ExecutionConfig, row: _Row) -> str | None:
     """Why the backtest would refuse the symbols of the strategy, which live trading refuses too."""
     if row.wanted is None:
         return None
-    cities = sorted({execution.market_of(symbol).city for symbol in row.wanted.symbols})
+    cities = sorted({execution.market_of(symbol).city for symbol in row.wanted.traded})
     if len(cities) < 2:  # noqa: PLR2004
         return None
     return (
-        f"{row.values.name} uses symbols from {' and '.join(cities)}, which open at different times. "
+        f"{row.values.name} trades symbols from {' and '.join(cities)}, which open at different times. "
         "A backtest refuses such a strategy. Use symbols of one market only."
     )
 
 
 def _costs(dashboard: Dashboard, rows: Sequence[_Row]) -> list[tuple[str, str]]:
     research = dashboard.settings.research
-    listings = [research.execution.listing(symbol) for row in rows if row.wanted for symbol in row.wanted.symbols]
+    listings = [research.execution.listing(symbol) for row in rows if row.wanted for symbol in row.wanted.traded]
     lines = cost_lines(
         [(listing.market, listing.currency) for listing in listings],
         research.backtest.transaction_costs.get("equities", TransactionCostConfig()).model_dump(),

@@ -259,7 +259,7 @@ The contract is in `.claude/rules/contracts.md`, sections 2, 4 and 6. Choices ma
 - `sessions_held` counts the sessions since the entry, with the day of the entry as the first. IF live cannot get the sessions of an old position from IBKR, THEN the strategy skips that day with an alert, and its stop-loss and target stay.
 - `exit_reason` is in `strategy_trades` (live_state version 3) and `order_audit` (added at the start if it is missing). Task 9 added the release ID to both, in the same version. The London plan therefore starts at live_state version 4.
 - At a restart the FIFO lots come back from `strategy_trades`. Before, one lot at the average price took their place, so the average price after a partial sale depended on whether Atlas had been restarted.
-- Live refuses a strategy with `extra_symbols` until the dashboard plan has built the live side.
+- Live refused a strategy with `extra_symbols` until task 4 of the dashboard plan built the live side. Now it reads them as the backtest does, also from another market.
 
 ### 5d. Trading releases only (task 9)
 

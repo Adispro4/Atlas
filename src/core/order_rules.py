@@ -32,6 +32,7 @@ __all__: list[str] = [
     "is_due",
     "largest_size",
     "new_sessions",
+    "new_sessions_of_other",
     "price_is_acceptable",
     "sessions_held",
     "shares_for_capital",
@@ -198,6 +199,23 @@ def new_sessions(frequency: str, day: date, *, weekly_day: int, past_sessions: C
     else:
         first = (day.replace(day=1) - timedelta(days=1)).replace(day=1)
     return sorted(session for session in past_sessions if session >= first)
+
+
+def new_sessions_of_other(
+    frequency: str, day: date, *, weekly_day: int, own_sessions: Collection[date], their_sessions: Collection[date]
+) -> list[date]:
+    """The same for a symbol that the strategy only reads, which may trade in another market.
+
+    Both arguments hold sessions before *day*, which have all closed when a
+    strategy decides on *day*. The newest of *their_sessions* is always
+    included, because the strategy uses its bar again after a holiday there.
+    """
+    if frequency == "daily":
+        newest = max(own_sessions)
+        found = [session for session in their_sessions if session >= newest]
+    else:
+        found = new_sessions(frequency, day, weekly_day=weekly_day, past_sessions=their_sessions)
+    return sorted({*found, *sorted(their_sessions)[-1:]})
 
 
 def sessions_held(entry_day: date, past_sessions: Collection[date]) -> int:

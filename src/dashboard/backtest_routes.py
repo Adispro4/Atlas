@@ -476,9 +476,10 @@ def result(request: Request, run_id: str) -> HTMLResponse:
         context.update(_progress_context(queue, run))
     strategies = store.strategies(run_id)
     symbols = store.symbols(run_id)
-    markets = {dashboard.settings.research.execution.market_of(str(row["symbol"])) for row in symbols}
+    traded = [str(symbol) for row in strategies for symbol in row["symbols"]]
+    markets = {dashboard.settings.research.execution.market_of(symbol) for symbol in traded}
     context.update(
-        time_symbol=str(symbols[0]["symbol"]) if len(markets) == 1 else None,
+        time_symbol=traded[0] if len(markets) == 1 else None,
         repeat=_repeat(run, strategies),
         settings_lines=_settings_lines(run, [str(row["symbol"]) for row in symbols]),
         symbol_rows=[

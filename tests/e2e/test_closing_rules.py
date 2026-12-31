@@ -283,9 +283,9 @@ def test_a_share_that_buys_nothing_is_reported(harness: Harness) -> None:
         ),
         (
             "def min_warmup",
-            "def extra_symbols(self):\n        return ['SPY']\n\n    @property\n    def min_warmup",
-            {"extra_symbols": ["SPY"]},
-            "it reads bars of SPY",
+            "def extra_symbols(self):\n        return ['NOWHERE']\n\n    @property\n    def min_warmup",
+            {"extra_symbols": ["NOWHERE"]},
+            "No security definition has been found",
         ),
     ],
 )
@@ -295,6 +295,7 @@ def test_a_strategy_that_cannot_run_as_tested_does_not_start(
     strategy = _Strategy(LONG)
     _add(harness, strategy)
     harness.change_code("trend", old, new, **form_values)
+    harness.broker.unknown_symbols.add("NOWHERE")
 
     async def script(atlas: Atlas) -> None:
         await atlas.started()

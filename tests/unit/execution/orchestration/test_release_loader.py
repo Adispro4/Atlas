@@ -14,7 +14,7 @@ import pytest
 
 from src.core.config import ExecutionConfig, SystemConfig
 from src.core.errors import ConfigurationError
-from src.core.markets import LONDON
+from src.core.markets import LONDON, US
 from src.core.releases import Release, ReleaseStore, TestedForm, same_group, shared_code_hash, trade_settings
 from src.execution.orchestration.release_loader import load_releases
 
@@ -166,6 +166,16 @@ def test_a_london_release_loads_and_its_market_is_in_use(tmp_path: Path, source:
     assert loaded.refused == {}
     assert loaded.trading["trend"].no_entries is None
     assert loaded.markets == [LONDON]
+
+
+def test_a_release_may_read_a_symbol_of_another_market(tmp_path: Path) -> None:
+    source = _SINGLE.replace('timeframe = "1 day"', 'timeframe = "1 day"\n    extra_symbols = ["VUAG"]')
+    _promote(tmp_path, "trend", source, extra_symbols=["VUAG"])
+
+    loaded = load_releases(_config(tmp_path, "trend", listings={"VUAG": _LSE}))
+
+    assert loaded.refused == {}
+    assert (loaded.markets, loaded.markets_read) == ([US], [LONDON])
 
 
 def test_a_second_fund_of_a_group_is_refused_and_the_first_in_the_configuration_wins(tmp_path: Path) -> None:

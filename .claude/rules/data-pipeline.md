@@ -271,6 +271,7 @@ Run on EVERY higher-timeframe bar emission:
 - The calendar comes from IBKR: the hours of the market's calendar symbol (SPY for the US, CSPX for London) say whether today is a trading day, and its past sessions (`whatToShow="SCHEDULE"`) say which daily bar must be the newest. No bar for that session: ask again until 5 minutes before the deadline, then send nothing and log CRITICAL.
 - A start between the run time and the deadline runs at once. After the deadline the run is skipped and reported, never made up later in the day.
 - Each market has its own `MorningSchedule` and task. A missing calendar or a fault in one must not stop the other.
+- Symbols that a strategy only reads (`extra_symbols`) follow the calendar of their own market. Sessions of earlier dates had closed when a strategy decides, those of the same date had not. Which of their bars are checked is `new_sessions_of_other()` in `src/core/order_rules.py`, live and in the backtest. A missing or doubtful bar skips the day.
 - A daily bar of the current day is unfinished until the market's `bar_final` (US 16:15, London 16:45).
 - Every historical and contract request has its own request ID and its own event queue (`broker_requests.py`), so answers cannot be mixed up. A market rule answer names the rule, not the request.
 

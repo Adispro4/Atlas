@@ -12,7 +12,7 @@ from src.core.waiting import sleep_or_stop
 
 if TYPE_CHECKING:
     import asyncio
-    from collections.abc import Iterable
+    from collections.abc import Iterable, Sequence
 
     from src.core.config import ExecutionConfig
     from src.core.contracts import EquityContract
@@ -34,12 +34,21 @@ class InstrumentError(Exception):
 
 
 @dataclass(frozen=True)
+class OtherSymbol:
+    """A symbol that a strategy reads the bars of without trading it."""
+
+    model: EquityContract
+    market: Market
+
+
+@dataclass(frozen=True)
 class Instrument:
     """The stock or ETF of a single-symbol strategy."""
 
     model: EquityContract
     schedule: Literal["daily", "weekly"]
     market: Market
+    others: tuple[OtherSymbol, ...] = ()
 
     @property
     def symbol(self) -> str:
@@ -58,8 +67,8 @@ class InstrumentFinder:
         self._hours = hours
         self._price_rules = price_rules
 
-    async def find(self, strategy_name: str, *stop: asyncio.Event) -> Instrument | None:
-        """What a single-symbol strategy trades, or ``None`` with the reason logged."""
+    async def find(self, strategy_name: str, *stop: asyncio.Event, reads: Sequence[str] = ()) -> Instrument | None:
+        """What a single-symbol strategy trades and *reads*, or ``None`` with the reason logged."""
         config = self._execution.instruments.get(strategy_name)
         if config is None:
             logger.error(
@@ -68,12 +77,15 @@ class InstrumentFinder:
                 extra=_DOMAIN,
             )
             return None
-        if not await self.confirm(strategy_name, [config.symbol], *stop):
+        if not await self.confirm(strategy_name, [config.symbol, *reads], *stop):
             return None
         return Instrument(
             model=self._execution.contract(config.symbol),
             schedule=config.schedule,
             market=self._execution.market_of(config.symbol),
+            others=tuple(
+                OtherSymbol(self._execution.contract(symbol), self._execution.market_of(symbol)) for symbol in reads
+            ),
         )
 
     async def confirm(self, strategy_name: str, symbols: list[str], *stop: asyncio.Event) -> bool:

@@ -541,7 +541,7 @@ def test_a_universe_of_both_markets_does_not_trade(harness: Harness, caplog: pyt
 
     assert harness.run(script) == 0
     assert (plan.days, harness.broker.sent) == ([], [])
-    assert "it uses symbols from London and New York, which open at different times" in caplog.text
+    assert "it trades symbols from London and New York, which open at different times" in caplog.text
 
 
 # ── E7: pounds and dollars together ──────────────────────────────────────────

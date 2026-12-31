@@ -71,3 +71,14 @@ def test_london_opens_first_also_when_new_york_is_still_on_the_day_before(now: s
 def test_each_time_of_day_is_local() -> None:
     assert LONDON.at(date(2026, 7, 1), time(7, 15)) == _utc("2026-07-01T06:15")
     assert LONDON.at(date(2026, 12, 29), time(7, 15)) == _utc("2026-12-29T07:15")
+
+
+@pytest.mark.parametrize(("own", "other"), [(US, LONDON), (LONDON, US)])
+def test_earlier_dates_are_exactly_the_sessions_that_had_closed_when_a_strategy_decides(
+    own: Market, other: Market
+) -> None:
+    """So a strategy may read the bars of another market up to the day before, whenever before the open it runs."""
+    for number in range(3 * 365):
+        day = date(2026, 1, 1) + timedelta(days=number)
+        assert other.at(day - timedelta(days=1), other.bar_final) <= own.at(day, time(0, 0))
+        assert other.at(day, other.closes) > own.at(day, own.opens)

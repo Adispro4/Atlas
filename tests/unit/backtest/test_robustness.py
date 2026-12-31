@@ -15,9 +15,11 @@ from src.backtest.robustness import compare_returns, doubled_costs
 from src.backtest.step_base import StepRequest
 from src.backtest.strategy_runs import StrategyBacktestRequest, run_backtest
 from src.core.config import StressTestConfig, StressTestScenarioConfig, TransactionCostConfig
+from src.core.markets import LONDON
 from src.core.releases import Release, ReleaseStore, TestedForm
 from tests.unit.backtest.research_lab import DIP, START, Lab
 from tests.unit.backtest.test_strategy_runs import TODAY, StrategyRun
+from tests.unit.strategy.built import CLOSE, above, number
 
 
 if TYPE_CHECKING:
@@ -215,6 +217,24 @@ def test_a_source_run_without_its_prices_fails(lab: StressLab) -> None:
 # ── Stress periods ───────────────────────────────────────────────────────
 
 
+@pytest.mark.parametrize(("last", "state"), [(date(2025, 5, 2), "tested"), (date(2025, 5, 1), "no_prices")])
+def test_a_symbol_of_another_market_needs_its_own_sessions_only(lab: StressLab, last: date, state: str) -> None:
+    """London was closed on Monday 5 May 2025, so its last bar for a period up to then is that of Friday."""
+    lab.periods = {"Spring": ("20250303", "20250505", "ADVISORY")}
+    lab.listings["LDN"] = {"primary_exchange": "LSEETF", "currency": "USD", "market": "LONDON"}
+    lab.bars("LDN", first=date(2025, 1, 2), last=last, market=LONDON)
+    either = {"type": "any", "conditions": [FIXED["long"]["when"], above(CLOSE | {"symbol": "LDN"}, number(500))]}
+    definition = FIXED | {"long": FIXED["long"] | {"when": either}}
+    lab.define(definition)
+    develop(lab, definition)
+
+    done = step(lab, robustness.stress)
+
+    assert done.result is not None
+    [spring] = done.result["periods"]
+    assert spring["state"] == state, spring
+
+
 def test_each_period_is_tested_in_full_or_says_why_not(lab: StressLab) -> None:
     develop(lab)
 
@@ -284,12 +304,12 @@ def test_the_likely_years_of_known_returns(lab: StressLab) -> None:
         "SELECT day FROM backtest_equity WHERE run_id = ? AND strategy = 'dip' AND currency = 'GBP' ORDER BY day",
         run_id,
     )
-    for number, (day,) in enumerate(days, start=1):
+    for place, (day,) in enumerate(days, start=1):
         sql(
             lab,
             "UPDATE backtest_equity SET equity = ? WHERE run_id = ? AND strategy = 'dip' AND currency = 'GBP' "
             "AND day = ?",
-            100_000 * 1.001**number,
+            100_000 * 1.001**place,
             run_id,
             day,
         )

@@ -640,7 +640,7 @@ It is merged into `SystemConfig` at load, so the code behind it keeps reading `e
 **Stage 1: build and research** (after the strategy backtest, stages 1 and 2)
 
 - [x] 3. `[sonnet]` `dashboard.py`, application, layout, own database, security of the pages. R1 to R6, R39, R40, R42, R43, R82
-- [ ] 4. `[opus]` Components, definition, and the two classes that trade it. Critical, because they decide what is traded. With another symbol in conditions, in the backtest and in `live.py`. Commands to list, check, save and describe. R60, R62, R63, R83, R104, R105. *Built, except that `live.py` still refuses a strategy that reads another symbol. That follows the London work, which changes the same files. A ranked list cannot name another symbol yet*
+- [x] 4. `[opus]` Components, definition, and the two classes that trade it. Critical, because they decide what is traded. With another symbol in conditions, in the backtest and in `live.py`. Commands to list, check, save and describe. R60, R62, R63, R83, R104, R105. *Built. `tests/e2e/test_other_symbols.py` compares live and backtest across holidays of one market and both clock changes. Atlas decides in the morning of the day, so the sessions of earlier dates are exactly those that had closed in the other market (`tests/unit/core/test_markets.py`). A ranked list cannot name another symbol yet*
 - [x] 5. `[opus]` Same trades in the backtest and through `live.py`; time of one run measured. R60. *`tests/e2e/test_built_strategies.py`. Ten years of one daily strategy take 3 to 4 seconds in the cloud*
 - [x] 6. `[sonnet]` Jobs: queue, progress, stop, recovery. R7, R8
 - [x] 7. `[sonnet]` Builder: form, checks, text, versions, templates, wishes. R56, R57, R59, R61
@@ -648,7 +648,7 @@ It is merged into `SystemConfig` at load, so the code behind it keeps reading `e
 - [x] 9. `[sonnet]` New backtest and Result pages. R10, R11, R67, R68
 - [x] 10. `[sonnet]` Compare and reference runs. R12
 - [x] 11. `[opus]` Candidate and fingerprint through all steps, search and walk-forward on the live rules. An error here would falsify every later result. R64, R70, R71, R84, R96
-- [ ] 11a. `[sonnet]` The other single steps, the full cycle, and their pages. R13, R85 to R87, R95, R96
+- [x] 11a. `[sonnet]` The other single steps, the full cycle, and their pages. R13, R85 to R87, R95, R96
 - [x] 12. `[opus]` Confidence score, overfitting flag, comparison with holding the fund. They decide what may trade. R76, R77, R80
 - [ ] 13. `[sonnet]` The path of section 7 on the Strategies page, criteria from the config, strategies set aside. R69, R74
 - [ ] 14. `[opus]` End to end in a browser, review. **Adam can build, test and compare strategies from here on**

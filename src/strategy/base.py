@@ -65,7 +65,10 @@ class BaseStrategy(abc.ABC):
     """The position in the traded symbol, or ``None`` without one. The runner sets it before each call."""
 
     other_bars: "Mapping[str, pd.DataFrame]" = MappingProxyType({})
-    """Closed bars of each of ``extra_symbols``, up to the same session. The runner sets them before each call."""
+    """Closed bars of each of ``extra_symbols``, up to the last session before the day of the decision in its own market.
+
+    The runner sets them before each call.
+    """
 
     def __init__(self, parameters: dict[str, Any] | None = None) -> None:
         """Store the active parameter set for this strategy instance.

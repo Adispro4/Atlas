@@ -39,6 +39,7 @@ from src.core.order_rules import (
     is_due,
     largest_size,
     new_sessions,
+    new_sessions_of_other,
     price_is_acceptable,
     sessions_held,
     shares_for_capital,
@@ -223,7 +224,7 @@ class StrategyBacktester:
         which they open. In a turn the single-symbol strategies of that market
         come first, then its universe strategies, both in the order of
         *strategies*. *bars* holds the daily bars of each symbol with a UTC
-        index, *sessions* for each market in use, by name, all days on which
+        index, *sessions* for each market of these symbols, by name, all days on which
         it was open, also before *start*. *on_progress* is called after each
         day and stops the run by returning ``False``.
         *price_currencies* names the symbols whose prices are not in USD,
@@ -279,11 +280,11 @@ def _costs_of(config: SystemConfig, symbol: str) -> TransactionCostConfig:
 
 
 def market_of_strategy(item: TradedStrategy, execution: ExecutionConfig) -> Market:
-    """The market whose days the strategy goes by. Live refuses symbols of two, so a backtest does too."""
-    names = {execution.market_of(symbol).name for symbol in [*item.symbols, *item.extra_symbols]}
+    """The market whose days the strategy goes by. It may read symbols of others, but trades in one, as in live."""
+    names = {execution.market_of(symbol).name for symbol in item.symbols}
     if len(names) > 1:
         cities = " and ".join(sorted(MARKETS[name].city for name in names))
-        msg = f"{item.name} uses symbols from {cities}, which open at different times"
+        msg = f"{item.name} trades symbols from {cities}, which open at different times"
         raise StrategyBacktestError(msg)
     return first_to_open(names)
 
@@ -391,7 +392,9 @@ class _Run:
         self._strategies = strategies
         self._market_of_strategy = {item.name: market_of_strategy(item, config.execution).name for item in strategies}
         self.sessions: dict[str, Sequence[date]] = {name: sessions[name] for name in self._market_of_strategy.values()}
-        """Of the markets in use."""
+        """Of the markets in which the strategies trade."""
+        self._every_session = sessions
+        """Also of the markets of which they only read symbols."""
         self._weights = {item.name: to_execution_decimal(item.weight) for item in strategies}
         self._bars = {
             symbol: _Bars(bars[symbol]) for item in strategies for symbol in [*item.symbols, *item.extra_symbols]
@@ -466,9 +469,7 @@ class _Run:
 
     def _turn(self, market: str, day: date) -> None:
         """Decide on the last close of *market*, and fill what fills of its orders, stops and targets."""
-        sessions = self.sessions[market]
-        index = bisect_left(sessions, day)
-        past_sessions = sessions[max(index - _RECENT_SESSIONS, 0) : index]
+        past_sessions = self._sessions_before(market, day)
         rates_of = past_sessions[-1] if past_sessions else day - timedelta(days=1)
         bars = {symbol: self._bars[symbol].on(day) for symbol, own in self._market_of_symbol.items() if own == market}
         due = [
@@ -596,15 +597,25 @@ class _Run:
             return f"no daily bar for {newest}"
         if len(frame) < strategy.min_warmup_bars:
             return f"it needs {strategy.min_warmup_bars} daily bars and there are {len(frame)}"
+        findings = self._new_findings(item, [item.symbol], day, past_sessions)
         others: dict[str, pd.DataFrame] = {}
         for symbol in item.extra_symbols:
-            bars = self._bars[symbol].up_to(newest, count)
+            theirs = self._sessions_before(self._market_of_symbol[symbol], day)
+            bars = self._bars[symbol].up_to(theirs[-1], count) if theirs else None
             if bars is None:
-                return f"no daily bar of {symbol} for {newest}"
+                return f"no daily bar of {symbol} for {theirs[-1] if theirs else 'any day before'}"
             others[symbol] = bars
-        if findings := self._new_findings(item, [item.symbol, *others], day, past_sessions):
-            return describe(findings)
-        return frame, others
+            new = new_sessions_of_other(
+                item.frequency, day, weekly_day=self._weekly_day, own_sessions=past_sessions, their_sessions=theirs
+            )
+            findings += [self._findings[symbol][session] for session in new if session in self._findings[symbol]]
+        return describe(findings) if findings else (frame, others)
+
+    def _sessions_before(self, market: str, day: date) -> Sequence[date]:
+        """The last sessions of *market* that had closed when a strategy decides before the open of *day*."""
+        sessions = self._every_session[market]
+        index = bisect_left(sessions, day)
+        return sessions[max(index - _RECENT_SESSIONS, 0) : index]
 
     def _wanted(self, signal: SignalOutput, position: Position, last_close: Decimal, rates_of: date) -> Decimal:
         """The signed position that a signal asks for, in whole shares."""

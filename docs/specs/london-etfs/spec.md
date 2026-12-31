@@ -63,7 +63,7 @@ All read in the code.
 - R2. One ticker SHALL have one listing. At activation Atlas SHALL confirm with IBKR that exactly one contract matches, with the configured currency. Otherwise the strategy is not activated and the reason is logged. Universe strategies in the US are the exception: with hundreds of US stocks IBKR confirms each contract when its order arrives.
 - R3. Every contract SHALL be built from the listing, in every place of L4.
 - R4. Each market SHALL have its own calendar, run time and deadline, given in its own time zone. Defaults: US 09:00 and 09:20 New York; London 07:15 and 07:45 London.
-- R5. A strategy SHALL run on the mornings of its symbol's market, on the last completed session of that market. IF a universe strategy has symbols of two markets, THEN it SHALL NOT activate.
+- R5. A strategy SHALL run on the mornings of its symbol's market, on the last completed session of that market. IF a universe strategy has symbols of two markets, THEN it SHALL NOT activate. Symbols that a strategy only reads may be of another market (R83 of the dashboard plan).
 - R6. IF IBKR gives no calendar for one market, THEN only the strategies of that market are skipped.
 - R7. A symbol of unknown hours SHALL count as closed, unless its market's calendar symbol has hours.
 

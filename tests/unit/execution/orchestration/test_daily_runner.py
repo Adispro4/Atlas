@@ -19,10 +19,10 @@ from src.core.config import DataConfig, ExecutionConfig, InstrumentConfig
 from src.core.const import EXTRA_BARS
 from src.core.contracts import EquityContract
 from src.core.errors import IBKRError
-from src.core.markets import US
+from src.core.markets import LONDON, US
 from src.execution.orchestration import instruments, schedule
 from src.execution.orchestration.daily_runner import DailyRunner
-from src.execution.orchestration.instruments import Instrument, InstrumentFinder
+from src.execution.orchestration.instruments import Instrument, InstrumentFinder, OtherSymbol
 from src.execution.orders.execution import VirtualLedger
 from src.execution.orders.price_steps import PriceRules
 from src.strategy.models import PositionView
@@ -68,18 +68,25 @@ async def _sessions_held(entry_day: date) -> int:
 
 
 def _run(
-    requests: _Requests, *strategies: Any, tries: int = 3, notifier: Any = None, ledger: VirtualLedger | None = None
+    requests: Any,
+    *strategies: Any,
+    tries: int = 3,
+    notifier: Any = None,
+    ledger: VirtualLedger | None = None,
+    london: Any = None,
 ) -> tuple[list[Any], MagicMock]:
     """Run one morning. Returns the calls to the strategies, and the state database."""
     morning = MagicMock(last_session=LAST_SESSION, market=US)
     morning.is_past_deadline.return_value = False
     morning.new_sessions.return_value = [LAST_SESSION]
+    morning.new_sessions_of_other.side_effect = lambda _frequency, _day, calendar: [calendar.last_session]
     morning.can_retry.side_effect = [True] * (tries - 1) + [False]
     morning.sessions_held = AsyncMock(side_effect=_sessions_held)
     state = MagicMock()
     runner = DailyRunner(
         schedules={"US": morning},
-        requests=requests,  # type: ignore[arg-type]
+        calendars={"US": morning, "LONDON": london},
+        requests=requests,
         finder=MagicMock(),
         prices=MagicMock(),
         state_persistence=state,
@@ -89,8 +96,9 @@ def _run(
     )
     calls: list[Any] = []
 
-    async def dispatch(strategy: Any, when: datetime, frame: Any, price: float, position: Any) -> None:
+    async def dispatch(strategy: Any, when: datetime, frame: Any, price: float, position: Any, others: Any) -> None:
         calls.append((strategy.name, when, frame, price, position))
+        strategy.others_seen = others
 
     asyncio.run(runner._run_morning(morning, TODAY, list(strategies), dispatch, asyncio.Event()))
     return calls, state
@@ -206,6 +214,102 @@ def test_strategy_with_too_little_history_does_not_run(caplog: pytest.LogCapture
     calls, _state = _run(_Requests(_bars(4)), _strategy(warmup=5))
     assert calls == []
     assert "needs 5 daily bars and IBKR has 4" in caplog.text
+
+
+# ── Symbols that a strategy only reads ───────────────────────────────────────
+
+
+class _BySymbol:
+    """Gives the next of the answers of each symbol, and keeps giving the last."""
+
+    def __init__(self, **answers: list[Any]) -> None:
+        self.of = {symbol: _Requests(*its) for symbol, its in answers.items()}
+
+    async def daily_bars(self, contract: Any, sessions: int) -> list[dict[str, Any]]:
+        return await self.of[contract.symbol].daily_bars(contract, sessions)
+
+
+def _reader(*others: tuple[str, Any], name: str = "reader") -> Any:
+    strategy = _strategy(name)
+    read = tuple(OtherSymbol(EquityContract(symbol=symbol), market) for symbol, market in others)
+    strategy.instrument = Instrument(EquityContract(symbol="AAPL"), "daily", US, read)
+    return strategy
+
+
+def _london(last_session: date, *refreshes: Any) -> Any:
+    return MagicMock(last_session=last_session, market=LONDON, refresh=AsyncMock(side_effect=[*refreshes, *[None] * 9]))
+
+
+def test_other_symbols_come_with_the_last_session_of_their_own_market() -> None:
+    """London was closed on the 28th. The bar that it makes today must not be seen."""
+    friday = date(2026, 12, 24)
+    requests = _BySymbol(AAPL=[_bars(100)], KO=[_bars(100)], VUAG=[[*_bars(100, newest=friday), _bar(TODAY, 999.0)]])
+    strategy = _reader(("KO", US), ("VUAG", LONDON))
+    calls, state = _run(requests, strategy, london=_london(friday))
+    assert len(calls) == 1
+    assert {symbol: (len(bars), bars.index[-1].date()) for symbol, bars in strategy.others_seen.items()} == {
+        "KO": (5 + EXTRA_BARS, LAST_SESSION),
+        "VUAG": (5 + EXTRA_BARS, friday),
+    }
+    state.record_run.assert_called_once_with("reader", TODAY)
+
+
+def test_a_late_bar_or_calendar_of_another_symbol_is_waited_for() -> None:
+    late = _bars(100, newest=LAST_SESSION - timedelta(days=3))
+    requests = _BySymbol(AAPL=[_bars(100)], VUAG=[late, _bars(100)])
+    calls, _state = _run(requests, _reader(("VUAG", LONDON)), london=_london(LAST_SESSION, TimeoutError()))
+    assert len(calls) == 1
+    assert len(requests.of["VUAG"].asked) == 2
+
+
+@pytest.mark.parametrize(
+    ("bars", "refreshes", "reason"),
+    [
+        (_bars(100, newest=date(2026, 12, 23)), [], "IBKR has no daily bar of VUAG for 2026-12-28"),
+        (TimeoutError(), [], "IBKR has no daily bar of VUAG for 2026-12-28"),
+        (_bars(100), [TimeoutError()] * 3, "IBKR sent no trading calendar of London"),
+        (
+            [*_bars(100, newest=LAST_SESSION - timedelta(days=1)), _bar(LAST_SESSION, 50.0)],
+            [],
+            "daily bars to check: VUAG moved by -50% on 2026-12-28, and more than 25% may be wrong data",
+        ),
+    ],
+)
+def test_without_good_bars_of_another_symbol_only_its_reader_skips_the_day(
+    bars: Any, refreshes: list[Any], reason: str
+) -> None:
+    requests = _BySymbol(AAPL=[_bars(100)], VUAG=[bars])
+    strategies = [_reader(("VUAG", LONDON)), _strategy("trend")]
+    calls, state = _run(requests, *strategies, london=_london(LAST_SESSION, *refreshes))
+    assert [call[0] for call in calls] == ["trend"]
+    state.history.record_signal.assert_called_once_with("reader", "missed", reason=reason, symbol="AAPL")
+
+
+@pytest.mark.parametrize("known", [True, False])
+def test_what_a_strategy_reads_is_confirmed_with_ibkr_too(known: bool, caplog: pytest.LogCaptureFixture) -> None:
+    listing = {"primary_exchange": "LSEETF", "currency": "GBP", "market": "LONDON"}
+    execution = ExecutionConfig.model_validate(
+        {"instruments": {"trend": {"symbol": "AAPL"}}, "listings": {"VUAG": listing}}
+    )
+    finder = InstrumentFinder(execution, MagicMock(), MagicMock(), MagicMock())
+    asked: list[str] = []
+
+    async def confirm(symbol: str) -> None:
+        asked.append(symbol)
+        if symbol == "VUAG" and not known:
+            raise instruments.InstrumentError("IBKR has 0 contracts for VUAG")
+
+    finder._confirm = confirm  # type: ignore[method-assign]
+    found = asyncio.run(finder.find("trend", reads=["VUAG"]))
+    assert asked == ["AAPL", "VUAG"]
+    if known:
+        assert found is not None
+        assert [(other.model.symbol, other.model.currency, other.market) for other in found.others] == [
+            ("VUAG", "GBP", LONDON)
+        ]
+    else:
+        assert found is None
+        assert "'trend' is not activated: IBKR has 0 contracts for VUAG" in caplog.text
 
 
 @pytest.mark.parametrize(

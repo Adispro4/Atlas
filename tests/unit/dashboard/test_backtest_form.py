@@ -436,8 +436,32 @@ def test_a_strategy_of_two_markets_is_refused_before_the_start(folder: Folder) -
 
     response = post(client, dashboard, "/backtests/start", form({"name": "both", "shown": "both", "version": "1"}))
 
-    assert "both uses symbols from London and New York, which open at different times." in response.text
+    assert "both trades symbols from London and New York, which open at different times." in response.text
     assert queued(client) == []
+
+
+def test_a_strategy_may_read_a_symbol_of_another_market(folder: Folder) -> None:  # noqa: F811
+    """Its costs are those of the market in which it trades, and so are its days."""
+    client, dashboard = _with_london(folder)
+    build(folder, "alone", "AAA")
+    definition = single("reader", long=side(above(CLOSE | {"symbol": "LDN"}, number(100))))
+    save_draft(
+        read_draft({"definition": definition, "symbol": "AAA"}),
+        DefinitionStore(folder.database),
+        implementations=folder.implementations,
+    )
+
+    def period(name: str) -> str:
+        response = post(client, dashboard, _CHECK, form({"name": name, "shown": name, "version": "1"}))
+        assert "open at different times" not in response.text
+        assert "0.005 per share" in (page := _page_of(client, name))
+        assert "London" not in page
+        return period_of(response.text)
+
+    assert period("reader") == period("alone") != ""
+    response = post(client, dashboard, "/backtests/start", form({"name": "reader", "shown": "reader", "version": "1"}))
+    assert response.status_code < 400
+    assert len(queued(client)) == 1
 
 
 def test_the_days_kept_aside_count_the_sessions_of_london(folder: Folder) -> None:  # noqa: F811

@@ -2,6 +2,8 @@
 
 Each one sees daily bars up to the last completed session, so it decides on
 that session's close, and its orders go into the day's opening auction.
+A symbol that it only reads may trade in another market. Then that market's
+last completed session counts.
 """
 
 from __future__ import annotations
@@ -16,16 +18,18 @@ from src.core.const import EXTRA_BARS
 from src.core.errors import IBKRError
 from src.core.waiting import sleep_or_stop
 from src.execution.orchestration import schedule as schedule_module
+from src.execution.orchestration.instruments import OtherSymbol
 from src.strategy.models import PositionView
 
 
 if TYPE_CHECKING:
-    from collections.abc import Awaitable, Callable, Mapping
+    from collections.abc import Awaitable, Callable, Mapping, Sequence
     from datetime import date, datetime
 
     import pandas as pd
 
     from src.core.bar_checks import BarChecker
+    from src.core.contracts import EquityContract
     from src.core.types import NotifierProtocol
     from src.execution.orchestration.broker_requests import BrokerRequests
     from src.execution.orchestration.dispatcher import _ActiveStrategy
@@ -35,7 +39,10 @@ if TYPE_CHECKING:
     from src.execution.orders.prices import PriceBook
     from src.execution.state.state import StatePersistence
 
-    type Dispatch = Callable[[_ActiveStrategy, datetime, pd.DataFrame, float, PositionView | None], Awaitable[None]]
+    type Dispatch = Callable[
+        [_ActiveStrategy, datetime, pd.DataFrame, float, PositionView | None, Mapping[str, pd.DataFrame]],
+        Awaitable[None],
+    ]
 
 
 logger = logging.getLogger(__name__)
@@ -45,7 +52,7 @@ _DOMAIN: dict[str, str] = {"domain": "[STRATEGY.EXEC]"}
 class DailyRunner:
     """Fetches the bars and calls each strategy once on every morning it is due, before the open of its market."""
 
-    def __init__(
+    def __init__(  # noqa: PLR0913 - the parts of Atlas that a morning run needs
         self,
         *,
         schedules: Mapping[str, MorningSchedule],
@@ -56,9 +63,12 @@ class DailyRunner:
         ledger: VirtualLedger,
         checker: BarChecker,
         notifier: NotifierProtocol | None = None,
+        calendars: Mapping[str, MorningSchedule] | None = None,
     ) -> None:
         self._schedules = schedules
         """By name of the market."""
+        self._calendars = calendars or schedules
+        """The same, also for markets of which strategies only read symbols."""
         self._requests = requests
         self._finder = finder
         self._prices = prices
@@ -67,9 +77,11 @@ class DailyRunner:
         self._checker = checker
         self._notifier = notifier
 
-    async def find_instrument(self, strategy_name: str, *stop: asyncio.Event) -> Instrument | None:
-        """What a strategy trades, or ``None`` with the reason logged."""
-        return await self._finder.find(strategy_name, *stop)
+    async def find_instrument(
+        self, strategy_name: str, *stop: asyncio.Event, reads: Sequence[str] = ()
+    ) -> Instrument | None:
+        """What a strategy trades and *reads*, or ``None`` with the reason logged."""
+        return await self._finder.find(strategy_name, *stop, reads=reads)
 
     async def run(self, strategies: Mapping[str, _ActiveStrategy], dispatch: Dispatch, *stop: asyncio.Event) -> None:
         """Run the strategies that are due every trading morning, until a *stop* event is set."""
@@ -128,6 +140,7 @@ class DailyRunner:
     ) -> None:
         """Run each strategy as soon as the bar of the last session is there."""
         fetched: dict[str, pd.DataFrame] = {}
+        missing: dict[str, str] = {}
         logger.info(
             "Morning run of %s in %s on the close of %s: %s",
             day,
@@ -140,8 +153,9 @@ class DailyRunner:
             for strategy in list(waiting):
                 if any(event.is_set() for event in stop):
                     return
-                bars = await self._completed_bars(schedule, strategy, day, fetched)
-                if bars is None:
+                bars = await self._bars_for(schedule, strategy, day, fetched)
+                if isinstance(bars, str):
+                    missing[strategy.name] = bars
                     continue
                 waiting.remove(strategy)
                 if schedule.is_past_deadline():
@@ -149,23 +163,46 @@ class DailyRunner:
                     return
                 await self._run_strategy(schedule, strategy, day, bars, dispatch)
             if waiting and not schedule.can_retry():
-                await self._give_up(day, waiting, f"IBKR has no daily bar for {schedule.last_session}")
+                for strategy in waiting:
+                    await self._give_up(day, [strategy], missing[strategy.name])
                 return
             if waiting and not await sleep_or_stop(schedule_module.RETRY_SECONDS, *stop):
                 return
 
-    async def _completed_bars(
+    async def _bars_for(
         self, schedule: MorningSchedule, strategy: _ActiveStrategy, day: date, fetched: dict[str, pd.DataFrame]
+    ) -> dict[str, pd.DataFrame] | str:
+        """The bars of what the strategy trades and then of what it reads, or why they are not complete yet."""
+        assert strategy.instrument is not None
+        wanted = strategy.min_warmup_bars + EXTRA_BARS
+        found: dict[str, pd.DataFrame] = {}
+        own = OtherSymbol(strategy.instrument.model, strategy.instrument.market)
+        for item in (own, *strategy.instrument.others):
+            calendar = schedule
+            if item.market is not schedule.market:
+                calendar = self._calendars[item.market.name]
+                try:
+                    await calendar.refresh()
+                except (IBKRError, TimeoutError) as exc:
+                    logger.warning("No calendar of %s yet: %s", item.market.city, exc or "no answer", extra=_DOMAIN)
+                    return f"IBKR sent no trading calendar of {item.market.city}"
+            bars = await self._completed_bars(item.model, calendar.last_session, wanted, day, fetched)
+            if bars is None:
+                of_symbol = "" if item is own else f" of {item.model.symbol}"
+                return f"IBKR has no daily bar{of_symbol} for {calendar.last_session}"
+            found[item.model.symbol] = bars
+        return found
+
+    async def _completed_bars(
+        self, contract: EquityContract, last_session: date, wanted: int, day: date, fetched: dict[str, pd.DataFrame]
     ) -> pd.DataFrame | None:
         """Daily bars up to the last session as IBKR sent them, or ``None`` if a usable last one is not there yet."""
         import pandas as pd
 
-        assert strategy.instrument is not None
-        symbol = strategy.instrument.symbol
-        wanted = strategy.min_warmup_bars + EXTRA_BARS
+        symbol = contract.symbol
         if symbol not in fetched or len(fetched[symbol]) < wanted:
             try:
-                every_bar = await self._requests.daily_bars(strategy.instrument.model.to_ibapi_contract(), wanted)
+                every_bar = await self._requests.daily_bars(contract.to_ibapi_contract(), wanted)
             except (IBKRError, TimeoutError) as exc:
                 logger.warning("No daily bars of %s yet: %s", symbol, exc or "no answer", extra=_DOMAIN)
                 return None
@@ -173,24 +210,36 @@ class DailyRunner:
             bars = pd.DataFrame(completed).set_index("timestamp") if completed else None
             usable = usable_bars(bars) if bars is not None else None
             newest = usable.index[-1].date() if usable is not None and len(usable) else None
-            if bars is None or newest != schedule.last_session:
+            if bars is None or newest != last_session:
                 logger.warning("The newest daily bar of %s is from %s", symbol, newest, extra=_DOMAIN)
                 return None
             fetched[symbol] = bars
         return fetched[symbol]
 
     async def _run_strategy(
-        self, schedule: MorningSchedule, strategy: _ActiveStrategy, day: date, bars: pd.DataFrame, dispatch: Dispatch
+        self,
+        schedule: MorningSchedule,
+        strategy: _ActiveStrategy,
+        day: date,
+        bars: Mapping[str, pd.DataFrame],
+        dispatch: Dispatch,
     ) -> None:
+        """Check the *bars* of each symbol and call the strategy."""
         assert strategy.instrument is not None
-        symbol = strategy.instrument.symbol
-        frame = usable_bars(bars).iloc[-(strategy.min_warmup_bars + EXTRA_BARS) :]
+        symbol, frequency = strategy.instrument.symbol, strategy.instrument.schedule
+        count = strategy.min_warmup_bars + EXTRA_BARS
+        frames = {name: usable_bars(of_symbol).iloc[-count:] for name, of_symbol in bars.items()}
+        frame = frames.pop(symbol)
         if len(frame) < strategy.min_warmup_bars:
             reason = f"it needs {strategy.min_warmup_bars} daily bars and IBKR has {len(frame)}"
             await self._give_up(day, [strategy], reason)
             return
-        sessions = schedule.new_sessions(strategy.instrument.schedule, day)
-        if findings := self._checker.findings(symbol, bars, sessions):
+        findings = self._checker.findings(symbol, bars[symbol], schedule.new_sessions(frequency, day))
+        for other in strategy.instrument.others:
+            calendar = schedule if other.market is schedule.market else self._calendars[other.market.name]
+            sessions = schedule.new_sessions_of_other(frequency, day, calendar)
+            findings += self._checker.findings(other.model.symbol, bars[other.model.symbol], sessions)
+        if findings:
             await self._give_up(day, [strategy], describe(findings))
             return
         try:
@@ -202,7 +251,7 @@ class DailyRunner:
         when, close = frame.index[-1].to_pydatetime(), float(frame["close"].iloc[-1])
         self._prices.update_close(symbol, close, when)
         strategy.bars_delivered = max(strategy.bars_delivered, len(frame))
-        await dispatch(strategy, when, frame, close, position)
+        await dispatch(strategy, when, frame, close, position, frames)
         self._state.record_run(strategy.name, day)
 
     async def _position(self, schedule: MorningSchedule, strategy_name: str, symbol: str) -> PositionView | None:

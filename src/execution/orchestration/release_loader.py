@@ -23,6 +23,8 @@ from src.strategy.validation_gate import load_strategy_source, validate_strategy
 
 
 if TYPE_CHECKING:
+    from collections.abc import Collection
+
     from src.core.config import SystemConfig
     from src.core.markets import Market
     from src.core.releases import Release
@@ -58,9 +60,14 @@ class LoadedReleases:
     @property
     def markets(self) -> list[Market]:
         """Where the releases trade."""
-        symbols = {symbol for item in self.trading.values() for symbol in item.release.form.symbols}
-        used = {self.config.execution.market_of(symbol).name for symbol in symbols}
-        return [market for name, market in MARKETS.items() if name in used]
+        return self._markets_of({symbol for item in self.trading.values() for symbol in item.release.form.symbols})
+
+    @property
+    def markets_read(self) -> list[Market]:
+        """Where the symbols are listed that the releases read without trading them."""
+        return self._markets_of(
+            {symbol for item in self.trading.values() for symbol in item.release.form.extra_symbols}
+        )
 
     @property
     def ids(self) -> dict[str, str]:
@@ -78,6 +85,10 @@ class LoadedReleases:
         except KeyError:
             return "the strategy has not started"
         return None if current == "active" else f"the strategy is {current}"
+
+    def _markets_of(self, symbols: Collection[str]) -> list[Market]:
+        used = {self.config.execution.market_of(symbol).name for symbol in symbols}
+        return [market for name, market in MARKETS.items() if name in used]
 
     async def alert(self, notifier: NotifierProtocol | None) -> None:
         """Tell the operator about strategies that do not trade, or only close."""
@@ -154,11 +165,9 @@ def load_releases(config: SystemConfig) -> LoadedReleases:
 
 def _check_listings(release: Release, config: SystemConfig, exchanges: dict[str, str]) -> None:
     """Refuse symbols that do not trade together, or that would mean two different contracts."""
-    markets = {
-        config.execution.market_of(symbol).city for symbol in [*release.form.symbols, *release.form.extra_symbols]
-    }
+    markets = {config.execution.market_of(symbol).city for symbol in release.form.symbols}
     if len(markets) > 1:
-        msg = f"it uses symbols from {' and '.join(sorted(markets))}, which open at different times"
+        msg = f"it trades symbols from {' and '.join(sorted(markets))}, which open at different times"
         raise ReleaseError(msg)
     if release.form.kind == "universe" or not release.primary_exchange:
         return

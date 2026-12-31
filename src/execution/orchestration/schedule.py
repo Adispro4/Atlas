@@ -13,7 +13,7 @@ from typing import TYPE_CHECKING
 
 from src.core.errors import IBKRError
 from src.core.markets import US
-from src.core.order_rules import is_due, new_sessions, sessions_held
+from src.core.order_rules import is_due, new_sessions, new_sessions_of_other, sessions_held
 from src.core.waiting import sleep_or_stop, sleep_until
 
 
@@ -101,6 +101,11 @@ class MorningSchedule:
         """The last completed session, whose daily bar strategies run on."""
         return max(self._past_sessions)
 
+    @property
+    def past_sessions(self) -> frozenset[date]:
+        """The sessions of the last weeks before the day of the last ``refresh()``."""
+        return frozenset(self._past_sessions)
+
     async def sessions_held(self, entry_day: date) -> int:
         """Completed sessions of a position that was opened on *entry_day*, counting that day.
 
@@ -121,6 +126,16 @@ class MorningSchedule:
     def new_sessions(self, frequency: str, day: date) -> list[date]:
         """Sessions whose bars strategies with this frequency see for the first time on *day*."""
         return new_sessions(frequency, day, weekly_day=self._weekly_day, past_sessions=self._past_sessions)
+
+    def new_sessions_of_other(self, frequency: str, day: date, other: MorningSchedule) -> list[date]:
+        """The same for a symbol that they only read, whose market has the calendar *other*."""
+        return new_sessions_of_other(
+            frequency,
+            day,
+            weekly_day=self._weekly_day,
+            own_sessions=self._past_sessions,
+            their_sessions=other.past_sessions,
+        )
 
     # ── Times ────────────────────────────────────────────────────────────
 
