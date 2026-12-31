@@ -714,6 +714,33 @@ With one account the page has the full width. Two accounts stand side by side an
 
 *Signals and orders* (`/trading/{mode}/signals`): one row for each signal with its order, the fill or the reason why not. Filter by day, strategy, symbol and outcome. A row opens its orders with stop and target, and the lines of the log that belong to it: those that name the strategy or the symbol, from 1 minute before the signal until 5 minutes after, and those of the same kind around each fill. Text of the log is shown as plain text.
 
+**As built in task 23:** the gateway passes on net liquidation value, free funds, excess liquidity, both margins and the cash of each currency. They are in `LiveState.account` (`src/core/live_api.py`) with the time of IBKR's last report, and each held position has the newest price that Atlas knows. None of it is new in the databases: `portfolio_equity.broker_net_liquidation` and `currency_exposure.cash` had the value and the cash of each day before. No limit acts on the margin yet.
+
+**Design of the Risk and capital page and the Currency page (tasks 24 and 24a).** Adam asked for the second one on 31 December 2026: to see how much pounds and dollars are used, to decide on the split between them, and to raise conversion orders.
+
+All pages of an account get a row of links at the top (`parts/account_links.html`): Strategies, Signals and orders, Risk and capital, Currency, and what later tasks add. The page that is open is marked.
+
+*Risk and capital* (`/trading/{mode}/risk`), top to bottom:
+
+1. **Limits.** One row each with what is used, the limit, what is left, and a bar: daily loss, kill switch, share of each held symbol, as gate 6 counts it, and the share of a foreign currency, which has no limit unless one is set. Below them the limits of a single order as plain values, because nothing is "used" of them. All in the base currency, from the same settings that `live.py` reads. The figures of the first two are those of the Overview.
+2. **The account at IBKR.** Its value beside the figure of Atlas and the difference, and a sentence on why they differ: Atlas counts from the starting equity of the settings, IBKR counts all the money and all positions, also those that Atlas does not trade. Then free funds, excess liquidity, initial and maintenance margin, cash by currency, and when IBKR said so. While nothing runs: the last recorded value and cash with their day, and no margin.
+3. **Where the money is.** By strategy, by symbol, and by the currency that the value depends on, which is that of what a fund holds: VUAG is paid in pounds and depends on the dollar. Bars with numbers.
+4. **Over time.** One line: positions as a share of the equity, by day.
+
+*Currency* (`/trading/{mode}/currency`). Here a position counts for the currency it is **paid** in, because that is what has to be there. Amounts stand in their own currency, whatever the switch says.
+
+1. **Now**, side by side for each currency: cash at IBKR, or what IBKR lends if it is negative, with the sentence that a loan costs interest; and what is in positions, at the newest price, or at the price paid if none is known, which is then said.
+2. **By strategy:** which currency it pays in, its share of the account in that currency, and what is in positions. The currency is that of the listings of its symbols. A strategy with symbols in both has a row for each, with "either" as its share.
+3. **If every strategy used its whole share:** for each currency what would be needed, what is there (cash and positions), and what is missing or left over. If one is short, the sentence says how much, and what that is in the other currency at the newest rate, with the time of the rate. It is a figure to decide with and no advice: the page says that strategies seldom use their whole share at once, and shows the most that was in use on one day of the last 60 sessions next to it. Strategies with "either" are left out of the sum, and named.
+4. **Over time:** one chart for each currency, in that currency, with two lines: in positions, at the price paid, and cash. The first follows from `strategy_trades` (`src/core/performance.py`, first bought, first sold), the second from `currency_exposure`.
+5. **Convert.** The order itself is planned in the trading thread, because it is critical, and Adam approves that plan first. It needs from this page: the direction, the amount, a preview with rate, commission and the cash after it, one confirmation, and the state of the order. Until then this part says that conversions are made in TWS, and that Atlas does not take them for a position.
+
+**Design of the logs, the database viewer and the clean-up (task 29).** Under System, for the files of the dashboard, of research and of each account.
+
+- **Logs** (`/system/logs`): choose the file (today or a past day), level "from this one up", text to search, and time of day. The newest lines first, 200 a page. A file can be 50 MB, so it is read from its end in blocks and never whole, with the limits of `log_lines.py`. Account numbers are hidden and traces are left out with a mark that there was one (R42).
+- **Databases** (`/system/databases`): the tables of each file with their number of rows, then the rows of one table, newest first, 50 a page, with one filter "column, is or contains, text". Column and table names come from the database itself, never from the address into the query. Read-only connections. No free SQL. Text is shown as text. Account numbers are hidden here as well.
+- **Clean-up** (`/system/clean-up`): what is older than the set age in three groups: past log files (90 days), folders of ended jobs (90 days), and backups of the state databases (30 days, but always the newest 5). It shows number and size first, and one button with a confirmation deletes what was shown. Only files whose names follow the pattern that Atlas writes, only directly in their folder, never through a link. Nothing else can be deleted here: no database, no price, no kill switch file, no release, no backtest. The ages are settings in `dashboard.sqlite`.
+
 **Design of the comparison with holding (R80).** For the days of a result: the traded symbol bought with everything at the first open and held, or the symbols of a list in equal parts, in the currency of the switch, without costs, beside cash at `backtest.cash_rate_pct`. It is worked out from the stored prices by `src/backtest/holding.py` when a run is saved, and stored with it, so that a later change of prices does not alter it.
 
 - For each strategy: its traded symbols, not those that it only reads. For the whole portfolio: each strategy's weight in the holding of that strategy, and the rest as money without interest.
@@ -841,8 +868,9 @@ It is merged into `SystemConfig` at load, so the code behind it keeps reading `e
 
 - [x] 21. `[sonnet]` Measures, Overview, Strategies and Strategy pages, switch to USD. R48, R49, R68
 - [x] 22. `[sonnet]` Signals and orders, with log lines. R36
-- [ ] 23. `[opus]` Margin, cash and account value from IBKR in the state API. R75
+- [x] 23. `[opus]` Margin, cash and account value from IBKR in the state API. R75
 - [ ] 24. `[sonnet]` Risk and capital page
+- [ ] 24a. `[sonnet]` Currency page: what is used of pounds and dollars. The conversion order comes from the trading thread, `[opus]`, after Adam has approved its plan
 - [ ] 25. `[sonnet]` Nightly backtest, live against expectation, Drift page, correlation, progress of the paper step. R50, R51, R93, R102
 - [ ] 27. `[sonnet]` Incident reports. R52 to R54
 - [ ] 28. `[opus]` Settings: weights and limits only while paused, apply, undo. R31, R32, R66
