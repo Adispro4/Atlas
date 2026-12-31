@@ -424,3 +424,10 @@ From running the live tests that place no orders on paper TWS: 47 of 65 passed.
 - [ ] `src/data/historical/ingest.py` / Optional preprocessing for comma-formatted numbers and currency symbols.
 - [ ] `src/data/historical/ingest.py` / Progress logging for files with >10,000 rows.
 - [ ] `src/data/historical/ingest.py` / `--dry-run` flag for validation without Parquet write.
+
+## Stop entries (found 31 December 2026)
+
+- [ ] **A dry run never fills stop-losses and targets.** A position of a dry run closes only by a signal or a closing rule, so its results are better or worse than paper trading. It has been so since dry run was built (`src/execution/orders/execution.py`, `submit_entry()`).
+- [ ] **`strategy_signals` does not hold the level of a stop entry.** `order_audit.aux_price` does, but a refused entry has no order row. Add a column with the next schema version, after the dashboard's.
+- [ ] **On one morning, entries of daily and universe strategies reach the risk gate in no fixed order live.** If a limit of the whole account has room for one of them only, live and the backtest may choose differently (`tests/e2e/test_backtest_matches_live.py`).
+- [ ] **A weekly entry that IBKR refused is sent again on the next morning**, because nothing of it has filled. The backtest cannot know such refusals.

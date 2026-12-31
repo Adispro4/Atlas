@@ -64,6 +64,11 @@ Reference implementation: `src/strategy/base.py` (already built).
 - `exit_reason(data: pd.DataFrame) -> str | None` — optional closing rule, see below.
 - `extra_symbols` → `list[str]`, default empty. Symbols that it reads without trading them. Backtest only so far: live refuses to start such a strategy.
 
+### Entries That Wait for a Level (breakouts)
+- `metadata.entry_stop_price` sends the entry as a stop order: a buy starts once the price rises to it, a short sale once it falls to it. `metadata.limit_price` is then the worst price accepted, at or beyond the level, else the signal is invalid.
+- The strategy gives the level again on each run for as long as it wants the entry. Nothing is sent while it holds the position.
+- Engines that cannot simulate this (Zipline, the universe adapter, the pipeline's close-fill run) stop with an error. Use `research.py strategy-backtest` or the simulator's `STOP` fill model.
+
 ### Closing Rules
 - `ask_strategy()` in `src/strategy/decision.py` is the only way to run a strategy, live and in the backtest. It sets the inputs, calls the closing rule if there is a position, and then asks for a signal.
 - Inputs that the runner sets before each call: `self.position` (`PositionView` or `None`: side, quantity, average entry price, sessions held) and `self.other_bars` (bars by extra symbol, up to the same close).
@@ -111,6 +116,7 @@ class PortfolioTarget:
     confidence: float                # aggregate confidence [0.0, 1.0]
     metadata: dict[str, object]      # audit trail (factor scores, rankings, etc.)
     limit_prices: dict[str, float]   # optional entry prices; without one: near the last close, in the auction
+    entry_stop_prices: dict[str, float]  # optional levels that a buy waits for; its limit_price is then the worst price
 ```
 
 #### Implementation Rules (same spirit as BaseStrategy)

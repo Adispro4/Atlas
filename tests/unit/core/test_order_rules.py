@@ -21,6 +21,7 @@ from src.core.order_rules import (
     extends_position,
     is_due,
     largest_size,
+    last_weekly_run,
     price_is_acceptable,
     sessions_held,
     shares_for_capital,
@@ -216,3 +217,35 @@ def test_brackets_fit_entry(
 ) -> None:
     prices = [None if price is None else D(price) for price in (limit, level)]
     assert brackets_fit_entry(action, prices[0], prices[1], D(stop), D(target)) is fits
+
+
+_HOLIDAY = date(2026, 1, 19)  # a Monday
+_SESSIONS = [date(2026, 1, day) for day in (5, 6, 7, 8, 9, 12, 13, 14, 15, 16, 20, 21)]
+
+
+@pytest.mark.parametrize(
+    ("day", "weekly_day", "expected"),
+    [
+        (date(2026, 1, 13), 0, date(2026, 1, 12)),  # the day after the run
+        (date(2026, 1, 16), 0, date(2026, 1, 12)),
+        (date(2026, 1, 12), 0, date(2026, 1, 5)),  # the run day itself gives the week before
+        (date(2026, 1, 21), 0, date(2026, 1, 20)),  # Monday was a holiday
+        (_HOLIDAY, 0, date(2026, 1, 12)),
+        (date(2026, 1, 14), 2, date(2026, 1, 7)),
+        (date(2026, 1, 15), 2, date(2026, 1, 14)),
+    ],
+)
+def test_last_weekly_run(day: date, weekly_day: int, expected: date) -> None:
+    assert last_weekly_run(day, weekly_day=weekly_day, past_sessions=_SESSIONS[::-1]) == expected
+
+
+@pytest.mark.parametrize(
+    ("day", "weekly_day", "sessions"),
+    [
+        (date(2026, 1, 13), 0, []),
+        (date(2026, 1, 5), 0, _SESSIONS),  # nothing before the day
+        (date(2026, 1, 9), 4, _SESSIONS),  # the calendar holds no Friday before it
+    ],
+)
+def test_last_weekly_run_that_the_sessions_do_not_reach(day: date, weekly_day: int, sessions: list[date]) -> None:
+    assert last_weekly_run(day, weekly_day=weekly_day, past_sessions=sessions) is None

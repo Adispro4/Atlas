@@ -38,7 +38,7 @@ from src.backtest.vectorbt_screener import (
     VectorbtAdapter,
 )
 from src.core.config import TransactionCostConfig
-from src.core.errors import SweepConfigurationError
+from src.core.errors import PipelineExecutionError, SweepConfigurationError
 
 
 if TYPE_CHECKING:
@@ -275,6 +275,26 @@ def test_pipeline_close_fill_charges_per_share(monkeypatch: pytest.MonkeyPatch) 
     assert kwargs["fees"] == 0.0
     # Filled at the close of the signal itself, as SAME_CLOSE means: bars 0 and 2.
     np.testing.assert_allclose(kwargs["fixed_fees"], [10.0, 0.0, 10.0, 0.0])
+
+
+def test_pipeline_close_fill_refuses_a_stop_entry(monkeypatch: pytest.MonkeyPatch) -> None:
+    fake = MagicMock()
+    monkeypatch.setitem(sys.modules, "vectorbt", fake)
+    pipeline = object.__new__(ResearchPipeline)
+    index = pd.date_range("2025-01-01", periods=4, tz="UTC")
+    pipeline._parquet_store = MagicMock()
+    pipeline._parquet_store.read.return_value = pd.DataFrame({"close": [100.0] * 4}, index=index)
+
+    class Breakout:
+        def __init__(self, params: dict[str, float]) -> None:
+            pass
+
+        def generate_signals(self, df: pd.DataFrame) -> dict[str, object]:
+            return {"signal": 1, "metadata": {"entry_stop_price": 105.0}}
+
+    with pytest.raises(PipelineExecutionError, match="Breakout gives an entry_stop_price"):
+        pipeline._run_close_fill_for_candidate(Breakout, {}, "s", "AAA", "STK", 100_000.0, "1 day", None, None)
+    fake.Portfolio.from_signals.assert_not_called()
 
 
 # ── S21: the length of a bar is given in minutes ─────────────────────────────
