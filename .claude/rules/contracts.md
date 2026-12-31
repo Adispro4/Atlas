@@ -347,7 +347,9 @@ On every `live.py` startup, BEFORE activating any strategy:
 1. Request all positions via `reqPositions()`.
 2. Query SQLite: `SELECT * FROM strategy_positions`.
 3. Compare: `sum(virtual_qty per symbol across all strategies) == physical_qty per symbol`, by ticker and currency. A broker position in another currency than the symbol's listing is not Atlas's, and is never adopted.
-4. ANY discrepancy (even 1 share) → CRITICAL notification + HALT (configurable: `halt_and_alert` or `auto_adopt` for paper).
+4. ANY discrepancy (even 1 share) → CRITICAL notification, and every strategy that trades, holds or has an order in that symbol is paused. With `auto_adopt` Atlas takes over IBKR's figure. With `halt_and_alert` it changes nothing, and does not start. The same holds at a start, after a reconnection and while running (`src/execution/state/outside_changes.py`).
+5. A difference is booked as a trade with `exit_reason` `outside`. It first reduces positions, the one without a strategy (`orphan`) before others, then goes to holders by the size of their positions. The rest belongs to no strategy.
+6. The price comes from IBKR's executions, or for a new position from its cost. IF neither fits, THEN an estimate counts, and the trade keeps `price_unknown = 1` until the operator enters the price (`live.py price`).
 
 - Block all order submissions until reconciliation passes.
 - Write incident journal on discrepancy.

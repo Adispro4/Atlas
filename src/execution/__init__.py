@@ -69,10 +69,7 @@ from src.execution.positions.position_commands import (
     CommandResult,
     PositionCommandHandler,
 )
-from src.execution.positions.position_monitor import (
-    DiscrepancyClassification,
-    PositionMonitor,
-)
+from src.execution.positions.position_monitor import PositionMonitor
 
 # ── cross-cutting (package root) ─────────────────────────────────────────
 from src.execution.shutdown import (
@@ -104,7 +101,6 @@ __all__: list[str] = [
     "CommandResult",
     "ComputationBudgetEnforcer",
     "DailyCircuitBreaker",
-    "DiscrepancyClassification",
     "DrawdownMonitor",
     "DriftAggregate",
     "DriftEvaluation",

@@ -8,7 +8,6 @@ from typing import TYPE_CHECKING
 import pytest
 
 from src.execution.orders import position_changes
-from src.execution.positions.position_monitor import PositionMonitor
 from src.gateway.gateway import IBKRGateway
 
 
@@ -294,8 +293,7 @@ def test_daily_halt_cancels_entries_after_a_reconnection(harness: Harness) -> No
 # ── Positions changed in TWS ─────────────────────────────────────────────
 
 
-def test_position_closed_in_tws_leaves_no_stop_behind(harness: Harness, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(PositionMonitor, "_STALE_TIMING_LAG_THRESHOLD", 1)
+def test_position_closed_in_tws_leaves_no_stop_behind(harness: Harness) -> None:
     harness.config["monitoring"]["position_poll_interval_sec"] = 5
 
     async def script(atlas: Atlas) -> None:

@@ -9,15 +9,11 @@ from src.execution.positions.position_commands import (
     CommandResult,
     PositionCommandHandler,
 )
-from src.execution.positions.position_monitor import (
-    DiscrepancyClassification,
-    PositionMonitor,
-)
+from src.execution.positions.position_monitor import PositionMonitor
 
 
 __all__: list[str] = [
     "CommandResult",
-    "DiscrepancyClassification",
     "PortfolioRiskPolicy",
     "PortfolioValidationResult",
     "PortfolioViolation",

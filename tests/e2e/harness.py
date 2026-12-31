@@ -36,6 +36,7 @@ from src.core.releases import (
 from src.execution.orchestration import broker_requests, schedule
 from src.execution.orders.execution import ExecutionManager
 from src.execution.orders.risk import DailyCircuitBreaker
+from src.execution.positions import position_monitor
 from src.execution.shutdown import ShutdownManager
 from src.execution.state.reconciliation import BootReconciler
 from src.strategy.parameters import build_strategy
@@ -461,6 +462,7 @@ class Harness(Workspace):
 
         # Nothing arrives late from the simulated broker, so do not wait for it.
         monkeypatch.setitem(BootReconciler.__init__.__kwdefaults__, "position_grace_period_sec", 0.1)
+        monkeypatch.setattr(position_monitor, "SETTLE_SECONDS", 0.1)
 
     def set_time(self, text: str, zone: ZoneInfo = ET) -> None:
         """Move the clock to *text*, an ISO date and time in *zone*, which is New York."""

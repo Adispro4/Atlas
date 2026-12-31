@@ -271,7 +271,7 @@ The market of the symbol decides (`src/core/markets.py`).
 7. After positions are reconciled, check stops and targets (below).
 
 ### After a lost connection
-Repeat steps 2 and 4 to 7 after every reconnection, and after codes 1101 and 1102 (TWS regained its own link to IBKR). If the daily halt is active, cancel entries again.
+Repeat steps 2 and 4 to 7, positions included, after every reconnection, and after codes 1101 and 1102 (TWS regained its own link to IBKR). If the daily halt is active, cancel entries again.
 
 ### Stops and targets
 - Every single-symbol position SHALL have stops and targets for exactly its size. This is checked after startup, after a reconnection, and after a position changed outside Atlas.
@@ -280,7 +280,9 @@ Repeat steps 2 and 4 to 7 after every reconnection, and after codes 1101 and 110
 - A position whose entry is still working is left alone unless a stop is missing.
 
 ### The position monitor
-A difference with the broker changes the ledger only if it is still there after every received fill is applied and the positions are read again.
+It compares positions every 30 seconds and after each reconnection. A difference counts only if it is the same after all executions of the day were applied and the positions were read again two seconds later. What happens then is in `contracts.md` (reconciliation), the same as at a start. No order starts in the symbol meanwhile.
+
+After a difference: withdraw entries of the paused strategies, repair stops and targets, alert. Three failed checks in a row raise an alert, and Atlas goes on trying.
 
 - Block ALL new submissions until reconciliation passes.
 - Handle case where local records exist for orders filled/cancelled during downtime → update local status.

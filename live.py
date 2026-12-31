@@ -24,9 +24,10 @@ import argparse
 import asyncio
 import logging
 import re
+import sqlite3
 import sys
 from datetime import UTC, datetime
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -58,6 +59,14 @@ _API_CLOSE_TIMEOUT_SECONDS = 3
 """Longest wait at the end for requests that are being answered."""
 
 
+def _number(text: str) -> Decimal:
+    try:
+        return Decimal(text)
+    except InvalidOperation as exc:
+        msg = f"not a number: {text!r}"
+        raise argparse.ArgumentTypeError(msg) from exc
+
+
 def _build_parser() -> argparse.ArgumentParser:
     """Build the live.py argument parser.
 
@@ -65,6 +74,8 @@ def _build_parser() -> argparse.ArgumentParser:
       - No subcommand: run the gateway (existing behavior).
       - ``flatten``: send a flatten command to the running API server.
       - ``reduce``: send a reduce command to the running API server.
+      - ``resume``: let a strategy trade again.
+      - ``price``: list or enter prices that IBKR did not report.
     """
     parser = argparse.ArgumentParser(
         prog="live",
@@ -100,6 +111,14 @@ def _build_parser() -> argparse.ArgumentParser:
         help="Confirm that the cause is solved, which a strategy needs that was stopped after errors three times",
     )
     resume_parser.add_argument("--config", type=str, default=None, dest="config_override", help="Config path override")
+
+    # price subcommand
+    price_parser = subparsers.add_parser(
+        "price", help="List trades whose price IBKR did not report, or enter one from the IBKR statement"
+    )
+    price_parser.add_argument("--trade", type=int, default=None, help="Number of the trade")
+    price_parser.add_argument("--price", type=_number, default=None, help="Its price. Zero for shares from a split")
+    price_parser.add_argument("--config", type=str, default=None, dest="config_override", help="Config path override")
 
     return parser
 
@@ -150,6 +169,41 @@ def _resume_strategy(config: SystemConfig, strategy_name: str, *, cause_solved: 
         print(f"Error: '{strategy_name}' is not paused or stopped after errors", file=sys.stderr)
         return 1
     print(f"'{strategy_name}' may trade again (it was {stopped_because}). It runs when live.py starts.")
+    return 0
+
+
+def _trade_prices(config: SystemConfig, trade_id: int | None, price: Decimal | None) -> int:
+    """List trades without a price, or enter one. Returns the exit code."""
+    from contextlib import closing
+
+    from src.core.errors import StateError
+    from src.core.file_lock import is_locked
+    from src.core.releases import open_read_only
+    from src.core.run_window import trading_lock
+    from src.execution.state.trade_prices import enter_price_while_stopped, open_prices
+
+    state_db = Path(config.storage.live_state_db)
+    if not state_db.exists():
+        print(f"Error: no state database at {state_db}", file=sys.stderr)
+        return 1
+    if (trade_id is None) != (price is None) or (price is not None and not (price.is_finite() and price >= 0)):
+        print("Error: give both --trade and --price, a number that is not negative", file=sys.stderr)
+        return 1
+    try:
+        if trade_id is None or price is None:
+            with closing(open_read_only(state_db)) as conn:
+                print("\n".join(map(str, open_prices(conn))) or "The price of every trade is known.")
+        elif is_locked(trading_lock(config.ibkr.trading_mode).path):
+            answer = asyncio.run(_ask_live(config, f"/api/trades/{trade_id}/price", {"price": str(price)}))
+            if answer is None:
+                return 1
+            print(answer["message"])
+        else:
+            enter_price_while_stopped(state_db, trade_id, price)
+            print(f"Trade {trade_id} now counts with a price of {price}")
+    except (StateError, sqlite3.Error) as exc:
+        print(f"Error: {exc}", file=sys.stderr)
+        return 1
     return 0
 
 
@@ -272,6 +326,7 @@ async def _run_gateway(config: SystemConfig, config_path: Path) -> None:  # noqa
     from src.execution.state.changed_terms import pause_after_changes
     from src.execution.state.connection import ConnectionWatch
     from src.execution.state.history import EquityRecorder, TradingTerms, report_failure
+    from src.execution.state.outside_changes import OutsideChanges
     from src.execution.state.rate_history import complete_trades
     from src.execution.state.reconciliation import BootReconciler, ReconciliationResult
     from src.execution.state.reconnection import watch_reconnections
@@ -441,6 +496,14 @@ async def _run_gateway(config: SystemConfig, config_path: Path) -> None:  # noqa
             order_events = BrokerEventProcessor(gateway=gateway, execution_manager=execution_manager)
             order_events_task = asyncio.create_task(order_events.run(), name="order_events")
 
+            outside_changes = OutsideChanges(
+                ledger=ledger,
+                state=state_persistence,
+                execution_manager=execution_manager,
+                notifier=context.notifier,
+                last_price=prices.get_last_price,
+                symbols={name: item.release.form.symbols for name, item in releases.trading.items()},
+            )
             reconciler = BootReconciler(
                 context=context,
                 gateway=gateway,
@@ -449,6 +512,7 @@ async def _run_gateway(config: SystemConfig, config_path: Path) -> None:  # noqa
                 execution_manager=execution_manager,
                 kill_switch_event=kill_switch_event,
                 apply_broker_events=order_events.drain,
+                outside_changes=outside_changes,
             )
             recon_result = await reconciler.run()
             if recon_result == ReconciliationResult.FAILED:
@@ -553,20 +617,24 @@ async def _run_gateway(config: SystemConfig, config_path: Path) -> None:  # noqa
             position_monitor: PositionMonitor | None = None
             if trading_mode == "dry_run":
                 logger.info("Position monitor disabled: dry_run mode", extra=_DOMAIN)
-            elif not config.monitoring.position_monitor_enabled:
-                logger.info("Position monitoring disabled by configuration", extra=_DOMAIN)
             else:
+
+                async def learn_symbol(symbol: str) -> None:
+                    if not price_rules.knows(symbol):
+                        await finder.look_up([symbol])
+
                 position_monitor = PositionMonitor(
                     context=context,
                     gateway=gateway,
                     ledger=ledger,
                     state_persistence=state_persistence,
                     execution_manager=execution_manager,
+                    outside_changes=outside_changes,
                     kill_switch_event=kill_switch_event,
                     shutdown_event=shutdown_event,
                     symbol_adjustment_locks=symbol_adjustment_locks,
-                    notifier=context.notifier,
                     apply_broker_events=order_events.drain,
+                    learn_symbol=learn_symbol,
                 )
 
             # ── Feature 8.2: Universe Rebalance Scheduler + EOD Refresh ──
@@ -673,6 +741,8 @@ async def _run_gateway(config: SystemConfig, config_path: Path) -> None:  # noqa
                 daily_breaker=daily_breaker,
                 connection=connection,
                 schedules=schedules.values(),
+                outside_changes=outside_changes,
+                last_price=prices.get_last_price,
             )
             api_server = uvicorn.Server(
                 uvicorn.Config(
@@ -735,8 +805,10 @@ async def _run_gateway(config: SystemConfig, config_path: Path) -> None:  # noqa
 
                     # Feature 9.2: API server + position monitor
                     api_task = tg.create_task(api_server.serve())  # noqa: F841
-                    if position_monitor is not None:
-                        pm_task = tg.create_task(position_monitor.run())  # noqa: F841
+                    if position_monitor is not None and config.monitoring.position_monitor_enabled:
+                        tg.create_task(position_monitor.run())
+                    elif position_monitor is not None:
+                        logger.info("Positions are compared only at starts and reconnections (config)", extra=_DOMAIN)
 
                     async def _lifecycle_coordinator() -> None:
                         """Cancel infrastructure tasks when shutdown or kill switch fires."""
@@ -786,6 +858,7 @@ async def _run_gateway(config: SystemConfig, config_path: Path) -> None:  # noqa
                         watch_reconnections(
                             gateway=gateway,
                             reconciler=reconciler,
+                            position_monitor=position_monitor,
                             execution_manager=execution_manager,
                             daily_breaker=daily_breaker,
                         )
@@ -906,6 +979,9 @@ def main() -> None:
     if args.command in ("flatten", "reduce"):
         # CLI commands check the kill switch internally before sending the HTTP request
         sys.exit(asyncio.run(_run_cli_command(config, args.command, args)))
+
+    if args.command == "price":
+        sys.exit(_trade_prices(config, args.trade, args.price))
 
     if args.command == "resume":
         sys.exit(_resume_strategy(config, args.strategy, cause_solved=args.cause_solved))

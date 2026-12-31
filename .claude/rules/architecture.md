@@ -221,6 +221,8 @@ Decomposed into 5 cohesive subpackages plus 2 cross-cutting root modules. The ro
 |------|---------------|
 | `state.py` | SQLite state persistence, virtual ledger (SR-06–SR-08) |
 | `reconciliation.py` | Boot reconciliation gate — position and order verification (SR-01–SR-05) |
+| `outside_changes.py` | Takes over what IBKR holds when it differs: books it, pauses the strategies with that symbol, reports it. Used by every position check |
+| `trade_prices.py` | Trades whose price IBKR did not report, and what follows when the operator enters it |
 | `changed_terms.py` | At a start, pauses strategies whose weight or limits changed while they were not paused |
 | `history.py` | Every strategy signal with its outcome, and daily equity and currency exposure in GBP and USD, for later analysis. Never blocks trading |
 | `connection.py` | Whether TWS is connected to IBKR and since when, for the API |
@@ -248,7 +250,7 @@ Decomposed into 5 cohesive subpackages plus 2 cross-cutting root modules. The ro
 
 | File | Responsibility |
 |------|---------------|
-| `position_monitor.py` | Runtime position change monitor — external fill detection (Phase 9A) |
+| `position_monitor.py` | Compares positions with IBKR every 30 seconds and after each reconnection |
 | `position_commands.py` | Operator position management commands — flatten/reduce (Phase 9A) |
 | `portfolio_risk.py` | Portfolio-level risk policy — weight/sector/turnover limits (Phase 8.3, US-07) |
 | `__init__.py` | Subpackage exports |

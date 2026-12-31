@@ -202,6 +202,9 @@ class _FillLot:
     rates: Mapping[str, Decimal]  # when it was bought, for each view currency
 
 
+type SavedEntry = tuple[VirtualPosition | None, tuple[_FillLot, ...], dict[str, Profit] | None]
+
+
 class VirtualLedger:
     """In-memory per-strategy position tracker with FIFO cost basis.
 
@@ -367,6 +370,28 @@ class VirtualLedger:
         position = replace(position, currency=self.currency_of(symbol), entry_rates=_entry_rates(restored) or rates)
         self._positions[strategy][symbol] = position
         return position
+
+    def entry(self, strategy_name: str, symbol: str) -> SavedEntry:
+        """A position with all that belongs to it, for ``put_entry()``."""
+        return (
+            self._positions.get(strategy_name, {}).get(symbol),
+            tuple(replace(lot) for lot in self._fill_lots.get(strategy_name, {}).get(symbol, ())),
+            self._realized.get((strategy_name, symbol)),
+        )
+
+    def put_entry(self, strategy_name: str, symbol: str, entry: SavedEntry) -> None:
+        """Replace a position by an earlier state of it, or by one that was worked out again."""
+        position, lots, realized = entry
+        if position is None:
+            self._positions.get(strategy_name, {}).pop(symbol, None)
+            self._fill_lots.get(strategy_name, {}).pop(symbol, None)
+        else:
+            self._positions[strategy_name][symbol] = position
+            self._fill_lots[strategy_name][symbol] = deque(lots)
+        if realized is None:
+            self._realized.pop((strategy_name, symbol), None)
+        else:
+            self._realized[strategy_name, symbol] = realized
 
     # ── Valuation ────────────────────────────────────────────────────────
 

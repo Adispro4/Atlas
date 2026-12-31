@@ -47,7 +47,7 @@ from src.execution.state.history import HISTORY_DDLS, HistoryStore
 
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Iterator, Mapping
+    from collections.abc import Callable, Iterable, Iterator, Mapping
     from types import TracebackType
 
     from src.core.context import LiveContext
@@ -260,7 +260,7 @@ _STATE_DB_DDLS: tuple[str, ...] = (
 
 # ── Schema versioning (C-26) ─────────────────────────────────────────────────
 
-CURRENT_SCHEMA_VERSION: int = 5
+CURRENT_SCHEMA_VERSION: int = 6
 """Current schema version for ``live_state.sqlite``.
 
 Version 1 represents the full schema including all tables, columns,
@@ -270,7 +270,8 @@ reason and the release to trades, and removes the table of rebalance
 cycles, which nothing filled.  Version 4 adds currencies and exchange
 rates to positions and trades, and the results of each trade in every view
 currency.  Version 5 adds the weight and limits that each strategy last started
-with.  Future features that modify the schema increment this and add a migration function to
+with.  Version 6 marks trades whose price is only an estimate, and remembers which
+executions made outside Atlas are booked already.  Future features that modify the schema increment this and add a migration function to
 ``_STATE_DB_MIGRATIONS``.
 """
 
@@ -386,6 +387,12 @@ def _migrate_v4_to_v5(conn: sqlite3.Connection) -> None:
     )
 
 
+def _migrate_v5_to_v6(conn: sqlite3.Connection) -> None:
+    """Add what a position that changed outside Atlas needs, see ``outside_changes.py``."""
+    _idempotent_add_column(conn, "strategy_trades", "price_unknown", "INTEGER NOT NULL DEFAULT 0")
+    conn.execute("CREATE TABLE IF NOT EXISTS outside_executions (exec_id TEXT PRIMARY KEY, booked_at TEXT NOT NULL)")
+
+
 # Migration registry: version_number → migration function
 _STATE_DB_MIGRATIONS: dict[int, object] = {
     1: _migrate_v0_to_v1,
@@ -393,6 +400,7 @@ _STATE_DB_MIGRATIONS: dict[int, object] = {
     3: _migrate_v2_to_v3,
     4: _migrate_v3_to_v4,
     5: _migrate_v4_to_v5,
+    6: _migrate_v5_to_v6,
 }
 
 
@@ -503,6 +511,67 @@ def _write_position(conn: sqlite3.Connection, position: VirtualPosition) -> None
             *_rate_values(position),
         ),
     )
+
+
+def _insert_trade(  # noqa: PLR0913 - one row
+    conn: sqlite3.Connection,
+    position: VirtualPosition,
+    *,
+    trade_time: datetime,
+    side: str,
+    quantity: Decimal,
+    price: Decimal,
+    perm_id: int,
+    commission: Decimal,
+    realized_pnl_delta: Decimal,
+    exec_id: str | None,
+    exit_reason: str | None,
+    release_id: str | None,
+    in_views: FillInViews | None,
+    price_unknown: bool = False,
+) -> None:
+    """Add a trade that led to *position*. The caller commits."""
+    conn.execute(
+        "INSERT INTO strategy_trades "
+        "(strategy_name, symbol, trade_time, side, quantity, fill_price, "
+        "perm_id, commission, realized_pnl_delta, exec_id, exit_reason, release_id, currency, "
+        "commission_currency, gbp_rate, usd_rate, price_pnl_gbp, currency_pnl_gbp, price_pnl_usd, currency_pnl_usd, "
+        "commission_gbp, commission_usd, price_unknown) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        (
+            position.strategy_name,
+            position.symbol,
+            trade_time.isoformat(),
+            side,
+            float(abs(quantity)),
+            float(price),
+            perm_id,
+            float(commission),
+            float(realized_pnl_delta),
+            exec_id,
+            exit_reason,
+            release_id,
+            position.currency,
+            in_views.commission_currency if in_views is not None else position.currency,
+            *(in_views.values() if in_views is not None else [None] * 8),
+            int(price_unknown),
+        ),
+    )
+
+
+@dataclass(frozen=True)
+class OutsideTrade:
+    """A change of a position that no order of Atlas made, and the position after it."""
+
+    position: VirtualPosition
+    when: datetime
+    quantity: Decimal
+    """Signed."""
+    price: Decimal
+    price_known: bool
+    realized_pnl_delta: Decimal
+    exit_reason: str
+    in_views: FillInViews
 
 
 @dataclass(frozen=True)
@@ -2760,6 +2829,7 @@ class StatePersistence:
             "kill_switch_activation",
             "portfolio_risk_rejection",
             "portfolio_risk_truncation",
+            "position_difference",
             "risk_gate_rejection",
         }
     )
@@ -2985,6 +3055,42 @@ class StatePersistence:
         )
         conn.commit()
 
+    def persist_outside_trades(self, trades: Iterable[OutsideTrade], exec_ids: Iterable[str]) -> None:
+        """Store changes that no order of Atlas made, with the executions that are booked by them. All or nothing.
+
+        Raises ``sqlite3.Error``, unlike ``persist_fill()``: nothing has happened at IBKR
+        just now, so the next check can book it.
+        """
+        now = datetime.now(UTC).isoformat()
+        with self._check_conn() as conn:
+            for trade in trades:
+                _write_position(conn, trade.position)
+                _insert_trade(
+                    conn,
+                    trade.position,
+                    trade_time=trade.when,
+                    side="BUY" if trade.quantity > 0 else "SELL",
+                    quantity=trade.quantity,
+                    price=trade.price,
+                    perm_id=0,
+                    commission=Decimal(0),
+                    realized_pnl_delta=trade.realized_pnl_delta,
+                    exec_id=None,
+                    exit_reason=trade.exit_reason,
+                    release_id=None,
+                    in_views=trade.in_views,
+                    price_unknown=not trade.price_known,
+                )
+            conn.executemany(
+                "INSERT OR IGNORE INTO outside_executions (exec_id, booked_at) VALUES (?, ?)",
+                [(exec_id, now) for exec_id in exec_ids],
+            )
+
+    def is_outside_execution_known(self, exec_id: str) -> bool:
+        """Whether an execution that no order of Atlas made is booked already."""
+        row = self._check_conn().execute("SELECT 1 FROM outside_executions WHERE exec_id = ?", (exec_id,)).fetchone()
+        return row is not None
+
     def has_execution(self, exec_id: str) -> bool:
         """Whether this broker execution is already in ``strategy_trades``."""
         row = self._check_conn().execute("SELECT 1 FROM strategy_trades WHERE exec_id = ?", (exec_id,)).fetchone()
@@ -3086,30 +3192,20 @@ class StatePersistence:
         try:
             conn.execute("BEGIN")
             _write_position(conn, position)
-            conn.execute(
-                "INSERT INTO strategy_trades "
-                "(strategy_name, symbol, trade_time, side, quantity, fill_price, "
-                "perm_id, commission, realized_pnl_delta, exec_id, exit_reason, release_id, currency, "
-                "commission_currency, gbp_rate, usd_rate, price_pnl_gbp, currency_pnl_gbp, price_pnl_usd, currency_pnl_usd, "
-                "commission_gbp, commission_usd) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                (
-                    position.strategy_name,
-                    position.symbol,
-                    trade_time.isoformat(),
-                    side,
-                    float(abs(fill_qty)),
-                    float(fill_price),
-                    perm_id,
-                    float(commission),
-                    float(realized_pnl_delta),
-                    exec_id,
-                    exit_reason,
-                    release_id,
-                    position.currency,
-                    in_views.commission_currency if in_views is not None else position.currency,
-                    *(in_views.values() if in_views is not None else [None] * 8),
-                ),
+            _insert_trade(
+                conn,
+                position,
+                trade_time=trade_time,
+                side=side,
+                quantity=fill_qty,
+                price=fill_price,
+                perm_id=perm_id,
+                commission=commission,
+                realized_pnl_delta=realized_pnl_delta,
+                exec_id=exec_id,
+                exit_reason=exit_reason,
+                release_id=release_id,
+                in_views=in_views,
             )
             conn.execute("COMMIT")
         except sqlite3.Error as exc:

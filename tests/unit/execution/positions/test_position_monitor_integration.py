@@ -9,16 +9,16 @@ and real ``VirtualLedger``.  Tests wrapped in ``asyncio.run()``
 from __future__ import annotations
 
 import asyncio
-import sqlite3
-from decimal import Decimal
 from pathlib import Path
-from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
 from src.core.config import SystemConfig, load_and_validate_config
-from src.execution.positions.position_monitor import PositionMonitor
+from src.core.live_api import token_file
+from src.execution.orders.execution import VirtualLedger
+from src.execution.positions import position_monitor as module
+from tests.unit.execution.position_doubles import World, execution_event, position_event, run
 
 
 @pytest.fixture(autouse=True)
@@ -83,6 +83,11 @@ def _load_test_config(cfg_path: Path) -> SystemConfig:
     return load_and_validate_config(cfg_path)
 
 
+def _write_token(config: SystemConfig) -> None:
+    """As a running live.py leaves it."""
+    token_file(Path(config.storage.live_state_db)).write_text("token", encoding="ascii")
+
+
 def _mock_httpx_client(*, response_json: dict, status_code: int = 200) -> AsyncMock:
     """Build a mock httpx.AsyncClient returning a fixed response."""
     import httpx
@@ -112,6 +117,8 @@ class TestCLIFlattenFlow:
             config = _load_test_config(_minimal_config_yaml(tmp_path))
             args = MagicMock(strategy="my_strat", symbol="AAPL")
 
+            _write_token(config)
+
             # Ensure no stale lockfile
             lockfile = Path("data") / f"KILLSWITCH_{config.ibkr.trading_mode.upper()}"
             lockfile.unlink(missing_ok=True)
@@ -138,6 +145,8 @@ class TestCLIReduceFlow:
 
             config = _load_test_config(_minimal_config_yaml(tmp_path))
             args = MagicMock(strategy="my_strat", symbol="AAPL", quantity=50.0)
+
+            _write_token(config)
 
             # Ensure no stale lockfile
             lockfile = Path("data") / f"KILLSWITCH_{config.ibkr.trading_mode.upper()}"
@@ -262,221 +271,68 @@ class TestPositionMonitorDisabledByConfig:
         assert config.monitoring.position_monitor_enabled is False
 
 
-# ── Position monitor poll cycle tests ────────────────────────────────────
+# ── A check against real databases ───────────────────────────────────────
 
 
-def _make_vp(strategy_name: str, symbol: str, qty: Decimal) -> Any:
-    """Create a VirtualPosition with all required fields."""
-    from datetime import UTC, datetime
-
-    from src.execution.orders.execution import VirtualPosition
-
-    side = "LONG" if qty > 0 else ("SHORT" if qty < 0 else "FLAT")
-    now = datetime.now(UTC)
-    return VirtualPosition(
-        strategy_name=strategy_name,
-        symbol=symbol,
-        side=side,
-        quantity=qty,
-        avg_entry_price=Decimal("150.00"),
-        sec_type="STK",
-        entry_time=now,
-        last_update_time=now,
-        perm_id=None,
-        unrealized_pnl=Decimal("0"),
-        realized_pnl=Decimal("0"),
-    )
+@pytest.fixture
+def _no_settling(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(module, "SETTLE_SECONDS", 0)
 
 
-def _make_monitor(tmp_path: Path, *, ledger: Any = None) -> PositionMonitor:
-    """Create a PositionMonitor with mocked deps for poll-cycle testing."""
-    from src.execution.orders.execution import VirtualLedger
-
-    config = _load_test_config(_minimal_config_yaml(tmp_path))
-    gateway = MagicMock()
-    gateway.register_consumer = MagicMock()
-    gateway.deregister_consumer = MagicMock()
-    gateway.is_connected = True
-    gateway.session_phase = "operational"
-    gateway.request_positions = AsyncMock()
-    gateway.request_executions = AsyncMock()
-
-    context = MagicMock()
-    context.config = config
-    context.audit_db_path = tmp_path / "audit.sqlite"
-    context.request_id_dispenser = MagicMock()
-    context.request_id_dispenser.allocate.return_value = 5000
-
-    return PositionMonitor(
-        context=context,
-        gateway=gateway,
-        ledger=ledger or VirtualLedger(),
-        state_persistence=MagicMock(),
-        execution_manager=MagicMock(),
-        kill_switch_event=asyncio.Event(),
-        shutdown_event=asyncio.Event(),
-        symbol_adjustment_locks={},
-    )
-
-
+@pytest.mark.usefixtures("_no_settling")
 class TestPositionMonitorNoDiscrepancy:
-    """Full position monitor poll cycle — no discrepancy."""
+    def test_nothing_is_written(self, tmp_path: Path) -> None:
+        async def body(world: World) -> None:
+            await world.monitor.check("running")
+            assert world.rows("SELECT COUNT(*) FROM strategy_trades") == [(0,)]
+            assert world.rows("SELECT COUNT(*) FROM risk_events") == [(0,)]
+            assert world.incidents() == []
 
-    def test_poll_cycle_no_discrepancy(self, tmp_path: Path) -> None:
-        async def _run() -> None:
-            monitor = _make_monitor(tmp_path)
-
-            async def _inject() -> None:
-                await asyncio.sleep(0.05)
-                await monitor._consumer_queue.put({"type": "position_end"})
-
-            _task = asyncio.create_task(_inject())  # noqa: RUF006
-            await monitor._poll_cycle()
-
-        asyncio.run(_run())
+        run(tmp_path, body)
 
 
+@pytest.mark.usefixtures("_no_settling")
 class TestPositionMonitorExternalClose:
-    """Full position monitor external close detection."""
+    def test_closed_outside_is_booked_and_survives_a_restart(self, tmp_path: Path) -> None:
+        async def body(world: World) -> None:
+            world.fill(100, 150, strategy="test_strat")
+            world.gateway.positions = [[position_event("AAPL", 0)]]
+            await world.monitor.check("running")
+            assert world.held(strategy="test_strat") == 0
+            assert world.status("test_strat")[0] == "paused"
+            assert world.rows("SELECT event_type, severity FROM risk_events") == [("position_difference", "CRITICAL")]
+            assert len(world.incidents()) == 1
+            fresh = VirtualLedger(world.rates)
+            world.state.rehydrate_positions(fresh)
+            assert fresh.get_position("test_strat", "AAPL").quantity == 0
 
-    def test_external_close_detected(self, tmp_path: Path) -> None:
-        async def _run() -> None:
-            from src.execution.orders.execution import VirtualLedger
-
-            audit_db = tmp_path / "audit.sqlite"
-            conn = sqlite3.connect(str(audit_db))
-            conn.execute(
-                "CREATE TABLE IF NOT EXISTS order_audit "
-                "(id INTEGER PRIMARY KEY, order_id INTEGER, perm_id INTEGER, "
-                "strategy_name TEXT, symbol TEXT, status TEXT, rejection_reason TEXT)"
-            )
-            conn.commit()
-            conn.close()
-
-            ledger = VirtualLedger()
-            ledger.restore_position(_make_vp("test_strat", "AAPL", Decimal("100")))
-
-            monitor = _make_monitor(tmp_path, ledger=ledger)
-            monitor._state_persistence.get_state.return_value = "active"
-            monitor._state_persistence.persist_position = MagicMock()
-            monitor._state_persistence.transition_state = MagicMock()
-            monitor._state_persistence.write_risk_event = MagicMock()
-            monitor._state_persistence.write_incident = MagicMock()
-            monitor._context.audit_db_path = audit_db
-
-            async def _inject() -> None:
-                await asyncio.sleep(0.05)
-                await monitor._consumer_queue.put(
-                    {
-                        "type": "position",
-                        "account": "U123",
-                        "contract": {"symbol": "AAPL", "secType": "STK", "exchange": "SMART", "currency": "USD"},
-                        "position": 0.0,
-                        "avg_cost": 0.0,
-                    }
-                )
-                await monitor._consumer_queue.put({"type": "position_end"})
-                await asyncio.sleep(0.05)
-                await monitor._consumer_queue.put({"type": "exec_details_end", "req_id": 5000})
-
-            _task = asyncio.create_task(_inject())  # noqa: RUF006
-            await monitor._poll_cycle()
-
-            assert (
-                monitor._state_persistence.write_incident.called or monitor._state_persistence.write_risk_event.called
-            )
-
-        asyncio.run(_run())
+        run(tmp_path, body, strategies=("test_strat",))
 
 
+@pytest.mark.usefixtures("_no_settling")
 class TestPositionMonitorTimingLag:
-    """Position monitor timing lag: matched fills → INFO, no state change."""
+    def test_a_fill_of_ours_on_its_way_changes_no_state(self, tmp_path: Path) -> None:
+        async def body(world: World) -> None:
+            world.fill(100, 150, strategy="test_strat")
+            world.order(strategy="test_strat", action="SELL", perm_id=12345)
+            world.gateway.positions = [[position_event("AAPL", 0)]]
+            world.gateway.executions = [execution_event("AAPL", -100, 150.0, exec_id="ours.01", perm_id=12345)]
+            await world.monitor.check("running")
+            assert world.held(strategy="test_strat") == 0
+            assert world.status("test_strat") == ("active", "activation")
+            assert world.outside_trades() == []
+            assert world.incidents() == []
 
-    def test_timing_lag_no_state_change(self, tmp_path: Path) -> None:
-        async def _run() -> None:
-            from src.execution.orders.execution import VirtualLedger
-
-            audit_db = tmp_path / "audit.sqlite"
-            conn = sqlite3.connect(str(audit_db))
-            conn.execute(
-                "CREATE TABLE IF NOT EXISTS order_audit "
-                "(id INTEGER PRIMARY KEY, order_id INTEGER, perm_id INTEGER, "
-                "strategy_name TEXT, symbol TEXT, status TEXT, rejection_reason TEXT)"
-            )
-            conn.execute(
-                "INSERT INTO order_audit (order_id, perm_id, strategy_name, symbol, status) "
-                "VALUES (1, 12345, 'test_strat', 'AAPL', 'SUBMITTED')"
-            )
-            conn.commit()
-            conn.close()
-
-            ledger = VirtualLedger()
-            ledger.restore_position(_make_vp("test_strat", "AAPL", Decimal("100")))
-
-            monitor = _make_monitor(tmp_path, ledger=ledger)
-            monitor._state_persistence.get_state.return_value = "active"
-            monitor._context.audit_db_path = audit_db
-
-            async def _inject() -> None:
-                await asyncio.sleep(0.05)
-                await monitor._consumer_queue.put(
-                    {
-                        "type": "position",
-                        "account": "U123",
-                        "contract": {"symbol": "AAPL", "secType": "STK", "exchange": "SMART", "currency": "USD"},
-                        "position": 0.0,
-                        "avg_cost": 0.0,
-                    }
-                )
-                await monitor._consumer_queue.put({"type": "position_end"})
-                await asyncio.sleep(0.05)
-                await monitor._consumer_queue.put(
-                    {
-                        "type": "exec_details",
-                        "req_id": 5000,
-                        "perm_id": 12345,
-                        "order_id": 1,
-                        "exec_id": "exec_1",
-                        "side": "SLD",
-                        "shares": 100.0,
-                        "price": 150.0,
-                        "contract": {"symbol": "AAPL", "secType": "STK", "exchange": "SMART", "currency": "USD"},
-                    }
-                )
-                await monitor._consumer_queue.put({"type": "exec_details_end", "req_id": 5000})
-
-            _task = asyncio.create_task(_inject())  # noqa: RUF006
-            await monitor._poll_cycle()
-
-            monitor._state_persistence.transition_state.assert_not_called()
-
-        asyncio.run(_run())
+        run(tmp_path, body, strategies=("test_strat",))
 
 
+@pytest.mark.usefixtures("_no_settling")
 class TestPositionMonitorBrokerExtra:
-    """Broker-extra position: WARNING log, no state change."""
+    def test_it_is_taken_over_without_a_strategy(self, tmp_path: Path) -> None:
+        async def body(world: World) -> None:
+            world.gateway.positions = [[position_event("TSLA", 50, cost=200.0)]]
+            await world.monitor.check("running")
+            assert world.held("TSLA", "orphan") == 50
+            assert world.status()[0] == "active"
 
-    def test_broker_extra_warning_only(self, tmp_path: Path) -> None:
-        async def _run() -> None:
-            monitor = _make_monitor(tmp_path)
-
-            async def _inject() -> None:
-                await asyncio.sleep(0.05)
-                await monitor._consumer_queue.put(
-                    {
-                        "type": "position",
-                        "account": "U123",
-                        "contract": {"symbol": "TSLA", "secType": "STK", "exchange": "SMART", "currency": "USD"},
-                        "position": 50.0,
-                        "avg_cost": 200.0,
-                    }
-                )
-                await monitor._consumer_queue.put({"type": "position_end"})
-
-            _task = asyncio.create_task(_inject())  # noqa: RUF006
-            await monitor._poll_cycle()
-
-            monitor._state_persistence.transition_state.assert_not_called()
-            monitor._state_persistence.persist_position.assert_not_called()
-
-        asyncio.run(_run())
+        run(tmp_path, body)

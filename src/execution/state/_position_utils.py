@@ -28,6 +28,7 @@ if TYPE_CHECKING:
 
 __all__: list[str] = [
     "DEFAULT_IDENTITY_SUFFIX",
+    "broker_costs",
     "build_contract_identity",
     "compute_net_virtual_positions",
     "identity_by_symbol",
@@ -117,6 +118,16 @@ def newest_positions(events: Iterable[dict[str, Any]]) -> dict[tuple[str, str, s
     return {
         build_contract_identity(event["contract"]): to_execution_decimal(event["position"]) for event in newest.values()
     }
+
+
+def broker_costs(events: Iterable[dict[str, Any]]) -> dict[str, dict[str, Decimal]]:
+    """What one share of each position cost on average, by symbol and currency."""
+    costs: dict[str, dict[str, Decimal]] = {}
+    for event in events:
+        if event.get("type") == "position" and validate_position_event(event):
+            contract = event["contract"]
+            costs.setdefault(contract["symbol"], {})[contract["currency"]] = to_execution_decimal(event["avg_cost"])
+    return costs
 
 
 def identity_by_symbol(

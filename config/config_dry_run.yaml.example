@@ -52,11 +52,9 @@ risk:
   margin_excess_liquidity_floor: 3900
   gap_scenario_action: "flatten_and_halt"
   # In dry_run mode, simulated positions accumulate in the virtual ledger
-  # across sessions.  On restart, boot reconciliation compares these against
-  # IBKR physical positions (which are always zero in dry_run).  Use
-  # "auto_adopt" to let the system adopt the zero-position reality without
-  # halting, or clear the state DB between sessions.
-  reconciliation_policy: "halt_and_alert"  # Recommend "auto_adopt" for dry_run
+  # across sessions.  IBKR holds none of them, so they are not compared with
+  # it.  Clear the state DB to start again from nothing.
+  reconciliation_policy: "auto_adopt"  # a position differs from IBKR: take over its figure and pause ("auto_adopt"), or change nothing and pause, and do not start ("halt_and_alert")
 
 # Multi-strategy capital allocation
 capital:

@@ -52,7 +52,7 @@ risk:
   max_currency_exposure_pct: null  # Per foreign currency, % of equity. null: shown, not limited
   margin_excess_liquidity_floor: 5000
   gap_scenario_action: "flatten_and_halt"
-  reconciliation_policy: "halt_and_alert"  # halt_and_alert | auto_adopt
+  reconciliation_policy: "auto_adopt"  # a position differs from IBKR: take over its figure and pause ("auto_adopt"), or change nothing and pause, and do not start ("halt_and_alert")
   initial_equity: 100000.0
   price_cap_pct: 0.5  # Max deviation of entry limit from market (0.1-5.0%)
   entry_collar_pct: 2.0  # Worst entry price for orders before the open, relative to the last close

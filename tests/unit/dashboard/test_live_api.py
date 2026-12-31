@@ -9,6 +9,7 @@ from __future__ import annotations
 import asyncio
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from decimal import Decimal
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock
 
@@ -22,6 +23,8 @@ from src.core.live_api import (
     HeldPosition,
     LiveState,
     NextRun,
+    PositionCheck,
+    PositionDifference,
     StrategyStatus,
     UnknownStrategyError,
 )
@@ -98,7 +101,7 @@ def _state() -> LiveState:
 def _make_control() -> MagicMock:
     control = MagicMock()
     control.state.return_value = _state()
-    for command in ("stop", "pause", "resume", "remove"):
+    for command in ("stop", "pause", "resume", "remove", "enter_price"):
         setattr(control, command, AsyncMock(return_value=f"{command} done"))
     return control
 
@@ -354,6 +357,7 @@ _ROUTES: list[tuple[str, str, object]] = [
     ("POST", "/api/strategy/trend/remove", None),
     ("POST", "/api/strategy/trend/flatten/AAPL", None),
     ("POST", "/api/strategy/trend/reduce/AAPL", {"quantity": 5.0}),
+    ("POST", "/api/trades/1/price", {"price": "5"}),
 ]
 
 
@@ -443,3 +447,63 @@ def test_a_bad_name_does_not_reach_the_control(command: str, name: str) -> None:
     response = _send(create_live_api(_make_handler(), control, _TOKEN), "POST", f"/api/strategy/{name}/{command}")
     assert response.status_code == 400
     assert control.mock_calls == []
+
+
+# ── Prices and checks of positions ───────────────────────────────────────
+
+
+@pytest.mark.parametrize(("sent", "price"), [("105.25", Decimal("105.25")), ("0", Decimal(0)), (105, Decimal(105))])
+def test_a_price_reaches_the_control_as_a_decimal(sent: object, price: Decimal) -> None:
+    control = _make_control()
+    app = create_live_api(_make_handler(), control, _TOKEN)
+    response = _send(app, "POST", "/api/trades/12/price", json={"price": sent})
+    assert (response.status_code, response.json()) == (200, {"status": "done", "message": "enter_price done"})
+    control.enter_price.assert_awaited_once_with(12, price)
+    assert isinstance(control.enter_price.await_args.args[1], Decimal)
+
+
+def test_a_refused_price_says_why() -> None:
+    control = _make_control()
+    control.enter_price.side_effect = CommandRefusedError("its price is known already")
+    response = _send(
+        create_live_api(_make_handler(), control, _TOKEN), "POST", "/api/trades/1/price", json={"price": 1}
+    )
+    assert (response.status_code, response.json()) == (409, {"detail": "its price is known already"})
+
+
+@pytest.mark.parametrize(
+    "body",
+    [{"price": "-0.01"}, {"price": "NaN"}, {"price": "Infinity"}, {"price": "ten"}, {"price": None}, {}],
+    ids=["negative", "nan", "infinite", "text", "null", "missing"],
+)
+def test_a_bad_price_does_not_reach_the_control(body: dict) -> None:
+    control = _make_control()
+    response = _send(create_live_api(_make_handler(), control, _TOKEN), "POST", "/api/trades/1/price", json=body)
+    assert response.status_code == 422
+    control.enter_price.assert_not_called()
+
+
+def test_a_trade_number_that_is_text_is_refused() -> None:
+    control = _make_control()
+    response = _send(
+        create_live_api(_make_handler(), control, _TOKEN), "POST", "/api/trades/x/price", json={"price": 1}
+    )
+    assert response.status_code == 422
+    control.enter_price.assert_not_called()
+
+
+def test_the_checks_of_positions_read_back_as_they_were() -> None:
+    difference = PositionDifference(
+        symbol="AAPL", atlas="100", broker="60", shares={"trend": "-40"}, paused=["trend"], price="105"
+    )
+    control = _make_control()
+    control.state.return_value = _state().model_copy(
+        update={
+            "last_check": PositionCheck(at=datetime.now(UTC), occasion="running", result="agreed"),
+            "last_difference": PositionCheck(
+                at=datetime.now(UTC), occasion="start", result="taken over", differences=[difference]
+            ),
+        }
+    )
+    response = _send(create_live_api(_make_handler(), control, _TOKEN), "GET", "/api/state")
+    assert LiveState.model_validate(response.json()) == control.state.return_value

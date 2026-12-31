@@ -24,7 +24,7 @@ from src.execution.orders.execution import ExecutionManager, VirtualLedger, Virt
 from src.execution.orders.risk import RiskGate
 from src.execution.state._position_utils import compute_net_virtual_positions, identity_by_symbol
 from src.execution.state.rate_history import complete_trades
-from src.execution.state.state import StatePersistence
+from src.execution.state.state import CURRENT_SCHEMA_VERSION, StatePersistence
 from src.gateway.order_ids import OrderIdDispenser
 
 
@@ -218,7 +218,7 @@ def test_migration_from_version_3_keeps_the_data_and_calls_it_dollars(tmp_path: 
 
     async def body() -> None:
         async with _open(tmp_path) as (state, _ledger):
-            assert _rows(state, "SELECT MAX(version) FROM schema_version") == [(5,)]
+            assert _rows(state, "SELECT MAX(version) FROM schema_version") == [(CURRENT_SCHEMA_VERSION,)]
             assert _rows(state, "SELECT currency, gbp_rate, usd_rate FROM strategy_positions") == [("USD", None, None)]
             assert _rows(
                 state,
@@ -541,3 +541,42 @@ def test_only_a_foreign_listing_at_the_broker_matches_nothing() -> None:
     expected = {("VUSA", "STK", "SMART", "GBP"): Decimal(10)}
     assert compute_net_virtual_positions(ledger, {}) == expected
     assert compute_net_virtual_positions(ledger, {"VUSA": AMSTERDAM}) == expected
+
+
+def test_migration_from_version_5_adds_what_a_change_outside_atlas_needs(tmp_path: Path) -> None:
+    async def first() -> None:
+        async with _open(tmp_path) as (state, ledger):
+            manager = _manager(tmp_path, state, ledger)
+            _fill(manager, 10, 100)
+            _fill(manager, -4, 120)
+
+    _run(first)
+    with sqlite3.connect(tmp_path / "live_state.sqlite") as conn:
+        conn.execute("ALTER TABLE strategy_trades DROP COLUMN price_unknown")
+        conn.execute("DROP TABLE outside_executions")
+        conn.execute("DELETE FROM schema_version WHERE version = 6")
+
+    async def body() -> None:
+        async with _open(tmp_path) as (state, ledger):
+            assert _rows(state, "SELECT MAX(version) FROM schema_version") == [(6,)]
+            assert _rows(state, "SELECT quantity, price_unknown FROM strategy_trades ORDER BY id") == [(10, 0), (4, 0)]
+            assert _rows(state, "SELECT COUNT(*) FROM outside_executions") == [(0,)]
+            state.rehydrate_positions(ledger)
+            assert ledger.get_position("s", "AAPL").quantity == 6
+            state.persist_outside_trades([], ["x.01", "x.01"])
+            assert state.is_outside_execution_known("x.01")
+            assert not state.is_outside_execution_known("y.01")
+
+    _run(body)
+    _run(body_again(tmp_path))
+
+
+def body_again(tmp_path: Path) -> Callable[[], Any]:
+    """A second start leaves a migrated database as it is."""
+
+    async def body() -> None:
+        async with _open(tmp_path) as (state, _ledger):
+            assert _rows(state, "SELECT COUNT(*) FROM schema_version WHERE version = 6") == [(1,)]
+            assert state.is_outside_execution_known("x.01")
+
+    return body

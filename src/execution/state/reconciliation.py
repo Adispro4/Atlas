@@ -30,15 +30,16 @@ from datetime import UTC, datetime
 from decimal import Decimal
 from typing import TYPE_CHECKING, Any
 
-from src.core.const import ORPHAN_STRATEGY_NAME
 from src.core.errors import IBKRConnectionError, StateError, StateTransitionError
 from src.execution.state._position_utils import (
+    broker_costs,
     build_contract_identity,
     compute_net_virtual_positions,
     identity_by_symbol,
     newest_positions,
     validate_position_event,
 )
+from src.execution.state.outside_changes import Difference, OutsideChanges
 
 
 if TYPE_CHECKING:
@@ -143,6 +144,8 @@ class BootReconciler:
         Waits until every order event delivered so far is in the ledger and
         the audit database. Without it, comparisons with the broker could
         miss a fill that is still in the queue.
+    outside_changes : OutsideChanges or None
+        Books differences. The checks after the start use the same one.
     """
 
     def __init__(  # noqa: PLR0913
@@ -158,6 +161,7 @@ class BootReconciler:
         request_timeout_sec: float = 30.0,
         position_grace_period_sec: float = 5.0,
         apply_broker_events: Callable[[], Awaitable[None]] | None = None,
+        outside_changes: OutsideChanges | None = None,
     ) -> None:
         self._context = context
         self._config = context.config
@@ -174,6 +178,11 @@ class BootReconciler:
         self._trading_mode: str = self._config.ibkr.trading_mode
 
         self._apply_broker_events = apply_broker_events
+        self.outside_changes = outside_changes or OutsideChanges(
+            ledger=ledger, state=state_persistence, execution_manager=execution_manager, notifier=notifier
+        )
+        self._broker_costs: dict[str, dict[str, Decimal]] = {}
+        self._executions: list[dict[str, Any]] = []
 
         # Timeout configuration
         self._request_timeout_sec = request_timeout_sec
@@ -766,7 +775,8 @@ class BootReconciler:
             as cancelled.
         """
         self._check_kill_switch()
-        for event in await self._request_executions():
+        self._executions = await self._request_executions()
+        for event in self._executions:
             if event.get("type") == "commission_report":
                 self._execution_manager.apply_commission(event["exec_id"], event["commission"], event["currency"])
             elif event.get("type") == "exec_details" and self._validate_exec_details_event(event):
@@ -847,7 +857,7 @@ class BootReconciler:
 
         Computes algebraic sum per contract identity across all strategies,
         compares against broker's ``reqPositions()`` response using exact
-        ``Decimal`` equality, filters out intentional closes, and classifies
+        ``Decimal`` equality, and classifies
         any remaining mismatches.
 
         Returns
@@ -864,21 +874,13 @@ class BootReconciler:
         await self._catch_up()
 
         physical = newest_positions(events)
+        self._broker_costs = broker_costs(events)
         # The broker's identity of each symbol, so that virtual keys can match it
         physical_identity_by_symbol = identity_by_symbol(physical, self._ledger.currency_of)
 
         # Compute virtual side — pass physical identity map so virtual keys
         # use broker-reported (secType, exchange, currency) instead of defaults
         virtual = self._compute_net_virtual_positions(physical_identity_by_symbol)
-
-        # Load intentional closes to filter out expected absences.
-        # Returns {(strategy_name, symbol): close_reason} — match by
-        # (strategy_name, symbol) pairs rather than bare symbol names to
-        # avoid filtering out unrelated positions for the same symbol
-        # under a different strategy.
-        intentional_closes = self._state_persistence.get_intentionally_closed_positions()
-        # Keep the full (strategy, symbol) pair set for precise matching
-        intentional_close_pairs: set[tuple[str, str]] = set(intentional_closes.keys())
 
         # Compare
         all_identities = set(physical.keys()) | set(virtual.keys())
@@ -892,24 +894,10 @@ class BootReconciler:
             if delta == Decimal("0"):
                 continue
 
-            symbol = identity[0]
-
-            # Check if ANY strategy intentionally closed this symbol
-            # (for the virtual_extra → intentional skip path)
-            symbol_has_intentional_close = any(sym == symbol for (_strat, sym) in intentional_close_pairs)
-
             # Classify
             if identity not in virtual or v_qty == Decimal("0"):
                 disc_type = "broker_extra"
             elif identity not in physical or p_qty == Decimal("0"):
-                if symbol_has_intentional_close:
-                    # Intentionally closed, no broker position — expected, skip
-                    logger.info(
-                        "Intentionally closed position filtered: symbol=%s",
-                        symbol,
-                        extra=_DOMAIN_ORDER,
-                    )
-                    continue
                 disc_type = "virtual_extra"
             else:
                 disc_type = "quantity_mismatch"
@@ -970,145 +958,30 @@ class BootReconciler:
         self,
         discrepancies: list[_PositionDiscrepancy],
     ) -> None:
-        """Resolve discrepancies by adjusting virtual state to match broker.
-
-        For each discrepancy type:
-        - ``broker_extra``: create orphan position in virtual ledger.
-        - ``quantity_mismatch``: adjust relevant strategy position.
-        - ``virtual_extra``: zero the virtual position.
-        """
-        from src.execution.orders.execution import VirtualPosition
-
+        """Take over what the broker holds, see ``outside_changes.py``."""
+        differences = []
         for disc in discrepancies:
-            symbol = disc.contract_identity[0]
-
-            if disc.contract_identity[3] != self._ledger.currency_of(symbol):
+            symbol, currency = disc.contract_identity[0], disc.contract_identity[3]
+            if currency != self._ledger.currency_of(symbol):
                 # Another listing of this ticker, which Atlas cannot value or close. The verification then fails.
                 logger.critical(
                     "Cannot adopt the position in %s in %s: Atlas trades it in %s",
                     symbol,
-                    disc.contract_identity[3],
+                    currency,
                     self._ledger.currency_of(symbol),
                     extra=_DOMAIN_ORDER,
                 )
                 continue
-
-            if disc.discrepancy_type == "broker_extra":
-                # Assign to orphan strategy
-                now = datetime.now(UTC)
-                orphan_pos = VirtualPosition(
-                    strategy_name=ORPHAN_STRATEGY_NAME,
+            differences.append(
+                Difference(
                     symbol=symbol,
-                    side="LONG" if disc.physical_qty > Decimal("0") else "SHORT",
-                    quantity=disc.physical_qty,
-                    avg_entry_price=Decimal("0"),
-                    entry_time=now,
-                    last_update_time=now,
-                    perm_id=None,
-                    unrealized_pnl=Decimal("0"),
-                    realized_pnl=Decimal("0"),
-                    close_reason=None,
+                    currency=currency,
+                    atlas=disc.virtual_qty,
+                    broker=disc.physical_qty,
+                    broker_cost=self._broker_costs.get(symbol, {}).get(currency),
                 )
-                self._state_persistence.persist_position(self._ledger.restore_position(orphan_pos))
-                logger.warning(
-                    "Adopted broker-extra position: symbol=%s qty=%s → orphan strategy",
-                    symbol,
-                    disc.physical_qty,
-                    extra=_DOMAIN_ORDER,
-                )
-
-            elif disc.discrepancy_type == "quantity_mismatch":
-                # Find the strategy with this symbol and adjust
-                all_positions = self._ledger.get_all_positions()
-                adjusted = False
-                for strat_name, strat_positions in all_positions.items():
-                    if symbol in strat_positions:
-                        pos = strat_positions[symbol]
-                        # Compute the adjustment needed for this strategy
-                        adjustment = disc.physical_qty - disc.virtual_qty
-                        new_qty = pos.quantity + adjustment
-                        now = datetime.now(UTC)
-                        adjusted_pos = VirtualPosition(
-                            strategy_name=strat_name,
-                            symbol=symbol,
-                            side="LONG" if new_qty > Decimal("0") else ("SHORT" if new_qty < Decimal("0") else "FLAT"),
-                            quantity=new_qty,
-                            avg_entry_price=pos.avg_entry_price,
-                            entry_time=pos.entry_time,
-                            last_update_time=now,
-                            perm_id=pos.perm_id,
-                            unrealized_pnl=Decimal("0"),
-                            realized_pnl=pos.realized_pnl,
-                            close_reason="reconciliation_adopt",
-                        )
-                        self._state_persistence.persist_position(self._ledger.restore_position(adjusted_pos))
-                        logger.warning(
-                            "Adopted quantity mismatch: strategy=%s symbol=%s virtual=%s → broker=%s (delta=%s)",
-                            strat_name,
-                            symbol,
-                            disc.virtual_qty,
-                            disc.physical_qty,
-                            disc.delta,
-                            extra=_DOMAIN_ORDER,
-                        )
-                        adjusted = True
-                        break  # Adjust first matching strategy only
-
-                if not adjusted:
-                    logger.warning(
-                        "Quantity mismatch for %s but no strategy holds it — treating as broker_extra",
-                        symbol,
-                        extra=_DOMAIN_ORDER,
-                    )
-                    now = datetime.now(UTC)
-                    orphan_pos = VirtualPosition(
-                        strategy_name=ORPHAN_STRATEGY_NAME,
-                        symbol=symbol,
-                        side="LONG" if disc.physical_qty > Decimal("0") else "SHORT",
-                        quantity=disc.physical_qty,
-                        avg_entry_price=Decimal("0"),
-                        entry_time=now,
-                        last_update_time=now,
-                        perm_id=None,
-                        unrealized_pnl=Decimal("0"),
-                        realized_pnl=Decimal("0"),
-                    )
-                    self._state_persistence.persist_position(self._ledger.restore_position(orphan_pos))
-
-            elif disc.discrepancy_type == "virtual_extra":
-                # Zero the virtual position via flatten
-                all_positions = self._ledger.get_all_positions()
-                for strat_name, strat_positions in all_positions.items():
-                    if symbol in strat_positions:
-                        flat_pos = self._ledger.flatten_position(
-                            strat_name,
-                            symbol,
-                            "reconciliation_adopt",
-                        )
-                        self._state_persistence.persist_position(flat_pos)
-                        logger.warning(
-                            "Adopted virtual-extra: strategy=%s symbol=%s zeroed",
-                            strat_name,
-                            symbol,
-                            extra=_DOMAIN_ORDER,
-                        )
-
-            # Write incident for each adoption
-            self._write_reconciliation_incident(
-                event_type="position_adopted",
-                details={
-                    "contract_identity": list(disc.contract_identity),
-                    "virtual_qty": str(disc.virtual_qty),
-                    "physical_qty": str(disc.physical_qty),
-                    "delta": str(disc.delta),
-                    "discrepancy_type": disc.discrepancy_type,
-                },
             )
-            self._notify_sync(
-                f"Position adopted: {symbol} {disc.discrepancy_type} "
-                f"(virtual={disc.virtual_qty}, broker={disc.physical_qty})",
-                severity="WARNING",
-            )
+        self.outside_changes.take_over(differences, self._executions, "start")
 
     def _verify_after_adoption(self) -> list[_PositionDiscrepancy]:
         """Single verification pass after adoption — re-compare virtual vs physical.
@@ -1289,7 +1162,9 @@ class BootReconciler:
 
             # Step 9: Position reconciliation
             self._check_kill_switch()
-            discrepancies = await self._reconcile_positions()
+            # Positions of a dry run exist only in Atlas, so there is nothing to compare them with (R34).
+            is_invented = self._trading_mode == "dry_run"
+            discrepancies = [] if is_invented else await self._reconcile_positions()
             if discrepancies and self._apply_broker_events is not None:
                 # A fill may have arrived after the broker listed its positions, so look once more.
                 discrepancies = await self._reconcile_positions()
@@ -1338,6 +1213,8 @@ class BootReconciler:
 
                 # auto_adopt policy
                 self._apply_adoption(discrepancies)
+                if (check := self.outside_changes.last_check) is not None:
+                    await self.outside_changes.tell(check)
                 remaining = self._verify_after_adoption()
                 if remaining:
                     logger.critical(
@@ -1353,6 +1230,8 @@ class BootReconciler:
                         self._state_persistence.update_phase("crashed")
                     return ReconciliationResult.FAILED
                 result = ReconciliationResult.ADOPTED
+            elif not is_invented:
+                self.outside_changes.record("start", "agreed")
 
             # Step 12: Phase transition → operational
             self._state_persistence.update_phase("operational")
@@ -1413,7 +1292,7 @@ class BootReconciler:
     async def recheck_orders(self) -> None:
         """Catch up with orders and fills after the connection was lost and came back.
 
-        Positions are left to the position monitor.
+        ``PositionMonitor.check()`` compares the positions after it.
         """
         self._booting = False
         self._consumer_queue = asyncio.Queue()

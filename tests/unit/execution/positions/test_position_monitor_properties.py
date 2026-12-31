@@ -15,9 +15,10 @@ from unittest.mock import AsyncMock, MagicMock
 from hypothesis import given, settings
 from hypothesis import strategies as st
 
+from src.core.live_api import TOKEN_HEADER
 from src.execution.positions.position_commands import PositionCommandHandler
-from src.execution.positions.position_monitor import PositionMonitor
 from src.execution.state._position_utils import compute_net_virtual_positions
+from src.execution.state.outside_changes import Difference, shared_out
 
 
 # ── Shared helpers ───────────────────────────────────────────────────────
@@ -68,30 +69,6 @@ def _make_ledger_with_positions(positions: list[tuple[str, str, Decimal]]) -> An
     return ledger
 
 
-def _make_mock_monitor(*, ledger: Any = None, audit_db_path: Any = None) -> PositionMonitor:
-    from src.execution.orders.execution import VirtualLedger
-
-    config = MagicMock()
-    config.monitoring.position_poll_interval_sec = 30
-
-    context = MagicMock()
-    context.config = config
-    context.audit_db_path = audit_db_path
-    context.request_id_dispenser = MagicMock()
-    context.request_id_dispenser.allocate.return_value = 5000
-
-    return PositionMonitor(
-        context=context,
-        gateway=MagicMock(),
-        ledger=ledger or VirtualLedger(),
-        state_persistence=MagicMock(),
-        execution_manager=MagicMock(),
-        kill_switch_event=asyncio.Event(),
-        shutdown_event=asyncio.Event(),
-        symbol_adjustment_locks={},
-    )
-
-
 # ── Property 1 ───────────────────────────────────────────────────────────
 # Feature: manual-position-close-detection, Property 1: Pro-rata distribution preserves total delta
 
@@ -109,32 +86,16 @@ class TestProperty1ProRata:
         delta_sign: int,
         delta_mag: int,
     ) -> None:
-        from src.execution.orders.execution import VirtualLedger
+        held = {f"strat_{i}": Decimal(q) for i, q in enumerate(quantities)}
+        total = sum(held.values())
+        delta = Decimal(delta_mag * delta_sign)
 
-        ledger = VirtualLedger()
-        for i, q in enumerate(quantities):
-            ledger.restore_position(_make_virtual_position(f"strat_{i}", "AAPL", Decimal(str(q))))
+        difference = Difference(symbol="AAPL", currency="USD", atlas=total, broker=total + delta)
+        changes = shared_out(difference, held)
 
-        delta = Decimal(str(delta_mag * delta_sign))
-        monitor = _make_mock_monitor(ledger=ledger)
-        adjustments = monitor._compute_pro_rata_adjustments("AAPL", delta)
-
-        # Compute actual delta applied: sum of (before - after), sign-aware
-        total_change = sum(before - after for _, before, after in adjustments)
-
-        # The magnitude of adjustments should match abs(delta) or be bounded by total position
-        total_virtual = sum(Decimal(str(q)) for q in quantities)
-        expected_change = min(abs(delta), total_virtual)
-        assert abs(abs(total_change) - expected_change) <= Decimal("1"), (
-            f"total_change={total_change}, delta={delta}, expected_change={expected_change}"
-        )
-
-        # No quantity should flip sign
-        for name, before, after in adjustments:
-            if before > 0:
-                assert after >= 0, f"{name}: {before} → {after} (sign flip)"
-            elif before < 0:
-                assert after <= 0, f"{name}: {before} → {after} (sign flip)"
+        assert sum(changes.values()) == delta
+        for name, before in held.items():
+            assert before + changes.get(name, Decimal(0)) >= 0, f"{name}: sign flip"
 
 
 # ── Property 2 ───────────────────────────────────────────────────────────
@@ -170,34 +131,6 @@ class TestProperty2NetVirtual:
                 manual[key] = manual.get(key, Decimal("0")) + vp.quantity
 
         assert result == manual
-
-
-# ── Property 3 ───────────────────────────────────────────────────────────
-# Feature: manual-position-close-detection, Property 3: Timing lag classification is exact
-
-
-class TestProperty3TimingLag:
-    @settings(max_examples=100, deadline=None)
-    @given(
-        num_fills=st.integers(min_value=1, max_value=5),
-        fill_qty=st.integers(min_value=1, max_value=100),
-    )
-    def test_timing_lag_classification(self, num_fills: int, fill_qty: int) -> None:
-        monitor = _make_mock_monitor()
-        total_qty = num_fills * fill_qty
-        delta = Decimal(str(-total_qty))
-        fills = [{"perm_id": 1000 + i, "shares": float(fill_qty), "side": "SLD"} for i in range(num_fills)]
-        known = {1000 + i for i in range(num_fills)}
-
-        result = monitor._classify_single_symbol(
-            symbol="AAPL",
-            virtual_qty=Decimal(str(total_qty)),
-            physical_qty=Decimal("0"),
-            delta=delta,
-            fills=fills,
-            known_perm_ids=known,
-        )
-        assert result.classification == "timing_lag"
 
 
 # ── Property 4 ───────────────────────────────────────────────────────────
@@ -350,34 +283,6 @@ class TestProperty8BrokerExtra:
         assert expected_extra_symbols == actual_extra_symbols
 
 
-# ── Property 9 ───────────────────────────────────────────────────────────
-# Feature: manual-position-close-detection, Property 9: Stale timing lag escalation is monotonic
-
-
-class TestProperty9StaleTimingLag:
-    @settings(max_examples=100, deadline=None)
-    @given(consecutive_count=st.integers(min_value=3, max_value=10))
-    def test_stale_timing_lag_after_threshold(self, consecutive_count: int) -> None:
-        monitor = _make_mock_monitor()
-        delta = Decimal("-100")
-        fills = [{"perm_id": 1, "shares": 100.0, "side": "SLD"}]
-        known = {1}
-
-        for i in range(consecutive_count):
-            result = monitor._classify_single_symbol(
-                symbol="AAPL",
-                virtual_qty=Decimal("100"),
-                physical_qty=Decimal("0"),
-                delta=delta,
-                fills=fills,
-                known_perm_ids=known,
-            )
-            if i < 2:
-                assert result.classification == "timing_lag", f"iteration {i}"
-            else:
-                assert result.classification == "stale_timing_lag", f"iteration {i}"
-
-
 # ── Property 10 ──────────────────────────────────────────────────────────
 # (Moved to tests/unit/execution/test_position_monitor.py — TestDryRunDisablesMonitor)
 
@@ -402,17 +307,19 @@ class TestProperty14APIResponseCodes:
         async def _run() -> None:
             import httpx
 
-            from src.dashboard.position_routes import create_position_app
+            from src.dashboard.live_api import create_live_api
 
             handler = AsyncMock()
             handler.flatten.return_value = MagicMock(status="submitted", order_id=1, reason=None)
-            app = create_position_app(handler)
+            app = create_live_api(handler, MagicMock(), "token")
 
             name = "valid_strat" if name_valid else "BAD-NAME"
             symbol = "AAPL" if symbol_valid else "bad!"
 
             transport = httpx.ASGITransport(app=app)
-            async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+            async with httpx.AsyncClient(
+                transport=transport, base_url="http://test", headers={TOKEN_HEADER: "token"}
+            ) as client:
                 resp = await client.post(f"/api/strategy/{name}/flatten/{symbol}")
 
             if not name_valid or not symbol_valid:

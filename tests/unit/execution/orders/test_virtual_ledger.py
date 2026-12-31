@@ -1534,3 +1534,66 @@ class TestOnFillSecTypePropagation:
         assert flat.sec_type == "FUT"
         assert flat.side == "FLAT"
         assert flat.quantity == _ZERO
+
+
+# ── entry() and put_entry() ──────────────────────────────────────────────
+
+
+def _fill(ledger: VirtualLedger, quantity: str, price: str, *, strategy: str = "s") -> None:
+    ledger.on_fill(
+        strategy_name=strategy,
+        symbol="AAPL",
+        fill_qty=Decimal(quantity),
+        fill_price=Decimal(price),
+        perm_id=1,
+        timestamp=_ts(0),
+    )
+
+
+class TestEntry:
+    def test_puts_back_position_lots_and_profit(self) -> None:
+        ledger = VirtualLedger()
+        _fill(ledger, "100", "10")
+        _fill(ledger, "100", "20")
+        _fill(ledger, "-50", "30")
+        saved = ledger.entry("s", "AAPL")
+        position, realised = ledger.get_position("s", "AAPL"), dict(ledger.realized("s", "AAPL"))
+
+        _fill(ledger, "-100", "40")  # uses up lots that entry() must not share
+        ledger.put_entry("s", "AAPL", saved)
+
+        assert ledger.get_position("s", "AAPL") == position
+        assert ledger.realized("s", "AAPL") == realised
+        assert [(lot.price, lot.remaining) for lot in ledger.entry("s", "AAPL")[1]] == [(10, 50), (20, 100)]
+        _fill(ledger, "-150", "30")
+        assert ledger.get_position("s", "AAPL").realized_pnl == 50 * 20 + 50 * 20 + 100 * 10
+
+    def test_an_entry_can_be_put_back_twice(self) -> None:
+        ledger = VirtualLedger()
+        _fill(ledger, "100", "10")
+        saved = ledger.entry("s", "AAPL")
+        for _ in range(2):
+            ledger.put_entry("s", "AAPL", saved)
+            _fill(ledger, "-60", "11")
+            assert ledger.get_position("s", "AAPL").quantity == 40
+
+    def test_of_a_position_that_does_not_exist(self) -> None:
+        ledger = VirtualLedger()
+        assert ledger.entry("s", "AAPL") == (None, (), None)
+        _fill(ledger, "100", "10")
+        _fill(ledger, "-10", "11")
+        ledger.put_entry("s", "AAPL", (None, (), None))
+        assert ledger.get_positions_for_strategy("s") == {}
+        assert ledger.entry("s", "AAPL") == (None, (), None)
+
+    def test_removing_what_was_never_there_does_nothing(self) -> None:
+        ledger = VirtualLedger()
+        ledger.put_entry("s", "AAPL", (None, (), None))
+        assert ledger.get_all_positions() == {}
+
+    def test_another_position_is_left_alone(self) -> None:
+        ledger = VirtualLedger()
+        _fill(ledger, "100", "10")
+        _fill(ledger, "5", "10", strategy="t")
+        ledger.put_entry("s", "AAPL", (None, (), None))
+        assert ledger.get_position("t", "AAPL").quantity == 5

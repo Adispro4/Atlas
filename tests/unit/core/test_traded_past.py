@@ -183,9 +183,11 @@ def test_closings_from_outside_are_kept_by_day(account: Account) -> None:
     account.trade("2026-08-03T15:00:00", "SELL", 4, 101, "operator")
     account.trade("2026-08-04T15:00:00", "SELL", 2, 99, "stop_loss")
     account.trade("2026-08-05T15:00:00", "SELL", 4, 90, "kill_switch")
+    account.trade("2026-08-06T15:00:00", "SELL", 1, 89, "outside")
     assert account.past().outside_closes == {
         date(2026, 8, 3): [OutsideClose("KO", "SELL", D(4), D(101), "operator")],
         date(2026, 8, 5): [OutsideClose("KO", "SELL", D(4), D(90), "kill_switch")],
+        date(2026, 8, 6): [OutsideClose("KO", "SELL", D(1), D(89), "outside")],
     }
 
 

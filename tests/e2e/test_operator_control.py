@@ -8,71 +8,21 @@ import sys
 from datetime import date
 from typing import TYPE_CHECKING, Any
 
-import httpx
 import live
-import pytest
 
 from src.core.config import load_and_validate_config
-from src.core.live_api import TOKEN_HEADER, LiveState, StrategyStatus, read_token, token_file
+from src.core.live_api import read_token, token_file
 from src.core.run_window import trading_lock
 from tests.e2e.harness import signal
+from tests.e2e.operator_api import running_api
 
 
 if TYPE_CHECKING:
+    import pytest
+
     from tests.e2e.harness import Atlas, Harness
 
 FLAT = signal(0, side=0, stop=1, goal=2)
-
-
-class Api:
-    """The API of the running process, as the dashboard uses it."""
-
-    def __init__(self, harness: Harness) -> None:
-        self._database = harness.folder / "data/live_state.sqlite"
-        self._url = f"http://127.0.0.1:{harness.config['monitoring']['api_port']}"
-
-    async def ask(self, method: str, path: str, *, token: str | None = None, **body: Any) -> httpx.Response:
-        given = token if token is not None else read_token(self._database)
-        async with httpx.AsyncClient(trust_env=False, timeout=10) as client:
-            headers = {TOKEN_HEADER: given or ""}
-            return await client.request(method, self._url + path, headers=headers, json=body or None)
-
-    async def do(self, command: str, name: str = "trend", **body: Any) -> str:
-        """Carry out a command and return the answer."""
-        response = await self.ask("POST", f"/api/strategy/{name}/{command}", **body)
-        assert response.status_code == 200, response.text
-        return str(response.json()["message"])
-
-    async def refusal(self, command: str, name: str = "trend", **body: Any) -> str:
-        response = await self.ask("POST", f"/api/strategy/{name}/{command}", **body)
-        assert response.status_code == 409, response.text
-        return str(response.json()["detail"])
-
-    async def state(self) -> LiveState:
-        response = await self.ask("GET", "/api/state")
-        assert response.status_code == 200, response.text
-        return LiveState.model_validate(response.json())
-
-    async def strategy(self, name: str = "trend") -> StrategyStatus:
-        return next(item for item in (await self.state()).strategies if item.name == name)
-
-
-async def _api(atlas: Atlas, harness: Harness) -> Api:
-    """The API, once Atlas has started and all strategies run."""
-    await atlas.started()
-    api = Api(harness)
-
-    async def answers() -> bool:
-        try:
-            return all(item.state != "not_started" for item in (await api.state()).strategies)
-        except httpx.ConnectError:
-            return False
-
-    for _ in range(200):
-        if await answers():
-            return api
-        await asyncio.sleep(0.05)
-    pytest.fail("the API did not answer")
 
 
 def _open_market_hours(harness: Harness) -> None:
@@ -91,7 +41,7 @@ def test_nothing_is_answered_without_the_token_of_this_start(harness: Harness) -
     database = harness.folder / "data/live_state.sqlite"
 
     async def script(atlas: Atlas) -> None:
-        api = await _api(atlas, harness)
+        api = await running_api(atlas, harness)
         for wrong in ("", "wrong", *filter(None, tokens)):
             for method, path in (("GET", "/api/state"), ("POST", "/api/stop"), ("POST", "/api/strategy/trend/pause")):
                 assert (await api.ask(method, path, token=wrong)).status_code == 403
@@ -109,7 +59,7 @@ def test_nothing_is_answered_without_the_token_of_this_start(harness: Harness) -
 
 def test_stop_is_the_orderly_shutdown(harness: Harness) -> None:
     async def script(atlas: Atlas) -> None:
-        api = await _api(atlas, harness)
+        api = await running_api(atlas, harness)
         harness.broker.open_market(AAPL=100.0)
         await atlas.want(100)
         await atlas.until(lambda: atlas.held("trend", "AAPL") == 100, "the entry")
@@ -132,7 +82,7 @@ def test_state_tells_what_runs_and_what_it_holds(harness: Harness) -> None:
     harness.config["capital"]["strategy_weights"] = {"trend": 0.5, "no_such_release": 0.5}
 
     async def script(atlas: Atlas) -> None:
-        api = await _api(atlas, harness)
+        api = await running_api(atlas, harness)
         harness.broker.open_market(AAPL=100.0)
         await atlas.want(100)
         await atlas.until(lambda: atlas.held("trend", "AAPL") == 100, "the entry")
@@ -158,7 +108,7 @@ def test_a_paused_strategy_opens_nothing_and_resumes_without_a_restart(harness: 
     _open_market_hours(harness)
 
     async def first(atlas: Atlas) -> None:
-        api, broker = await _api(atlas, harness), harness.broker
+        api, broker = await running_api(atlas, harness), harness.broker
         broker.open_market(AAPL=101.0)
         order_id = (await atlas.want(100, price=100.0)).order_id
         assert order_id is not None
@@ -175,7 +125,7 @@ def test_a_paused_strategy_opens_nothing_and_resumes_without_a_restart(harness: 
         await atlas.stop()
 
     async def second(atlas: Atlas) -> None:
-        api = await _api(atlas, harness)
+        api = await running_api(atlas, harness)
         harness.broker.open_market(AAPL=100.0)
         assert (await atlas.want(100)).rejection_reason == "the strategy is paused", "after a restart as well"
         assert "is active" in await api.do("resume")
@@ -196,7 +146,7 @@ def test_an_entry_that_could_not_be_withdrawn_is_withdrawn_after_the_reconnectio
     _open_market_hours(harness)
 
     async def script(atlas: Atlas) -> None:
-        api, broker = await _api(atlas, harness), harness.broker
+        api, broker = await running_api(atlas, harness), harness.broker
         broker.open_market(AAPL=101.0)
         await atlas.want(100, price=100.0)
         await atlas.settle()
@@ -239,7 +189,7 @@ def test_a_strategy_that_failed_starts_again_without_a_restart(harness: Harness)
     _bars(harness)
 
     async def script(atlas: Atlas) -> None:
-        api, broker = await _api(atlas, harness), harness.broker
+        api, broker = await running_api(atlas, harness), harness.broker
         await atlas.until(lambda: runs, "the run that fails")
         await atlas.settle()
         status = await api.strategy()
@@ -276,13 +226,13 @@ def test_a_failed_strategy_stays_stopped_after_a_restart(harness: Harness) -> No
     _bars(harness)
 
     async def fail_and_stop(atlas: Atlas) -> None:
-        api = await _api(atlas, harness)
+        api = await running_api(atlas, harness)
         await atlas.until(lambda: runs, "the run that fails")
         await atlas.settle()
         await api.ask("POST", "/api/stop")
 
     async def look(atlas: Atlas) -> None:
-        status = await (await _api(atlas, harness)).strategy()
+        status = await (await running_api(atlas, harness)).strategy()
         assert (status.state, status.running, status.times_stopped) == ("isolated", False, 1)
         assert status.reason == "unhandled_signal_exception: ValueError: no such column"
         await atlas.stop()
@@ -299,7 +249,7 @@ def test_after_the_third_failure_the_operator_must_confirm(harness: Harness) -> 
     _bars(harness)
 
     async def fail_twice_more(atlas: Atlas) -> None:
-        api = await _api(atlas, harness)
+        api = await running_api(atlas, harness)
         day = 29
         for times in (1, 2, 3):
             await atlas.until(lambda times=times: len(runs) == times, f"failure {times}")
@@ -330,7 +280,7 @@ def test_resume_by_command_starts_the_strategy_of_the_running_process(
     _bars(harness)
 
     async def script(atlas: Atlas) -> None:
-        api = await _api(atlas, harness)
+        api = await running_api(atlas, harness)
         await atlas.until(lambda: runs, "the run that fails")
         await atlas.settle()
         config = load_and_validate_config(harness.folder / "config.yaml")
@@ -351,7 +301,7 @@ def test_a_strategy_is_removed_only_when_it_holds_nothing(harness: Harness) -> N
     _open_market_hours(harness)
 
     async def script(atlas: Atlas) -> None:
-        api, broker = await _api(atlas, harness), harness.broker
+        api, broker = await running_api(atlas, harness), harness.broker
         broker.open_market(AAPL=100.0)
         await atlas.want(100)
         await atlas.until(lambda: atlas.held("trend", "AAPL") == 100, "the entry")
@@ -386,7 +336,7 @@ def test_a_universe_strategy_that_failed_starts_again(harness: Harness) -> None:
     _bars(harness)
 
     async def script(atlas: Atlas) -> None:
-        api, broker = await _api(atlas, harness), harness.broker
+        api, broker = await running_api(atlas, harness), harness.broker
         for day in (29, 30, 31):
             await atlas.until(lambda count=day - 28: len(runs) == count, f"the run of {day} December")
             await atlas.settle()
@@ -418,7 +368,7 @@ def test_after_a_lost_connection_the_stop_names_the_run_that_is_missed(
     _open_market_hours(harness)
 
     async def script(atlas: Atlas) -> None:
-        await _api(atlas, harness)
+        await running_api(atlas, harness)
         monkeypatch.setattr(IBKRGateway, "_attempt_reconnect", lambda _self, _attempt: asyncio.sleep(0, result=False))
         harness.broker.drop_connection()
         assert atlas.shutdown_manager is not None

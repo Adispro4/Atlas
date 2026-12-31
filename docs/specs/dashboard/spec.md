@@ -648,6 +648,16 @@ It is merged into `SystemConfig` at load, so the code behind it keeps reading `e
 - A strategy is removed only when it holds nothing. "Resume" brings it back until the portfolio file no longer names it.
 - The state names the connection to IBKR and since when. After a lost connection the saved stop reason names the run that is missed. The next runs come from the clock, so a holiday later than today can still be among them.
 
+**As built in task 16a:**
+
+- One module takes over differences for all three checks (`outside_changes.py`). A difference becomes a trade, so profit, equity and a restart agree. Before, an adopted position had an entry price of 0, and a closed one left no trade.
+- The config files had `reconciliation_policy: halt_and_alert`, so in practice a start with a difference was refused, while the check during trading took over. They now say `auto_adopt`, as R91 decides. The other value still exists, and now holds during trading as well.
+- IBKR's executions give the price if they add up to the difference. A new position without a strategy counts with its cost at IBKR. Else the last known price counts, and the trade waits for the real one: `python live.py price`, or the API. All results that follow are then worked out again. For shares from a split the price is 0.
+- Fixed on the way: a difference was not noticed at a start if any strategy had ever closed that symbol through a check. If two strategies held opposite sides, or more had been bought than held, the shares were wrong. After three checks without an answer the comparison stopped for good.
+- A dry run compares nothing (R34).
+- The pages of tasks 17 and 23 show the last check, the last difference, and trades without a price.
+- `live_state.sqlite` is version 6 (`price_unknown`, `outside_executions`).
+
 **`strategy_registry.sqlite`:** built strategies with all their versions (`strategy_definitions`), next to the runs and releases made from them. **`dashboard.sqlite`:** `wishes` (R61), `jobs`, `promotions`, `config_changes`, `actions`, `incidents`, `drift_answers`, `reference_runs`. Nothing that trades reads it.
 
 **Clean-up (6.2e):** orders, fills, signals, equity, risk events, promotions and incidents are kept for good. Old logs, stopped jobs and database backups follow a set age. Runs behind a promotion or a reference are never removed.
@@ -707,7 +717,7 @@ It is merged into `SystemConfig` at load, so the code behind it keeps reading `e
 
 - [x] 15. `[opus]` Portfolio file, its merge into the config, the check at start for changes without a pause, and the order of strategies. R30, R55, R66, R99
 - [x] 16. `[opus]` API of `live.py`: token, state, connection, pause, resume, remove, stop, start again after errors. R28, R29, R41, R65, R97, R98, R100
-- [ ] 16a. `[opus]` Check at each start, after a reconnection and while running, all handled alike: pause after a difference, positions without a strategy, unknown prices, result in the API and on the page. R91
+- [x] 16a. `[opus]` Check at each start, after a reconnection and while running, all handled alike: pause after a difference, positions without a strategy, unknown prices, result in the API and on the page. R91
 - [ ] 17. `[opus]` Promote page, recheck, start and stop of paper trading, kill switch button. R15 to R27, R33
 - [ ] 18. `[opus]` Telegram in `live.py` and the 11 calls. R44, R47
 - [ ] 19. `[sonnet]` Summaries and the alert for a dead process. R45, R46

@@ -112,7 +112,10 @@ class StrategyStatus(_Answer):
 
     name: str
     state: str
-    """``active``, ``paused``, ``isolated`` or ``disabled`` as in the state database, ``not_started`` or ``refused``."""
+    """``active``, ``paused``, ``isolated`` or ``disabled`` as in the state database, ``not_started`` or ``refused``.
+
+    ``no_strategy`` for ``orphan``, which stands for positions that no strategy bought.
+    """
     running: bool
     """Whether it is asked on the days when it is due. If not, its closing rule does not run either."""
     reason: str | None = None
@@ -131,6 +134,31 @@ class StrategyStatus(_Answer):
     """Orders at IBKR that open or close, without stops and targets."""
 
 
+class PositionDifference(_Answer):
+    """A symbol of which IBKR held another quantity than Atlas thought. Numbers are text."""
+
+    symbol: str
+    atlas: str
+    broker: str
+    shares: dict[str, str] = {}
+    """What was added to each strategy. ``orphan`` stands for what belongs to no strategy."""
+    paused: list[str] = []
+    price: str | None = None
+    price_known: bool = True
+    """If not, IBKR did not report the price, and the operator has to enter it."""
+
+
+class PositionCheck(_Answer):
+    """One comparison of positions with IBKR."""
+
+    at: datetime
+    occasion: Literal["start", "reconnection", "running"]
+    result: Literal["agreed", "taken over", "not settled"]
+    differences: list[PositionDifference] = []
+    problem: str | None = None
+    """Why it could not be settled."""
+
+
 class LiveState(_Answer):
     """Everything that a page needs to know from the process itself. The rest is in its databases."""
 
@@ -145,6 +173,10 @@ class LiveState(_Answer):
     busy_until: datetime | None = None
     """End of the time around a morning run in which trading should not be stopped to apply a change."""
     strategies: list[StrategyStatus]
+    last_check: PositionCheck | None = None
+    """The newest comparison of positions with IBKR."""
+    last_difference: PositionCheck | None = None
+    """The newest one since this start that found a difference."""
 
 
 class CommandAnswer(_Answer):

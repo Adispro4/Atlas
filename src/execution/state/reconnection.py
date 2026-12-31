@@ -13,6 +13,7 @@ from src.core.errors import IBKRError
 if TYPE_CHECKING:
     from src.execution.orders.execution import ExecutionManager
     from src.execution.orders.risk import DailyCircuitBreaker
+    from src.execution.positions.position_monitor import PositionMonitor
     from src.execution.state.reconciliation import BootReconciler
 
 
@@ -29,10 +30,11 @@ async def watch_reconnections(
     *,
     gateway: Any,
     reconciler: BootReconciler,
+    position_monitor: PositionMonitor | None,
     execution_manager: ExecutionManager,
     daily_breaker: DailyCircuitBreaker,
 ) -> None:
-    """Recheck orders, fills, stops and targets after every reconnection, until cancelled."""
+    """Recheck orders, fills, positions, stops and targets after every reconnection, until cancelled."""
     events: asyncio.Queue[dict[str, Any]] = asyncio.Queue()
     gateway.register_consumer("reconnection_watch", events, frozenset({"reconnection_complete", "error"}))
     try:
@@ -47,6 +49,8 @@ async def watch_reconnections(
                     if link_restored:
                         await gateway.request_account_updates()  # TWS may have dropped the subscription
                     await reconciler.recheck_orders()
+                    if position_monitor is not None:
+                        await position_monitor.check("reconnection")
                     await daily_breaker.cancel_entries_if_halted()
                     await execution_manager.withdraw_entries_of_paused()
                     await execution_manager.restore_protection()

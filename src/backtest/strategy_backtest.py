@@ -515,7 +515,7 @@ class _Run:
             self._initial[result.currency] -= result.profit
 
     def _close_from_outside(self, day: date) -> None:
-        """Book what the operator or the kill switch closed, as far as the simulation holds it too."""
+        """Book what was closed, but not by the strategy, as far as the simulation holds it too."""
         if self.past is None:
             return
         for done in self.past.outside_closes.get(day, ()):

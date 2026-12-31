@@ -443,3 +443,38 @@ class TestDuplicateFlattenRejection:
         result = asyncio.run(handler.flatten("strat_a", "AAPL"))
         assert result.status == "rejected"
         assert result.reason == "flatten_already_in_flight"
+
+
+# ── Positions without a strategy ─────────────────────────────────────────
+
+
+class TestOrphan:
+    """``orphan`` has no saved state, and its positions can still be closed and reduced."""
+
+    def _handler(self, tmp_path: Path) -> PositionCommandHandler:
+        return _make_handler(tmp_path, positions=[_pos("orphan", "MSFT", Decimal("30"))], strategy_exists=False)
+
+    def test_flatten(self, tmp_path: Path) -> None:
+        handler = self._handler(tmp_path)
+        result = asyncio.run(handler.flatten("orphan", "MSFT"))
+        assert result.status == "submitted"
+        call = handler._execution_manager.submit_operator_command.call_args.kwargs
+        assert (call["strategy_name"], call["symbol"], call["target_quantity"]) == ("orphan", "MSFT", _ZERO)
+
+    def test_reduce(self, tmp_path: Path) -> None:
+        handler = self._handler(tmp_path)
+        result = asyncio.run(handler.reduce("orphan", "MSFT", 10.0))
+        assert result.status == "submitted"
+        call = handler._execution_manager.submit_operator_command.call_args.kwargs
+        assert call["target_quantity"] == Decimal("20")
+
+    def test_reduce_by_more_than_it_holds_is_rejected(self, tmp_path: Path) -> None:
+        handler = self._handler(tmp_path)
+        result = asyncio.run(handler.reduce("orphan", "MSFT", 31.0))
+        assert result.status == "rejected"
+        handler._execution_manager.submit_operator_command.assert_not_called()
+
+    def test_another_name_without_a_state_is_still_unknown(self, tmp_path: Path) -> None:
+        handler = _make_handler(tmp_path, positions=[_pos("ghost", "MSFT", Decimal("30"))], strategy_exists=False)
+        assert asyncio.run(handler.flatten("ghost", "MSFT")).reason == "strategy_not_found"
+        handler._execution_manager.submit_operator_command.assert_not_called()

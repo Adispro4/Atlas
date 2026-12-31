@@ -37,6 +37,7 @@ from ibapi.commission_and_fees_report import CommissionAndFeesReport
 from ibapi.common import BarData, HistoricalSession, PriceIncrement
 from ibapi.contract import Contract, ContractDetails
 from ibapi.execution import Execution
+from ibapi.order import Order
 from ibapi.order_state import OrderState
 from ibapi.wrapper import EWrapper
 
@@ -61,6 +62,9 @@ _AUCTION = {"US": "OPG", "LONDON": "AUC"}
 _US_STEPS = [(0.0, 0.0001), (1.0, 0.01)]
 _LONDON_STEPS = {"VUAG": [(0.0, 0.01), (100.0, 0.02)], "VUSA": [(0.0, 0.0025)]}
 _OTHER_LONDON_STEPS = [(0.0, 0.01)]
+
+_TWS = 0
+"""Client ID of what somebody does in TWS itself."""
 
 _WORKING = frozenset({"PreSubmitted", "Submitted", "PendingCancel"})
 
@@ -342,7 +346,7 @@ class SimBroker:
         with self._lock:
             today = datetime.now(ET).date()
             for fill in self.fills:
-                if fill.when.astimezone(ET).date() == today and fill.order.client_id == client.clientId:
+                if fill.when.astimezone(ET).date() == today and fill.order.client_id in (client.clientId, _TWS):
                     self._send(client, "execDetails", req_id, fill.order.contract, self._execution(fill))
                     self._send(client, "commissionAndFeesReport", self._commission(fill))
             self._send(client, "execDetailsEnd", req_id)
@@ -773,6 +777,27 @@ class SimBroker:
         self._broadcast("commissionAndFeesReport", self._commission(fill), client_id=order.client_id)
         self._after_fill(order)
         return fill
+
+    def trade_outside(self, symbol: str, change: float, price: float, *, reported: bool = True) -> None:
+        """Somebody trades in TWS, or the position changes in another way. IBKR may no longer report the execution."""
+        with self._lock:
+            self._book(symbol, change, price)
+            order = Order()
+            order.action, order.totalQuantity, order.orderType = "BUY" if change > 0 else "SELL", abs(change), "MKT"
+            if reported:
+                self.fills.append(
+                    SimFill(
+                        exec_id=f"0000e0d5.{next(self._exec_ids):08x}.01.01",
+                        order=SimOrder(0, _TWS, next(self._perm_ids), self.contract(symbol), order),
+                        shares=abs(change),
+                        price=price,
+                        cum_qty=abs(change),
+                        avg_price=price,
+                        when=datetime.now(UTC),
+                    )
+                )
+            for key in self._position_subscribers:
+                self._send_positions(self._clients[key][0], symbol)
 
     def _after_fill(self, order: SimOrder) -> None:
         for other in list(self.orders.values()):

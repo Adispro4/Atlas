@@ -47,6 +47,8 @@ Left out of that work:
 - [ ] **Drift is never evaluated**, and `DriftMonitor._execute_flatten()` empties the ledger without sending an order. Do not connect it as it is. Dashboard plan R73 and R103 replace its calculation and its close step.
 - [ ] **Futures, options and forex** need a contract multiplier in the ledger before they can trade live. It has a currency, GBP or USD only.
 - [ ] **Built-in strategies cannot trade live.** `sma_crossover` and `rsi_mean_reversion` return a fixed 0 from `generate_signals()`.
+- [ ] **Commission of trades made in TWS is not booked.** Atlas takes over the quantity and price of a position that changed outside it, but not what IBKR charged. T3.
+- [ ] **Whether IBKR reports executions made in TWS itself to the client ID of Atlas** is to be seen on paper TWS (`outside_changes.py`). If not, the price of each has to be entered. T2.
 - [ ] **`pause` shutdown mode** exits the process, so `resume` cannot be reached.
 - [ ] **A position closed in TWS adds no profit or loss** to the ledger, because the price is not known. Equity is off by that amount until corrected.
 - [ ] **Universe strategies with `atr_bracket`** get their stops once, with the entry. `restore_protection()` skips all universe strategies, so a stop lost later is not put back.
@@ -62,7 +64,6 @@ Left out of that work:
 
 ## London and currencies (found 30 December 2026)
 
-- [ ] **A position that reconciliation adopts has entry price 0** (`_apply_adoption()` in `src/execution/state/reconciliation.py`, policy `auto_adopt`), so its full value counts as profit, or as loss if it is short. Equity and the equity peak are then wrong. T2.
 - [ ] **`risk.margin_excess_liquidity_floor` is read by no code.** It is validated in `src/core/config.py`, and `live.py` requires it in the file. See RM-05 below.
 - [ ] **The signal ranker does not convert its notionals** (`src/execution/orders/ranking.py`): quantity times price, in the listing's currency, is compared with capital in the base currency. It has no effect while `live.py` passes no ranker. Convert before connecting it.
 - [ ] **Backtests round prices to cents**, not to the steps of a London fund (`src/backtest/strategy_backtest.py` calls `to_tick()` and `derived_entry_price()` without steps). The difference is below one step, at most 0.02%. T3.
@@ -212,7 +213,6 @@ From running the live tests that place no orders on paper TWS: 47 of 65 passed.
 
 ### T3: Consider for Future
 
-- [ ] `src/execution/reconciliation.py` / `_apply_adoption()` quantity_mismatch adjusts first matching strategy only — When multiple strategies hold the same symbol and a quantity mismatch is detected, the adoption logic applies the full delta to the first strategy found via `dict` iteration (arbitrary order). This is documented behavior ("Adjust first matching strategy only") and is correct for the auto-adopt use case (the operator reviews the result), but a future version could distribute the delta proportionally across strategies based on their individual position sizes. **Consider**: When multi-strategy same-symbol trading becomes common, evaluate whether proportional distribution produces more accurate reconciliation results.
 - [ ] `src/execution/reconciliation.py` / `_OrderStatusEventModel` is an extra Pydantic model not in design.md — The design specifies three validation models (`_PositionEventModel`, `_OpenOrderEventModel`, `_ExecDetailsEventModel`). The implementation adds a fourth (`_OrderStatusEventModel`) because `perm_id` arrives on `order_status` events, not `open_order` events. This is architecturally correct (it matches the real ibapi callback separation), and the design's `perm_id` on `_OpenOrderEventModel` was an error. **Consider**: Update `design.md` to reflect the actual four-model structure if the spec is ever revisited for documentation accuracy.
 - [ ] `src/execution/reconciliation.py` / Pydantic models use `strict=False` vs design's `strict=True` — The design specifies `strict=True` for all event validation models, but the implementation uses `strict=False`. This is a pragmatic choice — gateway events are plain dicts with mixed Python types (int/float/str), and strict mode would reject valid events due to type coercion (e.g., `int(100)` for a `float` field). The current behavior is correct. **Consider**: Document this deviation in the design if it's revisited.
 - [ ] `src/execution/reconciliation.py` / `ReconciliationResult` enum values are uppercase (`"PASSED"`, `"ADOPTED"`, `"FAILED"`) — The design specifies lowercase values (`"passed"`, `"adopted"`, `"failed"`). The uppercase values are used consistently throughout the codebase (live.py, tests, integration). This is a cosmetic deviation with no correctness impact. **Consider**: Align design.md to match the implementation if the spec is revisited.
@@ -308,8 +308,6 @@ From running the live tests that place no orders on paper TWS: 47 of 65 passed.
 
 ### T3: Consider for Future
 
-- [ ] `src/execution/position_monitor.py` / `PrecisionError` not caught in `_poll_cycle()` — If broker sends `position: NaN` (never happens in practice), `to_execution_decimal()` raises `PrecisionError` which is not in `_poll_cycle()`'s exception catch list. Monitor task would terminate. **Consider**: Adding `PrecisionError` to the catch tuple, or adding `math.isfinite()` check in `validate_position_event()` for the `position` field. Extremely low probability — task termination is arguably correct for corrupt data.
-- [ ] `src/execution/position_monitor.py` / `_notify()` 10-second timeout path untested — The notification timeout is not exercised by any test. **Consider**: Adding a test that mocks the notifier to exceed 10s and verifies graceful fallback to logging. Low priority — best-effort path by design.
 
 
 ## Feature 9.3 — Monte Carlo Simulation (2026-10-27)

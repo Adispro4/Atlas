@@ -24,6 +24,7 @@ from src.execution import operator_control as module
 from src.execution.operator_control import OperatorControl
 from src.execution.orchestration.release_loader import LoadedReleases, TradingRelease
 from src.execution.orders.execution import AuditedOrder
+from src.execution.state.outside_changes import Difference, OutsideChanges
 from src.execution.state.state import SHUTDOWN_PAUSE_REASON
 from tests.unit.execution.state.test_currency_state import _open
 
@@ -67,8 +68,12 @@ class _Execution:
         self.on_restore: Callable[[], None] | None = None
         self.restored = 0
 
-    def working_orders(self, strategy_name: str | None = None) -> list[AuditedOrder]:
-        return [order for order in self.orders if strategy_name in (None, order.strategy_name)]
+    def working_orders(self, strategy_name: str | None = None, symbol: str | None = None) -> list[AuditedOrder]:
+        return [
+            order
+            for order in self.orders
+            if strategy_name in (None, order.strategy_name) and symbol in (None, order.symbol)
+        ]
 
     async def withdraw_entries(self, strategy_name: str) -> list[str]:
         self.withdrawn.append(strategy_name)
@@ -148,6 +153,8 @@ class _Atlas:
     releases: LoadedReleases
     breaker: SimpleNamespace
     connection: SimpleNamespace
+    changes: OutsideChanges
+    prices: dict[str, Decimal] = field(default_factory=dict)
 
     def start(self, name: str = "trend") -> None:
         """As a normal start of Atlas leaves a strategy."""
@@ -197,6 +204,8 @@ async def _atlas(
         breaker = SimpleNamespace(is_halted=False)
         connection = SimpleNamespace(connected=True)
         connection.status = lambda: ConnectionStatus(connected=connection.connected, since=_NOW)
+        changes = OutsideChanges(ledger=ledger, state=state, execution_manager=execution)  # type: ignore[arg-type]
+        prices: dict[str, Decimal] = {}
         control = OperatorControl(
             config=config,
             releases=releases,
@@ -207,8 +216,10 @@ async def _atlas(
             daily_breaker=breaker,  # type: ignore[arg-type]
             connection=connection,  # type: ignore[arg-type]
             schedules=schedules or [],  # type: ignore[arg-type]
+            outside_changes=changes,
+            last_price=prices.get,
         )
-        yield _Atlas(control, state, execution, runner, idle, shutdown, releases, breaker, connection)
+        yield _Atlas(control, state, execution, runner, idle, shutdown, releases, breaker, connection, changes, prices)
 
 
 def _with(tmp_path: Path, body: Callable[[_Atlas], Any], **kwargs: Any) -> None:
@@ -716,5 +727,84 @@ def test_the_status_of_a_strategy_stopped_after_errors(tmp_path: Path) -> None:
         assert (item.state, item.times_stopped, item.needs_confirmation) == ("disabled", 3, True)
         assert item.since is not None
         assert not item.running
+
+    _with(tmp_path, body)
+
+
+# ── Positions that differed from IBKR ────────────────────────────────────
+
+
+def _differs(atlas: _Atlas, broker: str, *, symbol: str = "AAPL", held: str = "100") -> None:
+    """IBKR holds *broker* and reports no execution, so the price is an estimate."""
+    difference = Difference(symbol=symbol, currency="USD", atlas=Decimal(held), broker=Decimal(broker))
+    atlas.changes.take_over([difference], [], "running")
+
+
+def test_the_price_of_a_trade_counts_at_once(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.chdir(tmp_path)  # where the incident files go
+
+    async def body(atlas: _Atlas) -> None:
+        atlas.start()
+        atlas.hold()
+        atlas.state.persist_position(atlas.execution.ledger.get_position("trend", "AAPL"))
+        atlas.state.get_connection().execute(
+            "INSERT INTO strategy_trades (strategy_name, symbol, trade_time, side, quantity, fill_price, perm_id, "
+            "gbp_rate, usd_rate) VALUES ('trend', 'AAPL', ?, 'BUY', 100, 100.5, 1, 0.8, 1)",
+            (_NOW.isoformat(),),
+        )
+        atlas.state.get_connection().commit()
+        _differs(atlas, "60")
+        atlas.prices["AAPL"] = Decimal("120.5")
+
+        text = await atlas.control.enter_price(2, Decimal("110.5"))
+
+        assert text == "Trade 2 of trend in AAPL now counts with a price of 110.5"
+        position = atlas.execution.ledger.get_position("trend", "AAPL")
+        assert (position.quantity, position.realized_pnl, position.unrealized_pnl) == (60, 400, 1200)
+        with pytest.raises(CommandRefusedError, match="known already"):
+            await atlas.control.enter_price(2, Decimal(1))
+
+    _with(tmp_path, body)
+
+
+def test_a_price_for_a_trade_that_does_not_exist_is_refused(tmp_path: Path) -> None:
+    async def body(atlas: _Atlas) -> None:
+        with pytest.raises(CommandRefusedError, match="trade 9 does not exist"):
+            await atlas.control.enter_price(9, Decimal(1))
+
+    _with(tmp_path, body)
+
+
+def test_what_belongs_to_no_strategy_says_so(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.chdir(tmp_path)  # where the incident files go
+
+    async def body(atlas: _Atlas) -> None:
+        _differs(atlas, "30", symbol="MSFT", held="0")
+        statuses = {status.name: status for status in atlas.control.state().strategies}
+        orphan = statuses["orphan"]
+        assert (orphan.state, orphan.running) == ("no_strategy", False)
+        assert orphan.reason == "IBKR holds this, but no strategy of Atlas bought it"
+        assert [(position.symbol, position.quantity) for position in orphan.positions] == [("MSFT", "30")]
+
+    _with(tmp_path, body)
+
+
+def test_the_state_tells_the_last_check_and_the_last_difference(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.chdir(tmp_path)  # where the incident files go
+
+    async def body(atlas: _Atlas) -> None:
+        state = atlas.control.state()
+        assert (state.last_check, state.last_difference) == (None, None)
+        atlas.start()
+        _differs(atlas, "30", symbol="MSFT", held="0")
+        first = atlas.control.state()
+        assert first.last_check == first.last_difference
+        atlas.changes.record("running", "agreed")
+        later = atlas.control.state()
+        assert later.last_check is not None
+        assert later.last_check.result == "agreed"
+        assert later.last_difference == first.last_difference
 
     _with(tmp_path, body)

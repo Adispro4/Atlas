@@ -13,7 +13,8 @@ import os
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Protocol
 
-from src.core.errors import StateTransitionError
+from src.core.const import ORPHAN_STRATEGY_NAME
+from src.core.errors import StateError, StateTransitionError
 from src.core.live_api import (
     CommandRefusedError,
     HeldPosition,
@@ -24,10 +25,12 @@ from src.core.live_api import (
 )
 from src.execution.orchestration.release_loader import rebuilt
 from src.execution.orchestration.run_window import window_end
+from src.execution.state.trade_prices import enter_price
 
 
 if TYPE_CHECKING:
-    from collections.abc import Collection, Sequence
+    from collections.abc import Callable, Collection, Sequence
+    from decimal import Decimal
 
     from src.core.config import SystemConfig
     from src.execution.orchestration.release_loader import LoadedReleases
@@ -36,6 +39,7 @@ if TYPE_CHECKING:
     from src.execution.orders.risk import DailyCircuitBreaker
     from src.execution.shutdown import ShutdownManager
     from src.execution.state.connection import ConnectionWatch
+    from src.execution.state.outside_changes import OutsideChanges
     from src.execution.state.state import StatePersistence, StrategyRecord
 
 
@@ -91,6 +95,8 @@ class OperatorControl:
         daily_breaker: DailyCircuitBreaker,
         connection: ConnectionWatch,
         schedules: Collection[MorningSchedule],
+        outside_changes: OutsideChanges,
+        last_price: Callable[[str], Decimal | None] = lambda _symbol: None,
     ) -> None:
         self._config = config
         self._releases = releases
@@ -101,6 +107,8 @@ class OperatorControl:
         self._daily_breaker = daily_breaker
         self._connection = connection
         self._schedules = schedules
+        self._changes = outside_changes
+        self._last_price = last_price
         self._started_at = datetime.now(UTC)
         self._one_at_a_time = asyncio.Lock()
 
@@ -120,6 +128,8 @@ class OperatorControl:
             next_runs=self.next_runs(now),
             busy_until=window_end(self._config, self._releases.markets, now),
             strategies=self._strategies(),
+            last_check=self._changes.last_check,
+            last_difference=self._changes.last_with_differences,
         )
 
     def next_runs(self, now: datetime) -> list[NextRun]:
@@ -174,7 +184,9 @@ class OperatorControl:
         item = self._releases.trading.get(name)
         refused = self._releases.refused.get(name)
         state, reason = (record.state, record.reason) if record is not None else ("not_started", None)
-        if item is None:
+        if name == ORPHAN_STRATEGY_NAME:
+            state, reason = "no_strategy", "IBKR holds this, but no strategy of Atlas bought it"
+        elif item is None:
             state, reason = "refused", refused or "it is not in the portfolio of this account"
         return StrategyStatus(
             name=name,
@@ -267,6 +279,18 @@ class OperatorControl:
             return "Trading is stopping already"
         await self._shutdown.initiate("full", trigger="operator", reason="the operator stopped it")
         return "Trading stops. Stops and targets stay at IBKR"
+
+    async def enter_price(self, trade_id: int, price: Decimal) -> str:
+        """Set the price of a trade that IBKR did not report."""
+        async with self._one_at_a_time:
+            try:
+                name, symbol, entry = enter_price(self._state.get_connection(), trade_id, price)
+            except StateError as exc:
+                raise CommandRefusedError(str(exc)) from exc
+            self._execution.ledger.put_entry(name, symbol, entry)
+            self._execution.ledger.mark_to_market(self._last_price)
+            logger.info("Operator entered %s as the price of trade %d", price, trade_id, extra=_DOMAIN)
+            return f"Trade {trade_id} of {name} in {symbol} now counts with a price of {price}"
 
     # ── Parts of commands ────────────────────────────────────────────────
 

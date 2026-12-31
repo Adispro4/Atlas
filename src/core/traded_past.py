@@ -29,7 +29,7 @@ __all__: list[str] = ["DayTerms", "HeldLot", "HeldPosition", "OutsideClose", "Tr
 
 _NEW_YORK = ZoneInfo("America/New_York")
 _ZERO = Decimal(0)
-_OUTSIDE_REASONS = ("operator", "kill_switch")
+_OUTSIDE_REASONS = ("operator", "kill_switch", "outside")
 """Exit reasons of closings that the strategy did not decide."""
 
 
@@ -71,7 +71,7 @@ class HeldPosition:
 
 @dataclass(frozen=True)
 class OutsideClose:
-    """Shares that the operator or the kill switch closed."""
+    """Shares that the operator or the kill switch closed, or that were found missing at IBKR."""
 
     symbol: str
     side: str

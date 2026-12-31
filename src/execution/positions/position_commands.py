@@ -19,6 +19,7 @@ from dataclasses import dataclass
 from decimal import Decimal
 from typing import TYPE_CHECKING
 
+from src.core.const import ORPHAN_STRATEGY_NAME
 from src.core.const import SYMBOL_PATTERN as _SYMBOL_PATTERN
 from src.core.precision import to_execution_decimal
 
@@ -233,6 +234,12 @@ class PositionCommandHandler:
             reason=order_result.rejection_reason or order_result.status,
         )
 
+    def _state_of(self, strategy_name: str) -> str:
+        """The state of a strategy. Positions without one can be closed and reduced too. Raises ``KeyError``."""
+        if strategy_name == ORPHAN_STRATEGY_NAME:
+            return "active"
+        return self._state_persistence.get_state(strategy_name)
+
     # ── Public API ───────────────────────────────────────────────────────
 
     async def flatten(
@@ -266,7 +273,7 @@ class PositionCommandHandler:
 
         # Step 2: Verify strategy exists
         try:
-            self._state_persistence.get_state(strategy_name)
+            self._state_of(strategy_name)
         except KeyError:
             reason = "strategy_not_found"
             logger.warning(
@@ -377,7 +384,7 @@ class PositionCommandHandler:
 
         # Step 3: Verify strategy exists and is in active or paused state
         try:
-            state = self._state_persistence.get_state(strategy_name)
+            state = self._state_of(strategy_name)
         except KeyError:
             reason = "strategy_not_found"
             logger.warning(

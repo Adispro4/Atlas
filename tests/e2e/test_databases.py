@@ -23,6 +23,7 @@ _CONFIGS = Path(__file__).resolve().parents[2] / "config"
 STATE_TABLES = {
     "exchange_rates",
     "order_id_state",
+    "outside_executions",
     "risk_events",
     "schema_version",
     "session_state",
@@ -58,7 +59,7 @@ NOT_FILLED_YET = {
 def test_a_day_with_a_restart_fills_every_table(
     harness: Harness, monkeypatch: pytest.MonkeyPatch, file: str, account: str, state_db: str, audit_db: str
 ) -> None:
-    """A signal, a refusal, a fill, a close and a restart, with the simulated broker."""
+    """A signal, a refusal, a fill, a close, a restart and a trade made in TWS before it, with the simulated broker."""
     shipped = yaml.safe_load((_CONFIGS / file).read_text(encoding="utf-8"))
     harness.config["ibkr"] = shipped["ibkr"]
     harness.config["storage"] |= {name: shipped["storage"][name] for name in ("live_state_db", "audit_db", "log_dir")}
@@ -88,6 +89,7 @@ def test_a_day_with_a_restart_fills_every_table(
         await atlas.stop()
 
     assert harness.run(day) == 0
+    harness.broker.trade_outside("MSFT", 5, 100.0)
     assert harness.run(after_restart) == 0
 
     data = harness.folder / "data"

@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import json
 import logging
 import os
 import sqlite3
@@ -30,7 +31,7 @@ import sys
 from datetime import UTC, datetime
 from decimal import Decimal
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 from unittest.mock import MagicMock
 
 import pytest
@@ -47,6 +48,11 @@ from src.execution.state.reconciliation import (
     _PositionDiscrepancy,
     _UnmatchedOrder,
 )
+from tests.unit.execution.position_doubles import World, execution_event, position_event, run
+
+
+if TYPE_CHECKING:
+    from collections.abc import Callable
 
 
 # ── Shared helpers ────────────────────────────────────────────────────────────
@@ -1596,94 +1602,134 @@ class TestReconcilePositions:
 # ══════════════════════════════════════════════════════════════════════════════
 
 
+def _with_real_state(
+    tmp_path: Path,
+    body: Callable[[BootReconciler, World], None],
+    *,
+    strategies: tuple[str, ...] = ("s1",),
+) -> None:
+    """Adoption books trades, so its tests need the real state database."""
+
+    async def whole(world: World) -> None:
+        reconciler = BootReconciler(
+            context=world.context,
+            gateway=world.gateway,
+            ledger=world.ledger,
+            state_persistence=world.state,
+            execution_manager=world.execution,
+            kill_switch_event=world.kill,
+            outside_changes=world.changes,
+        )
+        body(reconciler, world)
+
+    run(tmp_path, whole, strategies=strategies)
+
+
+def _disc(symbol: str, virtual: str, physical: str, kind: str) -> _PositionDiscrepancy:
+    return _PositionDiscrepancy(
+        contract_identity=(symbol, "STK", "SMART", "USD"),
+        virtual_qty=Decimal(virtual),
+        physical_qty=Decimal(physical),
+        delta=Decimal(virtual) - Decimal(physical),
+        discrepancy_type=kind,
+    )
+
+
 class TestApplyAdoption:
     """Tests for _apply_adoption() policy enforcement."""
 
     def test_broker_extra_assigned_to_orphan(self, tmp_path: Path) -> None:
-        r, _, ledger, sp, _ = _make_reconciler(tmp_path)
-        disc = _PositionDiscrepancy(
-            contract_identity=("AAPL", "STK", "SMART", "USD"),
-            virtual_qty=Decimal("0"),
-            physical_qty=Decimal("50"),
-            delta=Decimal("-50"),
-            discrepancy_type="broker_extra",
-        )
-        r._apply_adoption([disc])
+        def body(r: BootReconciler, world: World) -> None:
+            r._apply_adoption([_disc("AAPL", "0", "50", "broker_extra")])
 
-        pos = ledger.get_position("orphan", "AAPL")
-        assert pos.quantity == Decimal("50")
-        assert pos.side == "LONG"
-        sp.persist_position.assert_called()
-        sp._write_incident.assert_called()
+            pos = world.ledger.get_position("orphan", "AAPL")
+            assert pos.quantity == Decimal("50")
+            assert pos.side == "LONG"
+            assert world.stored_position("AAPL", "orphan") == 50
+            assert world.outside_trades() == [("orphan", "AAPL", "BUY", 50, 0, 1)]
+            assert len(world.incidents()) == 1
+
+        _with_real_state(tmp_path, body)
 
     def test_quantity_mismatch_adjusts_strategy(self, tmp_path: Path) -> None:
-        r, _, ledger, sp, _ = _make_reconciler(tmp_path)
-        ledger.on_fill(
-            strategy_name="s1",
-            symbol="AAPL",
-            fill_qty=Decimal("100"),
-            fill_price=Decimal("150"),
-            perm_id=1,
-            timestamp=_ts(0),
-        )
-        disc = _PositionDiscrepancy(
-            contract_identity=("AAPL", "STK", "SMART", "USD"),
-            virtual_qty=Decimal("100"),
-            physical_qty=Decimal("60"),
-            delta=Decimal("40"),
-            discrepancy_type="quantity_mismatch",
-        )
-        r._apply_adoption([disc])
+        def body(r: BootReconciler, world: World) -> None:
+            world.fill(100, 150, strategy="s1")
+            r._apply_adoption([_disc("AAPL", "100", "60", "quantity_mismatch")])
 
-        pos = ledger.get_position("s1", "AAPL")
-        assert pos.quantity == Decimal("60")
-        sp.persist_position.assert_called()
+            assert world.ledger.get_position("s1", "AAPL").quantity == Decimal("60")
+            assert world.stored_position("AAPL", "s1") == 60
+            assert world.status("s1")[0] == "paused"
+
+        _with_real_state(tmp_path, body)
 
     def test_virtual_extra_zeroed(self, tmp_path: Path) -> None:
-        r, _, ledger, sp, _ = _make_reconciler(tmp_path)
-        ledger.on_fill(
-            strategy_name="s1",
-            symbol="MSFT",
-            fill_qty=Decimal("75"),
-            fill_price=Decimal("300"),
-            perm_id=1,
-            timestamp=_ts(0),
-        )
-        disc = _PositionDiscrepancy(
-            contract_identity=("MSFT", "STK", "SMART", "USD"),
-            virtual_qty=Decimal("75"),
-            physical_qty=Decimal("0"),
-            delta=Decimal("75"),
-            discrepancy_type="virtual_extra",
-        )
-        r._apply_adoption([disc])
+        def body(r: BootReconciler, world: World) -> None:
+            world.fill(75, 300, symbol="MSFT", strategy="s1")
+            r._apply_adoption([_disc("MSFT", "75", "0", "virtual_extra")])
 
-        pos = ledger.get_position("s1", "MSFT")
-        assert pos.quantity == _ZERO
-        assert pos.side == "FLAT"
-        assert pos.close_reason == "reconciliation_adopt"
-        sp.persist_position.assert_called()
+            pos = world.ledger.get_position("s1", "MSFT")
+            assert pos.quantity == _ZERO
+            assert pos.side == "FLAT"
+            assert pos.close_reason == "reconciliation_adopt"
+            assert world.stored_position("MSFT", "s1") == 0
 
-    def test_incident_written_for_each_adoption(self, tmp_path: Path) -> None:
-        r, _, ledger, sp, _ = _make_reconciler(tmp_path)
-        disc1 = _PositionDiscrepancy(
-            contract_identity=("AAPL", "STK", "SMART", "USD"),
-            virtual_qty=_ZERO,
-            physical_qty=Decimal("50"),
-            delta=Decimal("-50"),
-            discrepancy_type="broker_extra",
-        )
-        disc2 = _PositionDiscrepancy(
-            contract_identity=("MSFT", "STK", "SMART", "USD"),
-            virtual_qty=_ZERO,
-            physical_qty=Decimal("30"),
-            delta=Decimal("-30"),
-            discrepancy_type="broker_extra",
-        )
-        r._apply_adoption([disc1, disc2])
+        _with_real_state(tmp_path, body)
 
-        # One incident per discrepancy
-        assert sp._write_incident.call_count == 2
+    def test_one_incident_names_every_adoption(self, tmp_path: Path) -> None:
+        def body(r: BootReconciler, world: World) -> None:
+            r._apply_adoption([_disc("AAPL", "0", "50", "broker_extra"), _disc("MSFT", "0", "30", "broker_extra")])
+
+            (incident,) = world.incidents()
+            found = json.loads(incident.read_text(encoding="utf-8"))["differences"]
+            assert [(item["symbol"], item["broker"]) for item in found] == [("AAPL", "50"), ("MSFT", "30")]
+            assert world.rows("SELECT symbol FROM risk_events ORDER BY symbol") == [("AAPL",), ("MSFT",)]
+
+        _with_real_state(tmp_path, body)
+
+    def test_broker_cost_prices_a_new_position(self, tmp_path: Path) -> None:
+        def body(r: BootReconciler, world: World) -> None:
+            r._broker_costs = {"AAPL": {"USD": Decimal("51.5")}}
+            r._apply_adoption([_disc("AAPL", "0", "50", "broker_extra")])
+            assert world.outside_trades() == [("orphan", "AAPL", "BUY", 50, 51.5, 0)]
+
+        _with_real_state(tmp_path, body)
+
+    def test_executions_of_the_day_price_the_difference(self, tmp_path: Path) -> None:
+        def body(r: BootReconciler, world: World) -> None:
+            world.fill(100, 100, strategy="s1")
+            r._executions = [execution_event("AAPL", -40, 105.0)]
+            r._apply_adoption([_disc("AAPL", "100", "60", "quantity_mismatch")])
+            assert world.outside_trades() == [("s1", "AAPL", "SELL", 40, 105, 0)]
+
+        _with_real_state(tmp_path, body)
+
+    def test_two_holders_share_a_difference(self, tmp_path: Path) -> None:
+        def body(r: BootReconciler, world: World) -> None:
+            world.fill(150, 100, strategy="s1")
+            world.fill(50, 100, strategy="s2")
+            r._apply_adoption([_disc("AAPL", "200", "100", "quantity_mismatch")])
+            assert world.ledger.get_position("s1", "AAPL").quantity == 75
+            assert world.ledger.get_position("s2", "AAPL").quantity == 25
+            assert (world.status("s1")[0], world.status("s2")[0]) == ("paused", "paused")
+
+        _with_real_state(tmp_path, body, strategies=("s1", "s2"))
+
+    def test_another_listing_is_not_adopted(self, tmp_path: Path, caplog: pytest.LogCaptureFixture) -> None:
+        def body(r: BootReconciler, world: World) -> None:
+            foreign = _PositionDiscrepancy(
+                contract_identity=("AAPL", "STK", "SMART", "GBP"),
+                virtual_qty=_ZERO,
+                physical_qty=Decimal("5"),
+                delta=Decimal("-5"),
+                discrepancy_type="broker_extra",
+            )
+            r._apply_adoption([foreign])
+            assert world.outside_trades() == []
+            assert world.ledger.get_all_positions() == {}
+
+        with caplog.at_level(logging.CRITICAL):
+            _with_real_state(tmp_path, body)
+        assert "Cannot adopt the position in AAPL in GBP" in caplog.text
 
 
 # ══════════════════════════════════════════════════════════════════════════════
@@ -2144,29 +2190,16 @@ class TestUnknownBrokerOrderHaltAndAlertNotification:
 
 
 class TestApplyAdoptionQuantityMismatchOrphanFallback:
-    """Cover the 'no strategy holds symbol' fallback in quantity_mismatch adoption."""
+    """Cover the 'no strategy holds symbol' case of adoption."""
 
-    def test_quantity_mismatch_no_strategy_falls_to_orphan(
-        self,
-        tmp_path: Path,
-        caplog: pytest.LogCaptureFixture,
-    ) -> None:
-        """Quantity mismatch where no strategy holds the symbol → orphan."""
-        r, _, ledger, sp, _ = _make_reconciler(tmp_path)
-        # Virtual ledger is empty — no strategy holds AAPL
-        disc = _PositionDiscrepancy(
-            contract_identity=("AAPL", "STK", "SMART", "USD"),
-            virtual_qty=Decimal("100"),
-            physical_qty=Decimal("60"),
-            delta=Decimal("40"),
-            discrepancy_type="quantity_mismatch",
-        )
+    def test_quantity_mismatch_no_strategy_falls_to_orphan(self, tmp_path: Path) -> None:
+        """A difference in a symbol that no strategy holds goes to no strategy."""
 
-        with caplog.at_level(logging.WARNING):
-            r._apply_adoption([disc])
-        assert any("treating as broker_extra" in rec.message for rec in caplog.records)
-        pos = ledger.get_position("orphan", "AAPL")
-        assert pos.quantity == Decimal("60")
+        def body(r: BootReconciler, world: World) -> None:
+            r._apply_adoption([_disc("AAPL", "0", "60", "quantity_mismatch")])
+            assert world.ledger.get_position("orphan", "AAPL").quantity == Decimal("60")
+
+        _with_real_state(tmp_path, body)
 
 
 class TestVerifyAfterAdoptionDiscrepancyTypes:
@@ -2502,28 +2535,14 @@ class TestReconcilePositionsIdentityMapping:
 
 
 class TestReconcilePositionsIntentionalCloseFilterPaths:
-    """Cover the intentional close filter branches not hit by existing tests."""
+    """A close on purpose does not hide what another strategy holds."""
 
-    def test_intentional_close_virtual_extra_filtered(self, tmp_path: Path) -> None:
-        """Virtual position for intentionally closed symbol → filtered (not discrepancy)."""
+    def test_a_difference_in_a_symbol_another_strategy_closed_is_found(self, tmp_path: Path) -> None:
         r, gw, ledger, sp, _ = _make_reconciler(tmp_path)
-        sp.get_intentionally_closed_positions.return_value = {
-            ("s1", "MSFT"): "strategy_exit",
-        }
+        sp.get_intentionally_closed_positions.return_value = {("s1", "MSFT"): "strategy_exit"}
         _init_audit_db(tmp_path / "audit.sqlite")
-
-        # Virtual ledger has MSFT, broker has nothing
-        # This shouldn't happen in practice (intentional close means qty=0),
-        # but the filter path should handle it
-        # To trigger the path, we need virtual > 0 and no broker position
-        # BUT the intentional close filter only fires for virtual_extra case
-        # So: no virtual position (qty=0 from close), no broker → both zero → delta=0 → skip
-        # Actually the interesting case: we have a virtual-extra where the
-        # symbol appears in intentional_closes → should be filtered as expected skip.
-        # To hit this, we need a virtual qty > 0 for a symbol in intentional_closes
-        # but no broker position. The filter says "skip" via the continue.
         ledger.on_fill(
-            strategy_name="s1",
+            strategy_name="s2",
             symbol="MSFT",
             fill_qty=Decimal("50"),
             fill_price=Decimal("300"),
@@ -2536,6 +2555,66 @@ class TestReconcilePositionsIntentionalCloseFilterPaths:
 
         gw.request_positions = mock_request
 
-        discrepancies = asyncio.run(r._reconcile_positions())
-        # Should be filtered as intentional close
-        assert len(discrepancies) == 0
+        (found,) = asyncio.run(r._reconcile_positions())
+        assert (found.discrepancy_type, found.virtual_qty, found.physical_qty) == ("virtual_extra", 50, 0)
+
+
+# ══════════════════════════════════════════════════════════════════════════════
+# run() with a real state database
+# ══════════════════════════════════════════════════════════════════════════════
+
+
+def _start(tmp_path: Path, body: Callable[[BootReconciler, World], Any], **world_kwargs: Any) -> None:
+    async def whole(world: World) -> None:
+        world.context.order_id_dispenser.seed(100)
+        reconciler = BootReconciler(
+            context=world.context,
+            gateway=world.gateway,
+            ledger=world.ledger,
+            state_persistence=world.state,
+            execution_manager=world.execution,
+            kill_switch_event=world.kill,
+            outside_changes=world.changes,
+            position_grace_period_sec=0,
+        )
+        await body(reconciler, world)
+
+    run(tmp_path, whole, booting=True, **world_kwargs)
+
+
+class TestTheCheckAtAStart:
+    def test_agreement_is_recorded_as_the_check_at_the_start(self, tmp_path: Path) -> None:
+        async def body(r: BootReconciler, world: World) -> None:
+            world.fill(100, 100)
+            world.gateway.positions = [[position_event("AAPL", 100)]]
+            assert await r.run() == ReconciliationResult.PASSED
+            check = world.changes.last_check
+            assert check is not None
+            assert (check.occasion, check.result, check.differences) == ("start", "agreed", [])
+            assert world.alerts() == []
+
+        _start(tmp_path, body)
+
+    def test_a_difference_is_taken_over_and_told(self, tmp_path: Path) -> None:
+        async def body(r: BootReconciler, world: World) -> None:
+            world.fill(100, 100)
+            world.gateway.positions = [[position_event("AAPL", 60)]]
+            assert await r.run() == ReconciliationResult.ADOPTED
+            check = world.changes.last_check
+            assert check is not None
+            assert (check.occasion, check.result) == ("start", "taken over")
+            assert world.held() == 60
+            (alert,) = world.alerts()
+            assert "Atlas had 100, IBKR has 60" in alert
+
+        _start(tmp_path, body)
+
+    def test_a_dry_run_compares_nothing(self, tmp_path: Path) -> None:
+        async def body(r: BootReconciler, world: World) -> None:
+            world.fill(100, 100)
+            assert await r.run() == ReconciliationResult.PASSED
+            assert "positions" not in world.gateway.calls
+            assert world.held() == 100
+            assert world.changes.last_check is None
+
+        _start(tmp_path, body, mode="dry_run")

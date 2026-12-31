@@ -1,7 +1,7 @@
 """The API of a trading process, which runs inside ``live.py``.
 
-The dashboard and the commands ``live.py flatten``, ``reduce`` and ``resume``
-use it. It listens on ``127.0.0.1`` only, and every request needs the token of
+The dashboard and the commands ``live.py flatten``, ``reduce``, ``resume`` and
+``price`` use it. It listens on ``127.0.0.1`` only, and every request needs the token of
 ``src/core/live_api.py``, so that no website that is open in a browser can use it.
 """
 
@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import hmac
 import logging
+from decimal import Decimal
 from typing import TYPE_CHECKING, Annotated
 
 from fastapi import Depends, FastAPI, Header, HTTPException
@@ -29,7 +30,13 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
-__all__: list[str] = ["PositionCommandResponse", "ReduceRequestBody", "ResumeRequestBody", "create_live_api"]
+__all__: list[str] = [
+    "PositionCommandResponse",
+    "PriceRequestBody",
+    "ReduceRequestBody",
+    "ResumeRequestBody",
+    "create_live_api",
+]
 
 _DOMAIN: dict[str, str] = {"domain": "[ORDER.MGMT]"}
 """Logging domain tag per product_requirements.md §3."""
@@ -49,6 +56,12 @@ class ResumeRequestBody(BaseModel):
     model_config = {"strict": True}
 
     cause_solved: bool = Field(default=False, description="Confirms it for a strategy that was stopped three times")
+
+
+class PriceRequestBody(BaseModel):
+    """JSON body for the price endpoint."""
+
+    price: Decimal = Field(ge=0, description="The price from the IBKR statement. Zero for shares from a split")
 
 
 class PositionCommandResponse(BaseModel):
@@ -107,6 +120,11 @@ def create_live_api(command_handler: PositionCommandHandler, control: OperatorCo
         """Stop running a strategy that holds nothing."""
         _check_name(name)
         return CommandAnswer(message=await control.remove(name))
+
+    @app.post("/api/trades/{trade_id}/price")
+    async def enter_price(trade_id: int, body: PriceRequestBody) -> CommandAnswer:
+        """Set the price of a trade that IBKR did not report."""
+        return CommandAnswer(message=await control.enter_price(trade_id, body.price))
 
     @app.post("/api/strategy/{name}/flatten/{symbol}")
     async def flatten_position(name: str, symbol: str) -> PositionCommandResponse:
