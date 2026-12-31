@@ -74,8 +74,8 @@ def _trade_a_few_sessions(pc: Pc) -> None:
     pc.shows("/parts/trading/paper", "Atlas Stopped")
 
 
-def _compare_by_button(pc: Pc) -> None:
-    pc.press("/trading/paper/strategy/dip_aapl/compare")
+def _compare_by_button(pc: Pc, mode: str = "paper") -> None:
+    pc.press(f"/trading/{mode}/strategy/dip_aapl/compare")
     [job] = pc.jobs.queued()
     end = time.monotonic() + 240
     while (job := pc.jobs.get(job.id)).status not in ENDED:

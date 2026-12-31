@@ -6,7 +6,6 @@ tables only. The form of a new backtest is in ``backtest_form_routes``.
 
 from __future__ import annotations
 
-import hashlib
 import json
 import logging
 import math
@@ -24,6 +23,7 @@ from starlette.responses import JSONResponse, Response
 from src.core import backtest_results as data
 from src.core.backtest_compare import FIGURE_NAMES
 from src.core.backtest_references import MAX_NOTE, ReferenceStore
+from src.core.bar_checks import bars_hash
 from src.core.config import TransactionCostConfig
 from src.core.const import SYMBOL_PATTERN
 from src.core.definitions import BUILT_FILES
@@ -823,11 +823,6 @@ def excursions(request: Request, run_id: str) -> JSONResponse:
     return JSONResponse({"points": points, "note": " ".join(notes)})
 
 
-def _data_hash(bars: pd.DataFrame) -> str:
-    """As ``strategy_runs`` computes it for the bars of a run."""
-    return hashlib.sha256(bars.to_csv(lineterminator="\n").encode()).hexdigest()
-
-
 @router.get("/parts/backtests/{run_id}/chart")
 def chart_part(request: Request, run_id: str, symbol: str = "") -> HTMLResponse:
     """The price chart of another symbol of the run."""
@@ -859,7 +854,7 @@ def bars_of_run(request: Request, run_id: str, symbol: str = "") -> Response:
     window = stored[[first <= stamp.date() <= last for stamp in stored.index]]
     provider = "" if saved["provider"] == "unknown" else f" from {saved['provider']}"
     note = f"Daily prices{provider}, over the days of the run."
-    if _data_hash(window) != saved["data_hash"]:
+    if bars_hash(window) != saved["data_hash"]:
         note += " The stored prices have changed since this run, so the chart can differ from what it used."
     currency = currency_of(dashboard)
     points = []

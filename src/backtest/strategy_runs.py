@@ -35,7 +35,7 @@ from src.backtest.metrics import MetricsCalculator
 from src.backtest.sessions import all_days, sessions_of
 from src.backtest.strategy_backtest import StrategyBacktester, TradedStrategy, market_of_strategy
 from src.core.backtest_results import BacktestStore
-from src.core.bar_checks import usable_bars
+from src.core.bar_checks import bars_hash, usable_bars
 from src.core.config import ExecutionConfig, SystemConfig
 from src.core.const import EXTRA_BARS, NAME_MAX_LENGTH, NAME_PATTERN, RTH_MINUTES_PER_DAY, SYMBOL_PATTERN
 from src.core.currency import VIEW_CURRENCIES, MissingRateError
@@ -671,7 +671,7 @@ def repeat(run_id: str, config: SystemConfig) -> Repeat:
         today={table: tables[table] for table in saved},
         saved_metrics=json.loads(run["metrics"]),
         metrics=json.loads(metrics),
-        changed_prices=[s for s, data in plan.symbols.items() if _data_hash(data) != data_hashes.get(s)],
+        changed_prices=[s for s, data in plan.symbols.items() if bars_hash(data.bars) != data_hashes.get(s)],
         same_days=plan.first_day == request.start and plan.days[-1] == request.end,
         new_entry_limits=any(limits_then.get(name) != limits_today[name] for name in _ENTRY_LIMITS),
     )
@@ -1288,12 +1288,8 @@ def _symbol_row(symbol: str, data: StoredSymbol) -> dict[str, Any]:
         "provider": data.provider,
         "first_bar": _iso(days[0] if days else None),
         "last_bar": _iso(days[-1] if days else None),
-        "data_hash": _data_hash(data),
+        "data_hash": bars_hash(data.bars),
     }
-
-
-def _data_hash(data: StoredSymbol) -> str:
-    return hashlib.sha256(data.bars.to_csv(lineterminator="\n").encode()).hexdigest()
 
 
 def _metrics(curve: Sequence[Decimal | float], trades: Sequence[ClosedTrade], view: str) -> dict[str, float | None]:

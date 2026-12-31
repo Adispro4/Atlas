@@ -22,9 +22,17 @@ if TYPE_CHECKING:
     from collections.abc import Callable
     from pathlib import Path
 
+    from src.dashboard.trading_process import TradingProcess
     from tests.e2e.harness import Workspace
 
 _IMPLEMENTATIONS = "src/strategy/implementations"
+
+
+def stamp_of(page: str) -> str:
+    """The stamp of the portfolio file, which a page sends back with a change."""
+    found = re.search(r'name="stamp" value="([^"]+)"', page)
+    assert found is not None, page
+    return found[1]
 
 
 class Operator:
@@ -34,14 +42,21 @@ class Operator:
         self, workspace: Workspace, repo_root: Path, *, research: Path | None = None, live: Path | None = None
     ) -> None:
         self.workspace = workspace
+        self._research, self._live = research, live
         self._prepare(repo_root)
-        app = create_app(load_settings(workspace.folder / "dashboard.yaml"))
+        self.open_dashboard()
+
+    def open_dashboard(self) -> None:
+        """Start the dashboard, or start it again. A trading process does not notice."""
+        app = create_app(load_settings(self.workspace.folder / "dashboard.yaml"))
         self.jobs = app.state.jobs
-        self.process = app.state.dashboard.trading["paper"]
-        if research is not None:
-            self.jobs._script = research
-        if live is not None:
-            self.process._script = live
+        self.trading: dict[str, TradingProcess] = app.state.dashboard.trading
+        self.process = self.trading["paper"]
+        if self._research is not None:
+            self.jobs._script = self._research
+        if self._live is not None:
+            for process in self.trading.values():
+                process._script = self._live
         self.client = TestClient(app, base_url="http://127.0.0.1:8420")
         self.headers = {"X-Atlas-Token": app.state.dashboard.token, "HX-Request": "true"}
 
@@ -75,8 +90,8 @@ class Operator:
         saved = self.client.post("/strategies/save", json=draft, headers=self.headers)
         assert saved.status_code == 200, saved.text
 
-    def run_job(self, address: str, *, seconds: float = 240, **form: Any) -> str:
-        """Press a button that starts a run, and return the page of the run once it has finished."""
+    def run_job(self, address: str, *, seconds: float = 240, ends: str = "finished", **form: Any) -> str:
+        """Press a button that starts a run, and return the page of the run once it has ended as it should."""
         self.press(address, **form)
         [job] = self.jobs.queued()
         end = time.monotonic() + seconds
@@ -84,16 +99,20 @@ class Operator:
             assert time.monotonic() < end, self.jobs.tail(job.id, 30)
             self.jobs.tick()
             time.sleep(0.1)
-        assert job.status.value == "finished", (job.error, self.jobs.tail(job.id, 40))
+        assert job.status.value == ends, (job.error, self.jobs.tail(job.id, 40))
         return self.page(f"/runs/{job.id}")
 
-    def add_to_portfolio(self, name: str, weight: str) -> None:
-        form = self.client.get("/trading/paper").text
-        found = re.search(r'name="stamp" value="([^"]+)"', form)
-        assert found is not None, form
-        self.press("/trading/paper/add", name=name, weight=weight, stamp=found[1])
+    def add_to_portfolio(self, name: str, weight: str, mode: str = "paper") -> None:
+        stamp = stamp_of(self.client.get(f"/trading/{mode}").text)
+        self.press(f"/trading/{mode}/add", name=name, weight=weight, stamp=stamp)
+        self.age_portfolio(mode)
+
+    def age_portfolio(self, mode: str) -> None:
+        """Give the portfolio file the time of the test, after a change of it."""
         now = datetime.now().timestamp()
-        os.utime(self.workspace.folder / "portfolio.yaml", (now, now))  # a test can have another time than its files
+        file = self.trading[mode].account.portfolio_file
+        assert file is not None
+        os.utime(file, (now, now))
 
     # ── Waiting ──────────────────────────────────────────────────────────
 
@@ -101,8 +120,12 @@ class Operator:
         end = time.monotonic() + seconds
         while not (found := condition()):
             if time.monotonic() > end:
-                output = (self.process.account.log_dir / "start_paper.txt").read_text(encoding="utf-8")[-4000:]
-                pytest.fail(f"timed out waiting for {what}\n{self.page('/parts/trading/paper')}\n{output}")
+                output = ""
+                for mode, process in self.trading.items():
+                    started = process.account.log_dir / f"start_{mode}.txt"
+                    log = started.read_text(encoding="utf-8")[-4000:] if started.exists() else ""
+                    output += f"\n{self.page(f'/parts/trading/{mode}')}\n{log}"
+                pytest.fail(f"timed out waiting for {what}{output}")
             time.sleep(0.1)
         return found
 
@@ -116,7 +139,8 @@ class Operator:
 
     def end(self) -> None:
         """Leave no process behind."""
-        child = self.process._child
-        if child is not None and child.poll() is None:
-            child.kill()
-            child.wait()
+        for process in self.trading.values():
+            child = process._child
+            if child is not None and child.poll() is None:
+                child.kill()
+                child.wait()

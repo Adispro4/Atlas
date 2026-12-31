@@ -25,6 +25,8 @@ from typing import Any
 
 import pytest
 import time_machine
+import yaml
+from ibapi.client import EClient
 
 
 sys.path[0] = str(Path(__file__).resolve().parents[2])
@@ -115,10 +117,13 @@ def main() -> None:
     config = Path(sys.argv[sys.argv.index("--config") + 1])
     folder = config.resolve().parent / "sim"
     if "--wait-for-previous" in sys.argv:  # the broker must be read after the old process has saved it
-        live._wait_for_previous("paper", 60)
+        live._wait_for_previous(yaml.safe_load(config.read_text(encoding="utf-8"))["ibkr"]["trading_mode"], 60)
     broker = _load(folder)
     patch = pytest.MonkeyPatch()
+    real_connect = EClient.connect
     broker.install(patch)
+    if EClient.connect is real_connect:  # nothing may ever reach TWS from here, least of all a live account
+        sys.exit("The connection to IBKR is not replaced")
     hurry(patch)
     if url := os.environ.get("ATLAS_TEST_TELEGRAM_URL"):
         # The address is a default of the constructor, so the constructor is what is replaced.

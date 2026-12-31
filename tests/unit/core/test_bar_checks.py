@@ -8,7 +8,7 @@ from typing import Any
 import pandas as pd
 import pytest
 
-from src.core.bar_checks import AcceptedJumps, BarChecker, describe, scale_change, usable_bars
+from src.core.bar_checks import AcceptedJumps, BarChecker, bars_hash, describe, scale_change, usable_bars
 from src.core.config import DataConfig
 from src.core.order_rules import new_sessions
 
@@ -133,3 +133,13 @@ def test_new_sessions_of_a_week_that_began_with_a_holiday() -> None:
     new = new_sessions("weekly", date(2026, 11, 11), weekly_day=2, past_sessions=past)
     assert new == [date(2026, 11, day) for day in (5, 6, 9, 10)]
     assert new_sessions("daily", date(2026, 11, 11), weekly_day=2, past_sessions=[]) == []
+
+
+def test_the_hash_of_bars_ignores_a_mark_that_marks_nothing() -> None:
+    """A morning run adds the column to a history without it, and backtests on the old days stay repeatable."""
+    bars = _frame(FLAT, FLAT)
+    grown = pd.concat([bars, _frame(FLAT, FLAT, FLAT, synthetic=False).iloc[2:]])
+    assert bars_hash(grown.iloc[:2]) == bars_hash(bars) == bars_hash(bars.assign(synthetic=False))
+    assert bars_hash(bars.assign(synthetic=[False, True])) != bars_hash(bars)
+    assert bars_hash(bars.assign(synthetic=[None, True])) == bars_hash(bars.assign(synthetic=[False, True]))
+    assert bars_hash(bars.assign(volume=1.0)) != bars_hash(bars)

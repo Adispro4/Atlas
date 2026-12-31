@@ -8,6 +8,7 @@ with its stop-loss and target.
 
 from __future__ import annotations
 
+import hashlib
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Literal
 
@@ -27,6 +28,7 @@ __all__: list[str] = [
     "AcceptedJumps",
     "BarChecker",
     "BarFinding",
+    "bars_hash",
     "describe",
     "scale_change",
     "usable_bars",
@@ -150,6 +152,18 @@ def with_older_bars(stored: pd.DataFrame, received: pd.DataFrame, factor: float)
     older = older.assign(**{column: older[column] * factor for column in prices}, volume=older["volume"] / factor)
     synthetic = older["synthetic"].eq(True) if "synthetic" in older.columns else False
     return pd.concat([older.assign(synthetic=synthetic), received.assign(synthetic=False)])
+
+
+def bars_hash(bars: pd.DataFrame) -> str:
+    """The hash that tells whether stored bars are still those of a backtest.
+
+    The column ``synthetic`` counts only if it marks a bar. A morning run of
+    ``live.py`` adds it to a history without one, which changes no price.
+    """
+    if "synthetic" in bars.columns:
+        marked = bars["synthetic"].eq(True)
+        bars = bars.assign(synthetic=marked) if marked.any() else bars.drop(columns="synthetic")
+    return hashlib.sha256(bars.to_csv(lineterminator="\n").encode()).hexdigest()
 
 
 def _is_real(bars: pd.DataFrame) -> pd.Series[bool]:
