@@ -1,4 +1,4 @@
-"""``research.py ranges``, ``step``, ``steps`` and ``period``: the steps on a built strategy, by command (R104)."""
+"""``research.py ranges``, ``step``, ``steps``, ``cycle`` and ``period``: the steps on a strategy, by command (R104)."""
 
 from __future__ import annotations
 
@@ -10,7 +10,7 @@ from dataclasses import asdict
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from src.backtest import research_steps
+from src.backtest import cycle, research_steps, robustness
 from src.backtest.research_steps import StepRequest
 from src.cli.research.strategy_backtest_commands import _day, _report
 from src.core.currency import MissingRateError
@@ -28,9 +28,24 @@ if TYPE_CHECKING:
     from src.core.config import SystemConfig
 
 
-__all__: list[str] = ["add_period_arguments", "add_ranges_arguments", "add_step_arguments", "add_steps_arguments"]
+__all__: list[str] = [
+    "add_cycle_arguments",
+    "add_period_arguments",
+    "add_ranges_arguments",
+    "add_step_arguments",
+    "add_steps_arguments",
+]
 
 _IMPLEMENTATIONS = Path("src/strategy/implementations")
+_STEPS = {
+    "search": research_steps.search,
+    "walk-forward": research_steps.walk_forward,
+    "check": research_steps.check,
+    "costs": robustness.costs,
+    "stress": robustness.stress,
+    "monte-carlo": robustness.monte_carlo,
+    "correlation": robustness.correlation,
+}
 
 
 def add_ranges_arguments(parser: argparse.ArgumentParser) -> None:
@@ -47,27 +62,58 @@ def add_step_arguments(parser: argparse.ArgumentParser) -> None:
         ("search", "Try numbers over ranges on the days to develop"),
         ("walk-forward", "Choose on one period after the other and test on the next"),
         ("check", "Test the version on the unseen days and score it"),
+        ("costs", "Run a tested period again with doubled costs"),
+        ("stress", "Run the periods of stress_test.scenarios"),
+        ("monte-carlo", "Draw likely years from the daily returns"),
+        ("correlation", "Compare the unseen days with those of the other strategies"),
     ):
         action = actions.add_parser(name, help=text)
         action.add_argument("name", metavar="NAME")
         action.add_argument("--version", type=int, help="Default: the newest")
-        if name != "search":
+        if name in ("walk-forward", "check"):
             action.add_argument("--run", help="Backtest that tested the strategy, if it is written as code")
-        if name != "check":
+        elif name != "search":
+            action.add_argument("--run", help="Backtest to begin at (default: of the newest check, else the newest)")
+        if name in ("search", "walk-forward"):
             action.add_argument("--start", required=name == "search", help="First day to develop (YYYYMMDD)")
             action.add_argument("--provider", default=IBKR, help="Whose prices to use (default: ibkr)")
         if name == "search":
-            action.add_argument(
-                "--ranges",
-                required=True,
-                metavar="FILE",
-                help='JSON list of {"paths": [...], "values": [...]}, or - for the standard input',
-            )
+            _add_ranges_file(action, required=True)
             action.add_argument("--estimate", action="store_true", help="Only say how many and how long, from one run")
-        action.add_argument("--created-by", default="operator", help="Who asked for it (default: operator)")
-        action.add_argument("--batch", help="Name of the batch of ideas that it belongs to")
-        action.add_argument("--json", action="store_true", help="Write each event as one JSON object per line")
-        _add_config(action)
+        _add_report_options(action)
+    show = actions.add_parser("show", help="Everything saved of one step, as JSON")
+    show.add_argument("step_id", metavar="ID")
+    _add_config(show)
+
+
+def add_cycle_arguments(parser: argparse.ArgumentParser) -> None:
+    """The arguments of ``cycle``."""
+    parser.add_argument("name", metavar="NAME")
+    parser.add_argument("--version", type=int, help="Default: the newest")
+    parser.add_argument("--run", help="Backtest that tested the strategy, if it is written as code")
+    parser.add_argument("--start", help="First day to develop (YYYYMMDD)")
+    _add_ranges_file(parser, required=False)
+    parser.add_argument(
+        "--until", choices=[name.replace("_", "-") for name in cycle.STEPS], help="Stop after this step"
+    )
+    parser.add_argument("--one-step", action="store_true", help="Stop after the first step that had to run")
+    _add_report_options(parser)
+
+
+def _add_ranges_file(parser: argparse.ArgumentParser, *, required: bool) -> None:
+    parser.add_argument(
+        "--ranges",
+        required=required,
+        metavar="FILE",
+        help='JSON list of {"paths": [...], "values": [...]}, or - for the standard input',
+    )
+
+
+def _add_report_options(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument("--created-by", default="operator", help="Who asked for it (default: operator)")
+    parser.add_argument("--batch", help="Name of the batch of ideas that it belongs to")
+    parser.add_argument("--json", action="store_true", help="Write each event as one JSON object per line")
+    _add_config(parser)
 
 
 def add_steps_arguments(parser: argparse.ArgumentParser) -> None:
@@ -89,18 +135,14 @@ def _add_config(parser: argparse.ArgumentParser) -> None:
 
 def _cmd_step(args: argparse.Namespace, config: SystemConfig) -> int:
     """Run one step. Returns 0 if it finished, 1 if it failed and 3 if it was stopped."""
+    if args.action == "show":
+        return _answer(lambda: _show(args, config))
     if args.action == "search" and args.estimate:
         return _answer(lambda: _estimate(args, config))
 
-    steps = {
-        "search": research_steps.search,
-        "walk-forward": research_steps.walk_forward,
-        "check": research_steps.check,
-    }
-
     def run(report: Callable[[RunEvent], None], stop_requested: Callable[[], bool]) -> None:
         try:
-            steps[args.action](
+            _STEPS[args.action](
                 _request(args),
                 config,
                 implementations=_IMPLEMENTATIONS,
@@ -111,6 +153,40 @@ def _cmd_step(args: argparse.Namespace, config: SystemConfig) -> int:
             raise ValueError(str(exc)) from exc  # what `_report` answers with
 
     return _report(args, run)
+
+
+def _cmd_cycle(args: argparse.Namespace, config: SystemConfig) -> int:
+    """Run the full cycle. Returns 0 if it finished, 1 if it failed and 3 if it was stopped."""
+
+    def run(report: Callable[[RunEvent], None], stop_requested: Callable[[], bool]) -> None:
+        try:
+            cycle.cycle(
+                _request(args),
+                config,
+                implementations=_IMPLEMENTATIONS,
+                on_event=report,
+                stop_requested=stop_requested,
+                until=None if args.until is None else args.until.replace("-", "_"),
+                one_step=args.one_step,
+            )
+        except (StrategyBacktestError, MissingRateError) as exc:
+            raise ValueError(str(exc)) from exc
+
+    return _report(args, run)
+
+
+def _show(args: argparse.Namespace, config: SystemConfig) -> dict[str, Any]:
+    store = ResearchStore(Path(config.storage.strategy_registry_db))
+    step = store.get(args.step_id)
+    if step is None:
+        msg = f"there is no step {args.step_id}"
+        raise ValueError(msg)
+    return {
+        "ok": True,
+        "step": asdict(step),
+        "tries": [asdict(one) for one in store.tries(step.step_id)],
+        "days": [asdict(one) for one in store.days(step.step_id)],
+    }
 
 
 def _estimate(args: argparse.Namespace, config: SystemConfig) -> dict[str, Any]:
@@ -125,12 +201,12 @@ def _request(args: argparse.Namespace) -> StepRequest:
         "created_by": args.created_by,
         "batch": args.batch,
     }
-    if args.action != "search":
-        values["run"] = args.run
-    if args.action != "check":
-        values["provider"] = args.provider
-        values["start"] = None if args.start is None else _day(args.start)
-    if args.action == "search":
+    for name in ("run", "provider"):
+        if name in args:
+            values[name] = getattr(args, name)
+    if getattr(args, "start", None) is not None:
+        values["start"] = _day(args.start)
+    if getattr(args, "ranges", None) is not None:
         values["ranges"] = _ranges(args.ranges)
     return StepRequest(**values)
 

@@ -42,12 +42,15 @@ __all__: list[str] = [
     "INPUT_PLACEHOLDER",
     "JOB_KINDS",
     "REFERENCE_CHECK",
+    "RESEARCH_CYCLE",
+    "RESEARCH_STEP",
     "STRATEGY_BACKTEST",
     "UPDATE_PRICES",
     "Job",
     "JobKind",
     "JobQueue",
     "JobStatus",
+    "command_of",
     "readable_line",
 ]
 
@@ -149,14 +152,63 @@ def _describe_reference_check(arguments: Sequence[str]) -> str:  # noqa: ARG001
     return "Repeat every reference run with today's code and stored prices, and list what differs."
 
 
+def command_of(arguments: Sequence[str]) -> list[str]:
+    """The arguments of ``research.py`` from the command on, without ``--config`` before it."""
+    return list(arguments[1:] if arguments[:1] and arguments[0].startswith("--config=") else arguments)
+
+
+_STEP_WORDS = {
+    "search": "Search over ranges",
+    "walk-forward": "Walk-forward",
+    "check": "Check on unseen data",
+    "costs": "Doubled costs",
+    "stress": "Stress periods",
+    "monte-carlo": "Likely year",
+    "correlation": "Likeness to other strategies",
+}
+
+
+def _describe_step(arguments: Sequence[str]) -> str:
+    words = command_of(arguments)
+    if len(words) < 3 or words[1] not in _STEP_WORDS:  # noqa: PLR2004 - "step", the kind and the name
+        return "Run one step of research on a strategy."
+    text = f"{_STEP_WORDS[words[1]]} of {words[2]} version {_option(words, '--version')}"
+    if start := _option(words, "--start"):
+        text += f", from {_day_words(start)}"
+    if run := _option(words, "--run"):
+        text += f", from the saved run {run}"
+    return f"{text}."
+
+
+def _describe_cycle(arguments: Sequence[str]) -> str:
+    words = command_of(arguments)
+    if len(words) < 2:  # noqa: PLR2004 - "cycle" and the name
+        return "Run every step of research on a strategy."
+    until = _option(words, "--until")
+    end = f"up to {_STEP_WORDS.get(until, until.capitalize())}" if until else "up to the end"
+    return f"Run the steps of {words[1]} version {_option(words, '--version')} one after the other, {end}."
+
+
 UPDATE_PRICES = JobKind("update_prices", "Update stored prices", _describe_update)
 STRATEGY_BACKTEST = JobKind("strategy_backtest", "Backtest", _describe_backtest)
 DOWNLOAD_PRICES = JobKind("download_prices", "Download prices", _describe_download)
 DOWNLOAD_RATES = JobKind("download_rates", "Download exchange rates", _describe_rates)
 REFERENCE_CHECK = JobKind("reference_check", "Check reference runs", _describe_reference_check)
 
+RESEARCH_STEP = JobKind("research_step", "Research step", _describe_step)
+RESEARCH_CYCLE = JobKind("research_cycle", "Full cycle", _describe_cycle)
+
 JOB_KINDS: dict[str, JobKind] = {
-    kind.name: kind for kind in (UPDATE_PRICES, STRATEGY_BACKTEST, DOWNLOAD_PRICES, DOWNLOAD_RATES, REFERENCE_CHECK)
+    kind.name: kind
+    for kind in (
+        UPDATE_PRICES,
+        STRATEGY_BACKTEST,
+        DOWNLOAD_PRICES,
+        DOWNLOAD_RATES,
+        REFERENCE_CHECK,
+        RESEARCH_STEP,
+        RESEARCH_CYCLE,
+    )
 }
 
 

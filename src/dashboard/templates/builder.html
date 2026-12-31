@@ -5,7 +5,10 @@
 {% block head %}<link rel="stylesheet" href="/static/builder.css?v={{ asset_version }}">{% endblock %}
 {% block content %}
 <p class="crumb"><a href="/strategies">Strategies</a></p>
-<h1 class="builder-title">{{ title }}</h1>
+<div class="page-head">
+  <h1 class="builder-title">{{ title }}</h1>
+  {% if steps_of %}<a class="button" href="/strategies/{{ steps_of }}/steps">Steps</a>{% endif %}
+</div>
 {% if problem %}
 {% call ui.notice("bad") %}{{ problem }}{% endcall %}
 {% else %}
@@ -38,7 +41,7 @@
         {% for version in versions %}
         <li{% if version.shown %} class="shown"{% endif %}>
           <p><a href="/strategies/{{ version.item.name }}?version={{ version.item.version }}"{% if version.shown %} aria-current="true"{% endif %}>Version {{ version.item.version }}</a>
-            <span class="muted">{{ version.item.created_at | local_time }}, {{ version.item.created_by }}</span></p>
+            <span class="muted">{{ version.item.created_at | local_time(version.item.symbol) }}, {{ version.item.created_by }}</span></p>
           {% if version.item.note %}<p class="version-note">{{ version.item.note }}</p>{% endif %}
           {% if version.item.copied_from and loop.last %}<p class="muted">Copied from {{ version.item.copied_from }}</p>{% endif %}
           {% if version.changes %}

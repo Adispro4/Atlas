@@ -26,6 +26,7 @@ from src.core.definitions import DefinitionStore
 from src.dashboard.actions import ActionRefused, request_info
 from src.dashboard.navigation import Page, Section
 from src.dashboard.security import error_response
+from src.dashboard.step_words import symbol_of
 from src.dashboard.strategy_changes import Change, changes_between
 from src.dashboard.strategy_templates import TEMPLATES, template_draft
 from src.strategy.building import check_draft, save_draft
@@ -119,6 +120,8 @@ class _Row:
     created_by: str
     batch: str
     saved: str
+    market_symbol: str
+    """One of its symbols, which says on which exchange it trades."""
 
 
 def _row(item: StoredDefinition) -> _Row:
@@ -134,6 +137,7 @@ def _row(item: StoredDefinition) -> _Row:
         item.created_by,
         item.batch or "",
         item.created_at,
+        symbol_of(item.definition, item.symbol),
     )
 
 
@@ -183,6 +187,7 @@ def _builder(
     data: dict[str, Any],
     *,
     versions: list[_Version] | None = None,
+    steps_of: str | None = None,
     notices: list[str] | None = None,
     problem: str | None = None,
 ) -> HTMLResponse:
@@ -192,6 +197,7 @@ def _builder(
         title=title,
         data={"schema": components_schema(), **data},
         versions=versions or [],
+        steps_of=steps_of,
         notices=notices or [],
         problem=problem,
     )
@@ -314,6 +320,7 @@ def strategy(request: Request, name: str, version: str = "", saved: str = "", un
             "copied_from": None,
         },
         versions=versions,
+        steps_of=None if deleted else name,
         notices=notices,
     )
 

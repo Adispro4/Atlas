@@ -1,0 +1,19 @@
+{% import "macros.html" as ui %}
+<section class="card">
+  <header class="card-head"><h2>What a year can look like</h2></header>
+  <p>Its {{ data.days }} {{ "unseen " if data.unseen else "" }}days were mixed into many possible years. In 1 year of 5 it falls by {{ data.fall_5 }} or more from a high, in 1 of 100 by {{ data.fall_100 }} or more.</p>
+  {% if data.capital %}<p class="muted">The amounts are for its weight of {{ data.weight }} of the capital in the config, {{ data.capital }}.</p>{% else %}<p class="muted">The config gives this strategy no weight, so the falls are in percent only.</p>{% endif %}
+  <dl class="figures">
+    {{ ui.figure("Bad year", data.worst, "only 1 year in 20 is worse") }}
+    {{ ui.figure("Middle year", data.middle) }}
+    {{ ui.figure("Good year", data.best, "only 1 year in 20 is better") }}
+    {{ ui.figure("Chance of a loss", data.loss) }}
+  </dl>
+  <div class="table-box" tabindex="0" role="region" aria-label="Chance of a fall">
+    <table class="narrow-table">
+      <caption class="hidden">Chance of a fall within a year</caption>
+      <thead><tr><th scope="col">Fall from a high</th><th scope="col" class="num">Chance in a year</th></tr></thead>
+      <tbody>{% for fall, chance in data.falls %}<tr><th scope="row">{{ fall }} or more</th><td class="num">{{ chance }}</td></tr>{% endfor %}</tbody>
+    </table>
+  </div>
+</section>

@@ -157,3 +157,66 @@ def test_ctrl_c_stops_a_search_on_several_processes(lab: Lab) -> None:
     assert json.loads(rest.splitlines()[-1])["kind"] == "stopped"
     [step] = lab.research.steps("dip")
     assert (step.status, lab.research.tries(step.step_id)) == ("stopped", [])
+
+
+def test_a_cycle_runs_to_its_end_and_each_step_can_be_read(lab: Lab) -> None:
+    lab.backtest |= {"least_unseen_trades": 1, "least_confidence": 0.5}
+    config = lab.settings().model_dump(mode="json", include={"storage"}) | {"backtest": lab.backtest}
+    config["stress_test"] = {"scenarios": [{"name": "Spring", "start": "20250303", "end": "20250502"}]}
+    (lab.root / "config.yaml").write_text(yaml.safe_dump(config))
+    assert research(lab, "define", "save", "-", given=_STRATEGY)[0] == 0
+    cycle = ("cycle", "e2e_dip", "--start", "20250701", "--ranges", "-", "--json")
+
+    code, events = research(lab, *cycle, given=_RANGES)
+
+    assert (code, events[0]["kind"], events[-1]["kind"]) == (0, "started", "finished"), events
+    assert events[-1]["text"] == "the cycle ran up to the correlation."
+    code, [answer] = research(lab, "steps", "e2e_dip")
+    saved = {item["step"]: item for item in answer["steps"]}
+    assert list(reversed(saved)) == [
+        "search",
+        "walk_forward",
+        "check",
+        "costs",
+        "stress",
+        "monte_carlo",
+        "correlation",
+    ]
+    assert {item["status"] for item in saved.values()} == {"finished"}
+    assert events[-1]["run_id"] == saved["correlation"]["step_id"]
+
+    code, [searched] = research(lab, "step", "show", saved["search"]["step_id"])
+    assert (code, len(searched["tries"]), searched["days"]) == (0, 9, [])
+    code, [walked] = research(lab, "step", "show", saved["walk_forward"]["step_id"])
+    assert (code, walked["tries"]) == (0, [])
+    assert {day["window"] for day in walked["days"]} == {1, 2}
+    assert walked["step"]["result"] == saved["walk_forward"]["result"]
+    code, [unknown] = research(lab, "step", "show", "nothing")
+    assert (code, unknown["ok"]) == (1, False)
+
+    source = saved["check"]["run_id"]
+    code, events = research(lab, "step", "costs", "e2e_dip", "--run", source, "--json")
+    assert (code, events[-1]["kind"]) == (0, "finished"), events
+    step = lab.research.get(events[-1]["run_id"])
+    assert step is not None
+    assert step.result == saved["costs"]["result"]
+
+    code, events = research(lab, *cycle, "--until", "monte-carlo", given=_RANGES)
+    assert (code, events[-1]["text"]) == (0, "the cycle ran up to Monte Carlo.")
+    code, [again] = research(lab, "steps", "e2e_dip")
+    assert len(again["steps"]) == len(answer["steps"]) + 1  # only the costs that were asked for alone
+
+
+@pytest.mark.parametrize("command_name", ["sweep", "walk-forward"])
+def test_the_older_engines_say_that_their_results_cannot_be_promoted(lab: Lab, command_name: str) -> None:
+    arguments = [command_name, "--strategy", "nothing_here", "--symbols", "AAA"]
+    if command_name == "walk-forward":
+        arguments += ["--bar-size", "1 day"]
+
+    done = subprocess.run(  # noqa: S603
+        command(lab, *arguments), cwd=_ROOT, capture_output=True, text=True, timeout=120, check=False
+    )
+
+    log = "".join(path.read_text() for path in (lab.root / "logs").rglob("*") if path.is_file())
+    assert log.count(f"'{command_name}' uses an older engine") == 1
+    assert "older engine" not in done.stdout

@@ -23,7 +23,7 @@
       {{ ui.figure("Security type", series.sec_type) }}
       {{ ui.figure("Source", "Imported file" if series.source == "user_import" else ("IBKR download" if series.source == "ibkr" else "Unknown"), series.filename) }}
     </dl>
-    {% if series.updated %}<p class="muted">Last update {{ series.updated | local_time }}</p>{% endif %}
+    {% if series.updated %}<p class="muted">Last update {{ series.updated | local_time(series.symbol) }}</p>{% endif %}
   </section>
 
   {% if chart %}

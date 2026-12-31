@@ -1,0 +1,4 @@
+{# What is wrong, each text in its place. #}
+{% for place, text in texts.items() %}
+<p id="error-{{ place }}" class="field-error" hx-swap-oob="true"{% if place in ("step", "ranges") %} role="alert"{% endif %}>{{ text }}</p>
+{% endfor %}

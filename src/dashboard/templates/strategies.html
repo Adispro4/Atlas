@@ -51,11 +51,12 @@
             <td class="idea-cell">{{ row.idea }}</td>
             <td>{{ row.created_by }}</td>
             <td>{{ row.batch }}</td>
-            <td>{{ row.saved | local_time }}</td>
+            <td>{{ row.saved | local_time(row.market_symbol) }}</td>
             <td>
               <span class="row-actions">
                 <a class="button" href="/strategies/new?copy={{ row.name }}" aria-label="Copy {{ row.name }}">Copy</a>
                 <a class="button" href="/backtests/new?strategy={{ row.name }}" aria-label="Backtest {{ row.name }}">Backtest</a>
+                <a class="button" href="/strategies/{{ row.name }}/steps" aria-label="Steps of {{ row.name }}">Steps</a>
                 <button type="button" class="button button-bad" id="delete-{{ row.name }}" aria-label="Delete {{ row.name }}"
                         hx-get="/strategies/{{ row.name }}/confirm-delete" hx-target="#dialog-area">Delete</button>
               </span>

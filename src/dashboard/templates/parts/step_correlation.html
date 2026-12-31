@@ -1,0 +1,25 @@
+<section class="card">
+  <header class="card-head"><h2>Other strategies</h2></header>
+  <p>Its own score is {{ data.score }}. A correlation near 1 means that two strategies win and lose on the same days.</p>
+  {% for text in data.warnings %}<p class="notice">{{ text }}</p>{% endfor %}
+  {% if data.rows %}
+  <div class="table-box" tabindex="0" role="region" aria-label="Correlation with other strategies">
+    <table>
+      <caption class="hidden">Correlation with other strategies</caption>
+      <thead><tr>{% for title in ("Strategy", "Version", "Trading", "State", "Shared", "Correlation", "Its score") %}<th scope="col">{{ title }}</th>{% endfor %}</tr></thead>
+      <tbody>
+        {% for row in data.rows %}
+        <tr>
+          <th scope="row">{% if row.url %}<a href="{{ row.url }}">{{ row.name }}</a>{% else %}{{ row.name }}{% endif %}</th>
+          <td>{{ row.version }}</td><td>{{ row.trading }}</td><td>{{ row.state }}</td><td>{{ row.count }}</td>
+          <td>{{ row.correlation }}{% if row.high %} <span class="missing">very alike</span>{% endif %}</td>
+          <td>{{ row.score }}</td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% else %}
+  <p class="empty">No other strategy has a finished check to compare with.</p>
+  {% endif %}
+</section>

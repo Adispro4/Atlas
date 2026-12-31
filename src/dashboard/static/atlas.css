@@ -283,6 +283,8 @@ h3 { font-size: 13px; margin: calc(var(--space) * 2) 0 var(--space); }
 .facts dt { color: var(--muted); }
 .facts dd { margin: 0; overflow-wrap: anywhere; }
 .form-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 240px), 1fr)); gap: calc(var(--space) * 2); align-items: start; }
+/* For a row with a field that can be hidden: no column stays empty. */
+.form-grid-fit { grid-template-columns: repeat(auto-fit, minmax(min(100%, 240px), 1fr)); }
 .field { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
 .field > label { font-weight: 600; }
 .field small { color: var(--muted); font-size: 12px; }

@@ -176,3 +176,13 @@ data:
     - "1 day"
   max_daily_move_pct: 25                      # A larger move in a day may be wrong data: strategies skip the day
   max_daily_move_pct_by_symbol: {}            # Other limits for single symbols, such as {TSLA: 40}
+
+# Periods that `research.py step stress` runs. ABANDON would make a period required: a strategy that does
+# not survive it cannot be promoted, and the older pipeline drops it. ADVISORY only informs.
+stress_test:
+  scenarios:
+    - {name: "Financial crisis", start: "20071009", end: "20090309", fail_action: ADVISORY}
+    - {name: "Late 2018", start: "20180920", end: "20181224", fail_action: ADVISORY}
+    - {name: "Covid crash and rebound", start: "20200219", end: "20200608", fail_action: ADVISORY}
+    - {name: "Bear market 2022", start: "20220103", end: "20221012", fail_action: ADVISORY}
+    - {name: "Tariff shock", start: "20250219", end: "20250512", fail_action: ADVISORY}

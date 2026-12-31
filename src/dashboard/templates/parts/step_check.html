@@ -1,0 +1,17 @@
+{% import "macros.html" as ui %}
+<section class="card">
+  <header class="card-head"><h2>{{ "Passed" if data.passed else "Not passed" }}</h2></header>
+  <dl class="figures">
+    {{ ui.figure("Score", data.score, "how sure it is that it makes money") }}
+    {{ ui.figure("Mark to reach", data.mark) }}
+    {{ ui.figure("Closed trades", data.trades, "on unseen days") }}
+    {{ ui.figure("Versions tested", data.versions) }}
+    {{ ui.figure("Return of the unseen days", data.unseen_return, "from " ~ data.unseen_from) }}
+    {% if data.turnover %}{{ ui.figure("Turnover", data.turnover) }}{% endif %}
+  </dl>
+  {% if data.reasons %}
+  <div class="notice notice-bad">{% for reason in data.reasons %}<p>{{ reason }}</p>{% endfor %}</div>
+  {% endif %}
+  {% if step.run_id %}<p><a class="button" href="/backtests/{{ step.run_id }}">Open its backtest</a></p>{% endif %}
+  <p class="muted">The unseen days of this version are shown now, and they stay shown.</p>
+</section>

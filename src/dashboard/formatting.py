@@ -5,9 +5,17 @@ from __future__ import annotations
 import re
 from datetime import UTC, datetime
 from decimal import ROUND_HALF_UP, Decimal
-from zoneinfo import ZoneInfo
+from typing import TYPE_CHECKING
 
 from markupsafe import Markup
+
+from src.core.markets import US
+
+
+if TYPE_CHECKING:
+    from zoneinfo import ZoneInfo
+
+    from src.core.markets import Market
 
 
 __all__: list[str] = [
@@ -25,7 +33,6 @@ MINUS = "\u2212"
 NONE = "\u2013"
 """Shown where there is no value."""
 _SPACE = "\u00a0"
-_NEW_YORK = ZoneInfo("America/New_York")
 _CENT = Decimal("0.01")
 _ACCOUNT = re.compile(r"^([A-Za-z]{0,2})")
 _SHOWN_DIGITS = 3
@@ -40,15 +47,16 @@ def _parse(value: datetime | str) -> datetime:
     return moment
 
 
-def local_time(value: datetime | str | None, zone: ZoneInfo) -> Markup | str:
-    """A ``<time>`` in *zone*, with the time in New York as its title."""
+def local_time(value: datetime | str | None, zone: ZoneInfo, market: Market = US) -> Markup | str:
+    """A ``<time>`` in *zone*, with the time at the exchange of *market* as its title."""
     if value is None:
         return NONE
     moment = _parse(value)
     local = moment.astimezone(zone)
-    exchange = moment.astimezone(_NEW_YORK)
-    return Markup('<time datetime="{}" title="New York: {}">{}</time>').format(
+    exchange = moment.astimezone(market.zone)
+    return Markup('<time datetime="{}" title="{}: {}">{}</time>').format(
         moment.astimezone(UTC).isoformat(),
+        market.city,
         f"{exchange.day} {exchange:%b %Y, %H:%M} {exchange.tzname()}",
         f"{local.day} {local:%b %Y, %H:%M}",
     )

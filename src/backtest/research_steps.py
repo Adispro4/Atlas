@@ -84,7 +84,9 @@ __all__: list[str] = [
     "Evidence",
     "StepRequest",
     "check",
+    "costs_unchanged",
     "covering_search",
+    "developed_from",
     "estimate",
     "evidence",
     "flags_of",
@@ -178,7 +180,12 @@ def flags_of(
 
 def same_costs(step: ResearchStep, config: SystemConfig) -> bool:
     """Whether the step ran with the commissions and the slippage of today."""
-    then, today = step.settings["backtest"], run_settings(config)["backtest"]
+    return costs_unchanged(step.settings, config)
+
+
+def costs_unchanged(settings: Mapping[str, Any], config: SystemConfig) -> bool:
+    """Whether the saved *settings* of a run or step have the commissions and the slippage of today."""
+    then, today = settings["backtest"], run_settings(config)["backtest"]
     return all(then.get(name) == today[name] for name in _COSTS)
 
 
@@ -446,7 +453,7 @@ def walk_forward(
         raise ValueError(msg)
     else:
         combinations = [_Combination((), dict(candidate.run.parameters), candidate.bars_needed, {})]
-    start = start or _developed_from(store, candidate.run)
+    start = start or developed_from(store, candidate.run)
     if start is None:
         msg = f"say from which day: {candidate.words} has not been tested to develop it yet"
         raise ValueError(msg)
@@ -544,7 +551,7 @@ def _overall(windows: Sequence[Mapping[str, Any]], returns: Sequence[float]) -> 
     }
 
 
-def _developed_from(store: ResearchStore, run: StrategyRun) -> date | None:
+def developed_from(store: ResearchStore, run: StrategyRun) -> date | None:
     """The start of the newest test to develop this form of the strategy, or search that tried or saved it."""
     found = store.develop_starts(run.name, run.version)
     found += [
@@ -604,7 +611,7 @@ def check(
     if unseen is None:
         msg = f"no days of {name} are kept aside"
         raise ValueError(msg)
-    start = _developed_from(store, candidate.run) or walk.start
+    start = developed_from(store, candidate.run) or walk.start
     covering = _covering(store, candidate)
     tried = 1 if covering is None or covering.result is None else covering.result["combinations"]
     whole_period = StrategyBacktestRequest(

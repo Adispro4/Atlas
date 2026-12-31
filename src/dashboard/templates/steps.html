@@ -1,0 +1,91 @@
+{% extends "layout.html" %}
+{% import "macros.html" as ui %}
+{% block title %}Steps of {{ name }}{% endblock %}
+{% block head %}
+<link rel="stylesheet" href="/static/results.css?v={{ asset_version }}">
+<link rel="stylesheet" href="/static/steps.css?v={{ asset_version }}">
+{% endblock %}
+{% block content %}
+<p class="crumb"><a href="/strategies">Strategies</a> / <a href="/strategies/{{ name }}">{{ name }}</a></p>
+<h1>Steps of {{ name }}</h1>
+<div class="stack">
+  {% if problem %}{% call ui.notice("bad") %}{{ problem }}{% endcall %}{% endif %}
+
+  <section class="card">
+    <header class="card-head"><h2>Start a step</h2></header>
+    <p>{{ tested }} {{ "version has" if tested == 1 else "versions have" }} been tested.
+      {% if unseen %}The days from {{ unseen }} are kept aside for the check on unseen data.{% else %}No days are kept aside yet: the first backtest does that.{% endif %}</p>
+    <form id="step-form" novalidate autocomplete="off">
+      <div class="form-grid">
+        <div class="field">
+          <label for="version">Version</label>
+          <select id="version" name="version">
+            {% for number in versions %}<option value="{{ number }}">Version {{ number }}{% if loop.first %} (newest){% endif %}</option>{% endfor %}
+          </select>
+        </div>
+        <div class="field">
+          <label for="start">First day (full cycle)</label>
+          <input id="start" name="start" type="date" value="{{ start }}" aria-describedby="start-help">
+          <small id="start-help">The day from which the cycle tests. Needed if nothing was tested yet.</small>
+        </div>
+        <div class="field">
+          <label for="until">Full cycle: stop after</label>
+          <select id="until" name="until">
+            {% for value, words in until %}<option value="{{ value }}">{{ words }}</option>{% endfor %}
+          </select>
+        </div>
+      </div>
+      <input type="hidden" name="ask" value="yes">
+      <ul class="step-buttons">
+        <li>
+          <a class="button" href="/strategies/{{ name }}/search">{{ steps["search"].title }}…</a>
+          <span>{{ steps["search"].help }}</span>
+        </li>
+        <li>
+          <a class="button" href="/backtests/new?strategy={{ name }}">Backtest…</a>
+          <span>Tests the version on the days to develop, with real fees.</span>
+        </li>
+        {% for key, words in steps.items() if key != "search" %}
+        <li>
+          <button type="button" class="button" id="start-{{ key }}" hx-post="/strategies/{{ name }}/steps/start"
+                  hx-include="closest form" hx-vals='{"step": "{{ key }}"}' hx-swap="none">{{ words.title }}{% if key == "check" %}…{% endif %}</button>
+          <span>{{ words.help }}</span>
+        </li>
+        {% endfor %}
+        <li>
+          <button type="button" class="button button-primary" id="start-cycle" hx-post="/strategies/{{ name }}/steps/start"
+                  hx-include="closest form" hx-vals='{"step": "cycle"}' hx-swap="none">Full cycle…</button>
+          <span>Runs the steps one after the other and stops at the first one that fails a requirement. It never releases anything for trading.</span>
+        </li>
+      </ul>
+    </form>
+    <p id="error-step" class="field-error" role="alert"></p>
+  </section>
+
+  <section class="card">
+    <header class="card-head"><h2>Steps so far</h2></header>
+    {% if rows %}
+    <div class="table-box" tabindex="0" role="region" aria-label="Steps, the newest first">
+      <table class="steps-table">
+        <caption class="hidden">Steps, the newest first</caption>
+        <thead><tr>{% for column in ("Step", "Version", "Days", "State", "Result", "Started") %}<th scope="col">{{ column }}</th>{% endfor %}</tr></thead>
+        <tbody>
+          {% for row in rows %}
+          <tr>
+            <td><a href="/steps/{{ row.step_id }}">{{ row.title }}</a></td>
+            <td>{{ row.version }}</td>
+            <td>{{ row.days }}</td>
+            <td><span class="run-{{ row.status }}">{{ row.state }}</span></td>
+            <td class="result-cell">{{ row.line }}</td>
+            <td>{{ row.created_at | local_time(symbol) }}<span class="muted block">{{ row.created_by }}</span></td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+    {% elif not problem %}
+    <p class="empty">No step has run yet.</p>
+    {% endif %}
+  </section>
+</div>
+{% endblock %}

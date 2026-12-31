@@ -52,7 +52,7 @@ from src.strategy.validation_gate import load_strategy_source
 
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Collection, Iterable, Sequence
+    from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 
     from src.backtest.simulated_account import ClosedTrade, StrategyDay
     from src.backtest.strategy_backtest import StrategyBacktestResult
@@ -73,6 +73,7 @@ __all__: list[str] = [
     "StrategyRun",
     "code_version_of_atlas",
     "first_unseen_of",
+    "holding_curve",
     "load_symbols",
     "period_figures",
     "plan_run",
@@ -941,27 +942,15 @@ def _holding_rows(
 ) -> dict[str, list[dict[str, Any]]]:
     """The value of holding by day, and the figures of holding and cash, for each strategy and the portfolio."""
     days = sorted({date.fromisoformat(row["day"]) for row in tables["backtest_equity"]})
-    prices = {
-        symbol: {
-            stamp.date(): (float(opened), float(closed))
-            for stamp, opened, closed in usable_bars(data.bars)[["open", "close"]].itertuples(name=None)
-        }
-        for symbol, data in plan.symbols.items()
-    }
     values: list[dict[str, Any]] = []
     figures: list[dict[str, Any]] = []
     for view, portfolio in json.loads(metrics).items():
-
-        def rate(symbol: str, day: date, view: str = view) -> float:
-            return float(rates.rate(plan.symbols[symbol].currency, view, day).value)
-
         capital: dict[str, float] = {"": portfolio["start_equity"]}
         found: dict[str, list[float]] = {}
         parts = []
         for item, row in zip(plan.strategies, tables["backtest_strategies"], strict=True):
             capital[item.name] = json.loads(row["metrics"])[view]["start_equity"]
-            held = {symbol: prices[symbol] for symbol in item.symbols}
-            found[item.name] = holding_values(held, days, capital[item.name], rate)
+            found[item.name] = holding_curve(plan.symbols, item.symbols, days, capital[item.name], rates, view)
             parts.append((capital[item.name], found[item.name]))
         found[""] = portfolio_values(capital[""], parts)
         for name, held_values in found.items():
@@ -979,6 +968,29 @@ def _holding_rows(
                 }
             )
     return {"backtest_holding": values, "backtest_holding_figures": figures}
+
+
+def holding_curve(
+    symbols: Mapping[str, StoredSymbol],
+    traded: Sequence[str],
+    days: Sequence[date],
+    capital: float,
+    rates: ExchangeRates,
+    view: str,
+) -> list[float]:
+    """The value at each close of holding the *traded* symbols in equal parts, in the currency *view* (R80)."""
+    prices = {
+        symbol: {
+            stamp.date(): (float(opened), float(closed))
+            for stamp, opened, closed in usable_bars(symbols[symbol].bars)[["open", "close"]].itertuples(name=None)
+        }
+        for symbol in traded
+    }
+
+    def rate(symbol: str, day: date) -> float:
+        return float(rates.rate(symbols[symbol].currency, view, day).value)
+
+    return holding_values(prices, days, capital, rate)
 
 
 def _figures(curve: Sequence[float], view: str) -> dict[str, float | None]:

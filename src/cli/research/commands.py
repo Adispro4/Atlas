@@ -96,10 +96,12 @@ from src.cli.research.signal_commands import (
     add_signal_arguments,
 )
 from src.cli.research.step_commands import (
+    _cmd_cycle,
     _cmd_period,
     _cmd_ranges,
     _cmd_step,
     _cmd_steps,
+    add_cycle_arguments,
     add_period_arguments,
     add_ranges_arguments,
     add_step_arguments,
@@ -137,6 +139,7 @@ __all__: list[str] = [
     "_cmd_compare_providers",
     "_cmd_components",
     "_cmd_correlation",
+    "_cmd_cycle",
     "_cmd_define",
     "_cmd_download",
     "_cmd_evaluate",
@@ -189,6 +192,26 @@ __all__: list[str] = [
     "_warn_metadata_orphans",
     "main",
 ]
+
+
+_OLDER_ENGINES = frozenset(
+    {
+        "backtest",
+        "correlation",
+        "evaluate",
+        "monte-carlo",
+        "pipeline",
+        "report",
+        "sensitivity",
+        "simulate",
+        "stress-test",
+        "sweep",
+        "trade-analysis",
+        "universe-backtest",
+        "walk-forward",
+    }
+)
+"""Commands of the engines that came before the strategy backtest (R13)."""
 
 
 # ── Argument Parser ───────────────────────────────────────────────────────────
@@ -481,10 +504,11 @@ def _build_parser() -> argparse.ArgumentParser:
         subparsers.add_parser("signal-differences", help="Show what a strategy decides differently on two providers")
     )
 
-    # --- ranges, step, steps and period subcommands (search, walk-forward, check) ---
+    # --- ranges, step, steps, cycle and period subcommands (research steps) ---
     add_ranges_arguments(subparsers.add_parser("ranges", help="List the numbers of a strategy that can be tried"))
     add_step_arguments(subparsers.add_parser("step", help="Search, walk forward or check a built strategy"))
     add_steps_arguments(subparsers.add_parser("steps", help="The saved steps of a strategy, as JSON"))
+    add_cycle_arguments(subparsers.add_parser("cycle", help="Run the steps of research one after the other"))
     add_period_arguments(subparsers.add_parser("period", help="Set the first day that is kept aside"))
 
     # --- strategy-backtest subcommand ---
@@ -675,6 +699,14 @@ def main() -> None:
         shared_name=True,
     )
 
+    if args.command in _OLDER_ENGINES:
+        logger.warning(
+            "'%s' uses an older engine that does not follow the rules of live trading, so its results cannot be "
+            "promoted",
+            args.command,
+            extra={"domain": "[SYSTEM.DATA]"},
+        )
+
     if args.command == "download":
         sys.exit(_cmd_download(args, config))
     elif args.command == "accept-jump":
@@ -733,6 +765,8 @@ def main() -> None:
         sys.exit(_cmd_step(args, config))
     elif args.command == "steps":
         sys.exit(_cmd_steps(args, config))
+    elif args.command == "cycle":
+        sys.exit(_cmd_cycle(args, config))
     elif args.command == "period":
         sys.exit(_cmd_period(args, config))
     elif args.command == "strategy-backtest":

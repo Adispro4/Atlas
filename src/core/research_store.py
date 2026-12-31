@@ -69,7 +69,7 @@ class ResearchStep:
     version: int | None
     """Of a strategy built from components. ``None`` for one written as code."""
     step: str
-    """``search``, ``walk_forward`` or ``check``."""
+    """``search``, ``walk_forward``, ``check``, ``costs``, ``stress``, ``monte_carlo`` or ``correlation``."""
     status: str
     """``running``, ``finished``, ``failed`` or ``stopped``."""
     fingerprint: str
@@ -86,7 +86,8 @@ class ResearchStep:
     run_id: str | None
     """The saved backtest that the step made."""
     source_step: str | None
-    """The step that it took its numbers or its ranges from."""
+    """The step that it took its numbers, its ranges or its days from. For the last four kinds, the check that
+    made the backtest they begin at, if a check made it."""
     progress: float | None
     result: Mapping[str, Any] | None
     error: str | None
@@ -344,6 +345,16 @@ class ResearchStore:
         """The steps of these strategies, the newest first."""
         marks = ", ".join("?" * len(strategies))
         return self._steps(f"WHERE strategy IN ({marks}) ORDER BY created_at DESC, rowid DESC", strategies)
+
+    def strategies_with(self, step: str) -> list[str]:
+        """The strategies that have a step of this kind, by name."""
+        rows = _read(
+            self._database,
+            "research_steps",
+            "SELECT DISTINCT strategy FROM research_steps WHERE step = ? ORDER BY strategy",
+            (step,),
+        )
+        return [name for (name,) in rows]
 
     def family(self, strategy: str) -> list[str]:
         """See ``family_of()``."""

@@ -1,0 +1,82 @@
+<section class="card">
+  <header class="card-head"><h2>What it proposes</h2></header>
+  {% if data.flags %}
+  <div class="notice notice-bad" role="alert"><p><strong>These numbers look like luck:</strong> {{ data.flags | join("; ") }}. They cannot be promoted.</p></div>
+  {% endif %}
+  <ul class="plain">{% for line in data.proposed_words %}<li>{{ line }}</li>{% endfor %}</ul>
+  <p>Sharpe {{ data.proposed_sharpe }}, neighbours {{ data.neighbours }} on average. {{ data.combinations }} combinations were tried{% if data.left_out %}, {{ data.left_out }} left out because the strategy refuses them{% endif %}. The best of many looks better than it is.</p>
+  {% if data.version_saved is not none %}<p>These numbers are <a href="/strategies/{{ step.strategy }}?version={{ data.version_saved }}">version {{ data.version_saved }}</a>.</p>{% endif %}
+  {% for text in data.at_edge %}<p class="notice">{{ text }}.</p>{% endfor %}
+</section>
+
+<section class="card">
+  <header class="card-head"><h2>Sharpe ratio of the settings</h2></header>
+  {% if data.chart %}
+  {% set chart = data.chart %}
+  <svg class="line-chart" viewBox="0 0 {{ chart.width }} {{ chart.height }}" role="img" aria-label="Sharpe ratio for each value of {{ data.titles[0] }}. The table below has the values.">
+    {% for y, words in chart.ticks %}<text class="tick-text" x="{{ chart.left - 8 }}" y="{{ y + 4 }}" text-anchor="end">{{ words }}</text>{% endfor %}
+    <line class="zero-line" x1="{{ chart.left }}" x2="{{ chart.right }}" y1="{{ chart.zero }}" y2="{{ chart.zero }}"></line>
+    <polyline class="curve" points="{{ chart.line }}"></polyline>
+    {% for point in chart.points %}
+    <circle class="point{% if point.marks %} point-marked{% endif %}" cx="{{ point.x }}" cy="{{ point.y }}" r="{{ 6 if point.marks else 4 }}"><title>{{ point.title }}</title></circle>
+    {% if point.marks %}<text class="mark-text" x="{{ point.x }}" y="{{ point.y - 10 }}" text-anchor="middle">{{ point.marks | join(", ") }}</text>{% endif %}
+    {% endfor %}
+    {% for x, words in chart.ends %}<text class="tick-text" x="{{ x }}" y="{{ chart.height - 8 }}" text-anchor="middle">{{ words }}</text>{% endfor %}
+  </svg>
+  <p class="muted axis-title">{{ data.titles[0] }}</p>
+  <div class="table-box" tabindex="0" role="region" aria-label="Values of the range">
+    <table>
+      <caption class="hidden">Sharpe ratio for each value</caption>
+      <thead><tr><th scope="col" class="long-head">{{ data.titles[0] }}</th><th scope="col">Sharpe</th><th scope="col">Return</th><th scope="col">Trades</th></tr></thead>
+      <tbody>{% for row in data.line_rows %}<tr>{% for cell in row %}<td>{{ cell }}</td>{% endfor %}</tr>{% endfor %}</tbody>
+    </table>
+  </div>
+  {% else %}
+  {% if data.titles | length > 2 %}
+  <form class="fields" method="get" action="/steps/{{ step_id }}">
+    <label for="axis-x">Across</label>
+    <select id="axis-x" name="x">{% for title in data.titles %}<option value="{{ loop.index0 }}"{% if loop.index0 == data.axes[0] %} selected{% endif %}>{{ title }}</option>{% endfor %}</select>
+    <label for="axis-y">Down</label>
+    <select id="axis-y" name="y">{% for title in data.titles %}<option value="{{ loop.index0 }}"{% if loop.index0 == data.axes[1] %} selected{% endif %}>{{ title }}</option>{% endfor %}</select>
+    <button type="submit" class="button">Show</button>
+  </form>
+  <p class="muted">The other numbers stay at the proposed setting: {{ data.fixed | join(", ") }}.</p>
+  {% endif %}
+  <p class="muted">Across: {{ data.titles[data.axes[0]] }}. Down: {{ data.titles[data.axes[1]] }}. Each cell is the Sharpe ratio: blue above 0, red below, grey at 0, stronger is further from 0.
+    A border and a word mark the proposed setting and the best one.{% if data.flags %} A dashed border marks the settings one step away from the proposed one, which the warning is about.{% endif %}</p>
+  <div class="table-box" tabindex="0" role="region" aria-label="Heat map of the Sharpe ratio">
+    <table class="heat">
+      <caption class="hidden">Sharpe ratio by {{ data.titles[data.axes[1]] }} (rows) and {{ data.titles[data.axes[0]] }} (columns)</caption>
+      <thead><tr><td></td>{% for value in data.columns %}<th scope="col">{{ value }}</th>{% endfor %}</tr></thead>
+      <tbody>
+        {% for row in data.heat %}
+        <tr><th scope="row">{{ row.value }}</th>
+          {% for cell in row.cells %}
+          <td class="{{ cell.css }}" title="{{ cell.title }}"><span class="heat-value">{{ cell.text }}</span>{% for mark in cell.marks %}<span class="heat-word">{{ mark }}</span>{% endfor %}{% if cell.near %}<span class="hidden">next to the proposed setting</span>{% endif %}</td>
+          {% endfor %}
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% endif %}
+</section>
+
+<section class="card" id="tries">
+  <header class="card-head"><h2>All tries</h2></header>
+  <p class="muted">The best neighbourhood first. The neighbourhood is the average Sharpe ratio of a setting and the settings next to it.</p>
+  <div class="table-box" tabindex="0" role="region" aria-label="All tries">
+    <table>
+      <caption class="hidden">All tries, the best neighbourhood first</caption>
+      <thead><tr>{% for column in data.tries_columns %}<th scope="col"{% if loop.index0 < data.titles | length %} class="long-head"{% endif %}>{{ column }}</th>{% endfor %}</tr></thead>
+      <tbody>{% for row in data.tries %}<tr>{% for cell in row %}<td>{{ cell }}</td>{% endfor %}</tr>{% endfor %}</tbody>
+    </table>
+  </div>
+  {% if data.pages > 1 %}
+  <nav class="pager" aria-label="Pages of tries">
+    <span class="muted">Page {{ data.page }} of {{ data.pages }}</span>
+    {% if data.previous %}<a href="{{ data.previous }}">Previous</a>{% endif %}
+    {% if data.following %}<a href="{{ data.following }}">Next</a>{% endif %}
+  </nav>
+  {% endif %}
+</section>

@@ -51,6 +51,7 @@ from src.dashboard.formatting import NONE, money, percent
 from src.dashboard.jobs import STRATEGY_BACKTEST, Job
 from src.dashboard.navigation import Page, Section
 from src.dashboard.price_data import READ_ERRORS, chart_time, real_bars
+from src.dashboard.step_words import check_of_run, doubled_costs, research_job_status
 from src.dashboard.store import backtest_run_status
 from src.data.historical.parquet_store import ParquetStore
 from src.strategy.building import check_draft
@@ -121,7 +122,11 @@ def _pages_of(total: int, per_page: int) -> int:
 
 
 def _status(queue: JobQueue, run: data.Run) -> str:
-    return backtest_run_status(run.status, queue.status_of_run(run.run_id) if run.status == "running" else None)
+    job = None
+    if run.status == "running":
+        # The job of a research step names the step, not the backtest that the step makes.
+        job = queue.status_of_run(run.run_id) or research_job_status(queue, run.names)
+    return backtest_run_status(run.status, job)
 
 
 def _job_of_run(queue: JobQueue, run_id: str) -> Job | None:
@@ -463,13 +468,17 @@ def result(request: Request, run_id: str) -> HTMLResponse:
         "finished": status == "finished",
         "repeat_of_release": run.release_id is not None,
         "reference": _references(dashboard).get(run_id),
+        "checked": None,
+        "doubled": None,
         "max_note": MAX_NOTE,
     }
     if context["running"]:
         context.update(_progress_context(queue, run))
     strategies = store.strategies(run_id)
     symbols = store.symbols(run_id)
+    markets = {dashboard.settings.research.execution.market_of(str(row["symbol"])) for row in symbols}
     context.update(
+        time_symbol=str(symbols[0]["symbol"]) if len(markets) == 1 else None,
         repeat=_repeat(run, strategies),
         settings_lines=_settings_lines(run, [str(row["symbol"]) for row in symbols]),
         symbol_rows=[
@@ -485,6 +494,10 @@ def result(request: Request, run_id: str) -> HTMLResponse:
         request_text=json.dumps(run.request, indent=2, sort_keys=True),
     )
     view = run.metrics.get(currency)
+    if run.release_id is None:
+        context["checked"] = check_of_run(dashboard, run_id, run.names)
+    if run.release_id is None and status == "finished" and len(run.entries) == 1:
+        context["doubled"] = doubled_costs(dashboard, queue, run_id, run.names[0], run.entries[0].get("version"))
     if status == "finished" and isinstance(view, dict):
         equity = store.equity(run_id, currency).get("", [])
         trades = store.trades(run_id)

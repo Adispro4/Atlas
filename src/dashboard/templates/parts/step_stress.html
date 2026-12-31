@@ -1,0 +1,24 @@
+<section class="card">
+  <header class="card-head"><h2>{{ "Passed" if data.passed else "Not passed" }}</h2></header>
+  {% if data.reasons %}<div class="notice notice-bad">{% for reason in data.reasons %}<p>{{ reason }}</p>{% endfor %}</div>{% endif %}
+  <div class="table-box" tabindex="0" role="region" aria-label="Stress periods">
+    <table>
+      <caption class="hidden">Stress periods</caption>
+      <thead><tr>{% for title in ("Period", "Required", "Return", "Holding", "Sharpe", "Largest fall", "Lowest capital", "Trades") %}<th scope="col">{{ title }}</th>{% endfor %}</tr></thead>
+      <tbody>
+        {% for row in data.rows %}
+        <tr>
+          <th scope="row">{{ row.name }}<span class="muted block">{{ row.days }}</span></th>
+          <td>{{ row.required }}</td>
+          {% if row.tested %}
+          {% for cell in row.figures %}<td>{{ cell }}</td>{% endfor %}
+          {% else %}
+          <td colspan="6" class="wrap"><strong>{{ row.state }}.</strong> {{ row.text }}</td>
+          {% endif %}
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  <p class="muted">Holding is what buying and keeping the same symbols did in the period. Lowest capital is a share of the start.</p>
+</section>

@@ -1,0 +1,32 @@
+{% import "macros.html" as ui %}
+<section class="card">
+  <header class="card-head"><h2>All test windows together</h2></header>
+  <dl class="figures">
+    {{ ui.figure("Return", data.total_return) }}
+    {{ ui.figure("Sharpe", data.sharpe) }}
+    {{ ui.figure("Trades", data.trades) }}
+    {{ ui.figure("Efficiency", data.efficiency, "Sharpe on the test days divided by that on the tuning days") }}
+  </dl>
+  {% if data.low_efficiency %}<p class="notice">The efficiency is below 0.5: on new days the numbers did less than half as well as where they were chosen. This is a warning and does not block promotion.</p>{% endif %}
+</section>
+<section class="card">
+  <header class="card-head"><h2>Windows</h2></header>
+  {% if data.number_titles %}<p class="muted">A number that differs from the window before is marked "changed".</p>{% endif %}
+  <div class="table-box" tabindex="0" role="region" aria-label="Windows of walk-forward">
+    <table>
+      <caption class="hidden">Windows of walk-forward</caption>
+      <thead><tr><th scope="col">Window</th><th scope="col">Tuned on</th><th scope="col">Tested on</th>{% for title in data.number_titles %}<th scope="col" class="long-head">{{ title }}</th>{% endfor %}{% for title in ("Sharpe when tuned", "Sharpe on test", "Return", "Largest fall", "Trades") %}<th scope="col">{{ title }}</th>{% endfor %}</tr></thead>
+      <tbody>
+        {% for row in data.rows %}
+        <tr>
+          <td>{{ row.number }}{% if row.flags %}<span class="block missing" title="{{ row.flags }}">looks like luck</span>{% endif %}</td>
+          {% for first, last in (row.tuned, row.tested) %}<td class="days-cell"><span>{{ first }}</span><span>to {{ last }}</span></td>{% endfor %}
+          {% for text, changed in row.numbers %}<td{% if changed %} class="changed"{% endif %}>{{ text }}{% if changed %} <span class="changed-word">changed</span>{% endif %}</td>{% endfor %}
+          <td>{{ row.tuning_sharpe }}</td><td>{{ row.sharpe }}</td><td>{{ row.total_return }}</td><td>{{ row.max_drawdown }}</td><td>{{ row.trades }}</td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% for row in data.rows if row.flags %}<p class="muted">Window {{ row.number }}: {{ row.flags }}.</p>{% endfor %}
+</section>

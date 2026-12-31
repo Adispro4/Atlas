@@ -1,0 +1,11 @@
+<section class="card">
+  <header class="card-head"><h2>Usual and doubled costs</h2></header>
+  {% if data.loses %}<p class="notice notice-bad">With doubled costs it loses money.</p>{% endif %}
+  <div class="table-box" tabindex="0" role="region" aria-label="Usual and doubled costs">
+    <table class="narrow-table">
+      <caption class="hidden">Usual and doubled costs</caption>
+      <thead><tr><td></td><th scope="col" class="num">Usual costs</th><th scope="col" class="num">Doubled costs</th></tr></thead>
+      <tbody>{% for label, usual, doubled in data.rows %}<tr><th scope="row">{{ label }}</th><td class="num">{{ usual }}</td><td class="num">{{ doubled }}</td></tr>{% endfor %}</tbody>
+    </table>
+  </div>
+</section>

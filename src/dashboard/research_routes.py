@@ -17,9 +17,20 @@ from fastapi import APIRouter, Form, Request
 from starlette.exceptions import HTTPException
 from starlette.responses import Response, StreamingResponse
 
-from src.core.const import SYMBOL_PATTERN
+from src.core.const import NAME_PATTERN, SYMBOL_PATTERN
 from src.dashboard.actions import ActionRefused, request_info
-from src.dashboard.jobs import ENDED, UPDATE_PRICES, Job, JobStatus, readable_line
+from src.dashboard.jobs import (
+    ENDED,
+    REFERENCE_CHECK,
+    RESEARCH_CYCLE,
+    RESEARCH_STEP,
+    STRATEGY_BACKTEST,
+    UPDATE_PRICES,
+    Job,
+    JobStatus,
+    command_of,
+    readable_line,
+)
 from src.dashboard.navigation import Page, Section
 from src.dashboard.security import error_response
 
@@ -175,12 +186,28 @@ def _flat(value: object, name: str = "") -> Iterator[tuple[str, str]]:
         yield name, value if isinstance(value, str) else json.dumps(value)
 
 
+def _next_page(job: Job) -> tuple[str, str] | None:
+    """Where the page of a job leads: its address and the words of the button."""
+    if job.kind == STRATEGY_BACKTEST.name and job.run_id:
+        return f"/backtests/{job.run_id}", "Open the result"
+    if job.kind == RESEARCH_STEP.name and job.run_id:
+        return f"/steps/{job.run_id}", "Open the step"
+    if job.kind == RESEARCH_CYCLE.name:
+        name = command_of(job.arguments)[1:2]
+        if name and NAME_PATTERN.fullmatch(name[0]):
+            return f"/strategies/{name[0]}/steps", "Open the steps"
+    if job.kind == REFERENCE_CHECK.name:
+        return "/backtests/references", "Reference runs"
+    return None
+
+
 def _detail_context(dashboard: Dashboard, queue: JobQueue, job: Job) -> dict[str, object]:
     kind = queue.kinds.get(job.kind)
     active = job.status in (JobStatus.QUEUED, JobStatus.RUNNING, JobStatus.STOPPING)
     lines = [readable_line(line) for line in queue.tail(job.id, _TAIL_LINES)]
     return {
         "row": _row(queue, job),
+        "next_page": _next_page(job),
         "asked": kind.describe(job.arguments) if kind else "A kind of work that this version does not know.",
         "command": shlex.join(["research.py", *job.arguments]),
         "result": None if job.result is None else list(_flat(json.loads(job.result))),

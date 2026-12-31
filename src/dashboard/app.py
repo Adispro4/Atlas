@@ -25,6 +25,8 @@ from src.dashboard import (
     data_routes,
     preview_routes,
     research_routes,
+    step_pages,
+    step_routes,
     strategy_routes,
     system_routes,
     trading_routes,
@@ -94,6 +96,8 @@ def create_app(settings: Settings) -> FastAPI:
     for module in (
         preview_routes,
         strategy_routes,
+        step_routes,
+        step_pages,
         backtest_form_routes,
         compare_routes,
         backtest_routes,

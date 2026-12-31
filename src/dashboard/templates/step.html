@@ -1,0 +1,14 @@
+{% extends "layout.html" %}
+{% block title %}{{ title }}{% if step %}, {{ step.strategy }}{% endif %}{% endblock %}
+{% block head %}
+<link rel="stylesheet" href="/static/results.css?v={{ asset_version }}">
+<link rel="stylesheet" href="/static/steps.css?v={{ asset_version }}">
+{% endblock %}
+{% block content %}
+{% if step %}
+<p class="crumb"><a href="/strategies">Strategies</a>{% if built %} / <a href="/strategies/{{ step.strategy }}">{{ step.strategy }}</a> / <a href="/strategies/{{ step.strategy }}/steps">Steps</a>{% endif %}</p>
+<h1>{{ title }} <span class="muted">{{ step.strategy }}{% if step.version is not none %} version {{ step.version }}{% endif %}</span></h1>
+<p>{{ help }}</p>
+{% endif %}
+{% include "parts/step.html" %}
+{% endblock %}

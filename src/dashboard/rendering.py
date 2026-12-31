@@ -4,18 +4,20 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import UTC, datetime
-from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING
 
 from jinja2 import Environment, FileSystemLoader, StrictUndefined
 from starlette.responses import HTMLResponse
 
+from src.core.markets import US
 from src.dashboard import formatting
 from src.dashboard.store import account_state
 
 
 if TYPE_CHECKING:
+    from markupsafe import Markup
+
     from src.dashboard.actions import ActionRunner
     from src.dashboard.navigation import Navigation
     from src.dashboard.own_db import OwnDatabase
@@ -60,7 +62,7 @@ class Dashboard:
         self.started_at = datetime.now(UTC)
         self.templates = Environment(loader=FileSystemLoader(_TEMPLATES), autoescape=True, undefined=StrictUndefined)
         self.templates.filters.update(
-            local_time=partial(formatting.local_time, zone=settings.time_zone),
+            local_time=self._local_time,
             age=formatting.age_in_words,
             money=formatting.money,
             percent=formatting.percent,
@@ -68,6 +70,11 @@ class Dashboard:
             mask_account=formatting.mask_account,
         )
         self.templates.globals.update(asset_version=instance)
+
+    def _local_time(self, value: datetime | str | None, symbol: str | None = None) -> Markup | str:
+        """Adam's time, and on hover that of the exchange of *symbol*, or of New York without one."""
+        market = self.settings.research.execution.market_of(symbol) if symbol else US
+        return formatting.local_time(value, self.settings.time_zone, market)
 
     def statuses(self) -> list[AccountStatus]:
         """The state of every account at this moment."""

@@ -4,6 +4,7 @@
 {% block title %}{{ run.title }}{% endblock %}
 {% block head %}
 <link rel="stylesheet" href="/static/results.css?v={{ asset_version }}">
+<link rel="stylesheet" href="/static/steps.css?v={{ asset_version }}">
 {% if finished %}
 <script src="/static/vendor/plotly.min.js?v={{ asset_version }}" defer></script>
 <script src="/static/vendor/lightweight-charts-5.4.0.min.js?v={{ asset_version }}" defer></script>
@@ -26,7 +27,7 @@
       <dt>Status</dt><dd><span class="run-{{ status }}">{{ status_words }}</span></dd>
       <dt>Period</dt><dd>{{ period }}</dd>
       <dt>Strategies</dt><dd>{% for line in strategies %}<span class="block">{{ line }}</span>{% endfor %}</dd>
-      <dt>Created</dt><dd>{{ run.created_at | local_time }} by {{ run.created_by }}{% if run.batch %}, batch {{ run.batch }}{% endif %}</dd>
+      <dt>Created</dt><dd>{{ run.created_at | local_time(time_symbol) }} by {{ run.created_by }}{% if run.batch %}, batch {{ run.batch }}{% endif %}</dd>
       {% if finished %}<dt>Money</dt><dd>Shown as counted in {{ money_in }}, at the exchange rates of each day.</dd>{% endif %}
     </dl>
     {% if repeat_of_release %}<p class="notice">This run repeats the days that a released strategy traded.</p>{% endif %}
@@ -35,6 +36,7 @@
     {% elif status == "failed" %}<div class="notice notice-bad" role="alert"><p>The process ended without a result. The output of the job says more.</p></div>{% endif %}
     {% if status == "stopped" %}<p>The run was stopped, so there are no results.</p>{% endif %}
     {% if no_figures is defined %}<p class="notice">{{ no_figures }}</p>{% endif %}
+    {% if checked %}<p class="notice notice-good">This run was made by a check on unseen data: {{ checked.text }} <a href="{{ checked.url }}">Open the check</a></p>{% endif %}
   </section>
 
   {% if running %}{% include "parts/backtest_progress.html" %}{% endif %}
@@ -71,6 +73,37 @@
       {% for label, value, note in figures %}{{ ui.figure(label, value, note) }}{% endfor %}
     </dl>
   </section>
+
+  {% if doubled %}
+  <section class="card" id="doubled-costs">
+    <header class="card-head"><h2>With doubled costs</h2></header>
+    {% if doubled.rows %}
+    {% if doubled.warning %}<p class="notice notice-bad">With doubled costs it loses money.</p>{% endif %}
+    <div class="table-box" tabindex="0" role="region" aria-label="With doubled costs">
+      <table class="narrow-table">
+        <caption class="hidden">Usual and doubled costs</caption>
+        <thead><tr><td></td><th scope="col" class="num">Usual costs</th><th scope="col" class="num">Doubled costs</th></tr></thead>
+        <tbody>{% for label, usual, more in doubled.rows %}<tr><th scope="row">{{ label }}</th><td class="num">{{ usual }}</td><td class="num">{{ more }}</td></tr>{% endfor %}</tbody>
+      </table>
+    </div>
+    <p class="muted">Both are worked out again for this strategy alone. <a href="{{ doubled.url }}">Open the step</a></p>
+    {% elif doubled.job %}
+    <p>They are being worked out. <a href="/runs/{{ doubled.job }}">Output of the job</a></p>
+    {% elif doubled.version is not none %}
+    <p>A result that depends on low costs is weak. This repeats the run with every fee and the slippage doubled.</p>
+    <form class="fields">
+      <input type="hidden" name="step" value="costs">
+      <input type="hidden" name="version" value="{{ doubled.version }}">
+      <input type="hidden" name="run" value="{{ run_id }}">
+      <button type="button" class="button" id="start-costs" hx-post="/strategies/{{ doubled.name }}/steps/start"
+              hx-include="closest form" hx-swap="none">Work out with doubled costs</button>
+    </form>
+    <p id="error-step" class="field-error" role="alert"></p>
+    {% else %}
+    <p class="muted">For a strategy that is not built from components, use <span class="path">research.py step costs</span>.</p>
+    {% endif %}
+  </section>
+  {% endif %}
 
   {% if not repeat_of_release %}
   <section class="card" id="beside-holding">

@@ -1,0 +1,34 @@
+{% import "macros.html" as ui %}
+<div id="step" class="stack"{% if interval %} hx-get="/parts/steps/{{ step_id }}" hx-trigger="every {{ interval }}s, runs-changed from:body" hx-swap="outerHTML"{% endif %}>
+  {% if not step %}
+  {% call ui.notice("bad") %}The saved steps cannot be read. The research database may be in use or damaged.{% endcall %}
+  {% else %}
+  <section class="card">
+    <dl class="facts">
+      <dt>Status</dt><dd><span class="run-{{ status }}">{{ state }}</span></dd>
+      <dt>Days</dt><dd>{{ days }}</dd>
+      <dt>Prices from</dt><dd>{{ provider }}</dd>
+      <dt>Started</dt><dd>{{ step.created_at | local_time(symbol) }} by {{ step.created_by }}{% if step.batch %}, batch {{ step.batch }}{% endif %}</dd>
+    </dl>
+    {% if interval %}
+    <div class="job-progress">
+      <progress max="100"{% if percent is not none %} value="{{ percent }}"{% endif %} aria-label="Progress"></progress>
+      <span>{% if percent is not none %}{{ percent }}%{% endif %}</span>
+    </div>
+    {% endif %}
+    {% if job %}
+    <p class="job-actions">
+      <a class="button" href="/runs/{{ job.id }}">Output of the job</a>
+      {% if job.status == "running" %}
+      <button type="button" class="button" id="stop-{{ job.id }}" hx-post="/runs/{{ job.id }}/stop" hx-swap="none">Stop</button>
+      {% endif %}
+    </p>
+    {% endif %}
+    {% if error %}<div class="notice notice-bad" role="alert"><p class="pre">{{ error }}</p></div>{% endif %}
+    {% if status == "failed" and not error %}<div class="notice notice-bad" role="alert"><p>The process ended without a result. The output of the job says more.</p></div>{% endif %}
+    {% if status == "stopped" %}<p>The step was stopped, so there are no results.</p>{% endif %}
+    {% if broken is defined %}<div class="notice notice-bad" role="alert"><p>The result of this step cannot be shown. The log of the dashboard has the details.</p></div>{% endif %}
+  </section>
+  {% if kind %}{% include "parts/step_" ~ kind ~ ".html" %}{% endif %}
+  {% endif %}
+</div>

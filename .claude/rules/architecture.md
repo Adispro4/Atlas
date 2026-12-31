@@ -293,6 +293,9 @@ Decomposed into 5 cohesive subpackages plus 2 cross-cutting root modules. The ro
 | `strategy_runs.py` | Runs `strategy_backtest.py` on stored data and saves the run in `strategy_registry.sqlite` (tables `backtest_*`) |
 | `research_rules.py` | Windows of walk-forward, the choice of a search with its overfitting flag, and the confidence score. It only calculates. No other place has such a rule |
 | `research_steps.py` | Search, walk-forward and the check on unseen data for one saved version of a strategy |
+| `step_base.py` | What all steps of research share: the request, the exact form, saving a step, and the unseen days |
+| `robustness.py` | Doubled costs, stress periods, Monte Carlo and correlation, each from a saved run of the same form. No run is saved |
+| `cycle.py` | The full cycle: runs the single steps in order and skips those that are done |
 | `tries.py` | Runs many combinations of numbers at once, in several processes |
 | `references.py` | Repeats the reference runs |
 | `holding.py` | What holding the same funds, or cash, would have been worth on the days of a backtest |

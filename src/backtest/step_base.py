@@ -53,6 +53,7 @@ __all__: list[str] = [
     "Progress",
     "SavedRun",
     "StepRequest",
+    "TestedRun",
     "UnseenDays",
     "as_of_today",
     "begin",
@@ -65,6 +66,7 @@ __all__: list[str] = [
     "setup_of",
     "stored_bars",
     "tested_in",
+    "tested_runs",
     "unseen_days",
 ]
 
@@ -167,6 +169,52 @@ def read_run(config: SystemConfig, run_id: str, strategy: str) -> SavedRun:
         equity=[(date.fromisoformat(day), value) for day, value in equity],
         exit_days=[date.fromisoformat(day) for (day,) in exits],
     )
+
+
+@dataclass(frozen=True)
+class TestedRun:
+    """A finished backtest of one exact form of a strategy."""
+
+    __test__ = False  # not a test class, although its name begins like one
+
+    run_id: str
+    request: StrategyBacktestRequest
+    settings: Mapping[str, Any]
+    first_day: date
+    last_day: date
+    start_equity: float
+    """Of the strategy in this run, in the base currency."""
+    symbols: list[str]
+    """What it traded."""
+
+
+def tested_runs(config: SystemConfig, form: TestedForm) -> list[TestedRun]:
+    """The finished backtests that tested exactly *form*, the newest first. Replays of releases are not among them."""
+    database = Path(config.storage.strategy_registry_db)
+    if not database.exists():
+        return []
+    with closing(open_read_only(database)) as connection:
+        if connection.execute("SELECT 1 FROM sqlite_master WHERE name = 'backtest_runs'").fetchone() is None:
+            return []
+        rows = connection.execute(
+            "SELECT r.run_id, r.request, r.settings, r.first_day, r.last_day, s.metrics, s.symbols "
+            "FROM backtest_runs r JOIN backtest_strategies s ON s.run_id = r.run_id "
+            "WHERE r.status = 'finished' AND r.release_id IS NULL AND s.strategy = ? AND s.fingerprint = ? "
+            "ORDER BY r.created_at DESC, r.rowid DESC",
+            (form.strategy, form.fingerprint),
+        ).fetchall()
+    return [
+        TestedRun(
+            run_id=run_id,
+            request=StrategyBacktestRequest.model_validate_json(request),
+            settings=json.loads(settings),
+            first_day=date.fromisoformat(first),
+            last_day=date.fromisoformat(last),
+            start_equity=json.loads(metrics)[config.risk.base_currency]["start_equity"],
+            symbols=json.loads(symbols),
+        )
+        for run_id, request, settings, first, last, metrics, symbols in rows
+    ]
 
 
 def open_store(config: SystemConfig) -> ResearchStore:

@@ -1,0 +1,109 @@
+{% extends "layout.html" %}
+{% import "macros.html" as ui %}
+{% block title %}{{ steps["search"].title }}, {{ name }}{% endblock %}
+{% block head %}
+<link rel="stylesheet" href="/static/steps.css?v={{ asset_version }}">
+<script src="/static/steps.js?v={{ asset_version }}" defer></script>
+{% endblock %}
+{% block content %}
+<p class="crumb"><a href="/strategies">Strategies</a> / <a href="/strategies/{{ name }}">{{ name }}</a> / <a href="/strategies/{{ name }}/steps">Steps</a></p>
+<h1>{{ steps["search"].title }}</h1>
+<p>{{ steps["search"].help }}</p>
+<div class="stack">
+  {% if problem %}{% call ui.notice("bad") %}{{ problem }}{% endcall %}{% endif %}
+  {% if versions | length > 1 %}
+  <form class="fields" method="get" action="/strategies/{{ name }}/search">
+    <label for="shown-version">Version</label>
+    <select id="shown-version" name="version">
+      {% for number in versions %}<option value="{{ number }}"{% if number == version %} selected{% endif %}>Version {{ number }}</option>{% endfor %}
+    </select>
+    <button type="submit" class="button">Show its numbers</button>
+  </form>
+  {% endif %}
+
+  <form id="search-form" class="stack" data-most="{{ most }}" novalidate autocomplete="off">
+    <input type="hidden" name="version" value="{{ version }}">
+    <input type="hidden" name="from" value="search">
+    <input type="hidden" name="ask" value="yes">
+    <input type="hidden" name="numbers" value="{{ numbers | length }}">
+    <section class="card">
+      <header class="card-head"><h2>Numbers of version {{ version }}</h2></header>
+      <p class="muted">Tick "try" and give from, to and step. From 10 to 30 in steps of 10 tries 10, 20 and 30. Each range needs at least 3 values.
+        Numbers can be tied together, so that they move as one: a tied number takes the values of the other one.</p>
+      {% for number in numbers %}
+      <fieldset class="number-row" data-path="{{ number.path }}">
+        <legend>
+          <strong>{{ number.title }}</strong>{% if number.where %} <span class="muted">{{ number.where }}</span>{% endif %}
+          <span class="muted">now {{ "{:g}".format(number.value) }}</span>
+        </legend>
+        <div class="number-fields">
+          <label class="check"><input type="checkbox" class="tick" name="try-{{ number.path }}" value="yes" aria-describedby="error-range-{{ loop.index }}"> try</label>
+          {% for part, words in (("from", "From"), ("to", "To"), ("step", "Step")) %}
+          <label class="small-field">{{ words }}
+            <input type="text" inputmode="decimal" name="{{ part }}-{{ number.path }}" data-part="{{ part }}">
+          </label>
+          {% endfor %}
+          <label class="small-field tie">Tied to
+            <select name="tie-{{ number.path }}">
+              <option value="">nothing</option>
+              {% for other in numbers if other.path != number.path %}
+              <option value="{{ other.path }}">{{ other.where ~ ", " if other.where else "" }}{{ other.title }}</option>
+              {% endfor %}
+            </select>
+          </label>
+        </div>
+        <p class="values muted" data-values></p>
+        <p id="error-range-{{ loop.index }}" class="field-error"></p>
+      </fieldset>
+      {% else %}
+      <p class="empty">This version has no numbers that can be tried.</p>
+      {% endfor %}
+      <p id="combinations" role="status"></p>
+      <p id="error-ranges" class="field-error" role="alert"></p>
+    </section>
+
+    <section class="card">
+      <header class="card-head"><h2>Days and prices</h2></header>
+      <div class="form-grid">
+        <div class="field">
+          <label for="start">First day</label>
+          <input id="start" name="start" type="date" max="{{ today }}" value="{{ start }}" aria-describedby="error-start">
+          <p id="error-start" class="field-error"></p>
+        </div>
+        {% if providers | length > 1 %}
+        <div class="field">
+          <label for="provider">Prices from</label>
+          <select id="provider" name="provider" aria-describedby="provider-help error-provider">
+            {% for item in providers %}<option value="{{ item }}">{{ "IBKR" if item == "ibkr" else item }}</option>{% endfor %}
+          </select>
+          <small id="provider-help">The full cycle and the check use IBKR's prices only.</small>
+          <p id="error-provider" class="field-error"></p>
+        </div>
+        {% else %}
+        <p id="error-provider" class="field-error"></p>
+        {% endif %}
+        <div class="field">
+          <label for="until">Full cycle: stop after</label>
+          <select id="until" name="until">
+            {% for value, words in until %}<option value="{{ value }}">{{ words }}</option>{% endfor %}
+          </select>
+        </div>
+      </div>
+    </section>
+
+    <div>
+      <p id="estimate" role="status"></p>
+      <p id="error-step" class="field-error" role="alert"></p>
+      <div class="form-actions">
+        <button type="button" class="button" id="estimate-button" hx-post="/strategies/{{ name }}/search/estimate"
+                hx-include="closest form" hx-target="#estimate" hx-swap="innerHTML" hx-disabled-elt="this"
+                hx-request='{"timeout": 70000}'>Estimate</button>
+        <button type="button" class="button button-primary" id="start-search" hx-post="/strategies/{{ name }}/steps/start"
+                hx-include="closest form" hx-vals='{"step": "search"}' hx-swap="none">Search over ranges</button>
+        <button type="button" class="button" id="start-cycle" hx-post="/strategies/{{ name }}/steps/start"
+                hx-include="closest form" hx-vals='{"step": "cycle"}' hx-swap="none">Start the full cycle instead…</button>
+      </div>
+    </div>
+  </form>
+</div>
+{% endblock %}

@@ -60,6 +60,11 @@ ACTIONS: dict[str, Action] = {
         Action("jobs.stop", "Stop a run, or take it out of the queue.", needs_confirmation=False),
         Action("jobs.kill", "End a run at once that did not stop.", needs_confirmation=True),
         Action("jobs.front", "Move a run to the front of the queue.", needs_confirmation=False),
+        Action(
+            "research.unseen",
+            "Queue work that shows the days that were kept aside for the check on unseen data.",
+            needs_confirmation=True,
+        ),
         Action("references.add", "Keep a backtest as a reference run.", needs_confirmation=False),
         Action("references.remove", "Take a backtest out of the reference runs.", needs_confirmation=False),
         Action("references.check", "Queue a check of every reference run.", needs_confirmation=True),

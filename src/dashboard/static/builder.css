@@ -1,8 +1,9 @@
 /* The Strategies list and the builder. */
 .button-small { padding: 1px 8px; font-size: 12px; }
-.row-actions { display: inline-flex; gap: 4px; white-space: nowrap; }
+.row-actions { display: inline-grid; grid-template-columns: repeat(2, auto); gap: 4px; white-space: nowrap; }
 .idea-cell { min-width: 180px; max-width: 320px; white-space: normal; overflow-wrap: anywhere; }
-.strategy-table td:first-child { overflow-wrap: break-word; }
+.strategy-table td:first-child { max-width: 200px; overflow-wrap: anywhere; white-space: normal; }
+.strategy-table .idea-cell { min-width: 140px; }
 
 .wishes { margin: var(--space) 0 0; padding: 0; list-style: none; }
 .wishes li { padding: var(--space) 0; border-top: 1px solid var(--line); }
