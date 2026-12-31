@@ -8,15 +8,14 @@ from __future__ import annotations
 
 import logging
 import sqlite3
-from collections import Counter
 from dataclasses import dataclass, field
-from datetime import UTC, date, datetime
+from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
-from src.core.backtest_results import BacktestStore
 from src.core.errors import ConfigurationError
 from src.core.live_compare import Kind
-from src.core.paper_step import PaperProgress, PaperRules, progress, trades_needed
+from src.core.paper_evidence import backtest_of, rules_of
+from src.core.paper_step import PaperProgress, progress
 from src.core.releases import ReleaseError, ReleaseStore
 from src.dashboard.backtest_shared import day_words
 from src.dashboard.comparer import COMPARED_MODES, release_names
@@ -28,7 +27,6 @@ from src.dashboard.signal_words import cause_words, reason_words
 if TYPE_CHECKING:
     from collections.abc import Mapping, Sequence
 
-    from src.core.config import SystemConfig
     from src.core.releases import Release
     from src.dashboard.own_db import StoredComparison
     from src.dashboard.rendering import Dashboard
@@ -90,7 +88,7 @@ def comparison_card(dashboard: Dashboard, account: Account, name: str) -> Compar
     if account.mode not in COMPARED_MODES:
         return ComparisonCard(message="A dry run is never compared with a backtest, because its fills are invented.")
     try:
-        release = ReleaseStore(account.releases_db).get(name)
+        release = ReleaseStore.for_mode(account.releases_db, account.mode).get(name)
     except (ReleaseError, sqlite3.Error, OSError) as exc:
         return ComparisonCard(message=f"There is no release that could be compared: {exc}")
     try:
@@ -212,13 +210,14 @@ def _paper(
         return [], None
     try:
         config = check_account(account.config_path)
-        needed, backtest_trades, first, last = _backtest_of(account, release, config)
+        rules = rules_of(config.promotion)
+        needed, backtest_trades, first, last = backtest_of(account.releases_db, release, rules)
     except _UNREADABLE as exc:
         logger.warning("The paper step of %s cannot be worked out", release.name, exc_info=True, extra=_DOMAIN)
         return [], f"How many trades paper needs cannot be worked out: {exc}"
     counts: Mapping[str, Any] = {} if good is None else good.counts
     found = progress(
-        _rules(config),
+        rules,
         needed=needed,
         backtest_trades=backtest_trades,
         first_day=first,
@@ -247,38 +246,6 @@ def _ready(found: PaperProgress) -> str:
     return f"The numbers are likely reached by {day_words(found.likely)}"
 
 
-def _rules(config: SystemConfig) -> PaperRules:
-    settings = config.promotion
-    return PaperRules(
-        settings.paper_trading_days,
-        settings.paper_months,
-        settings.paper_months_slow,
-        settings.paper_least_trades,
-        settings.paper_most_trades,
-    )
-
-
-def _backtest_of(account: Account, release: Release, config: SystemConfig) -> tuple[int, int, date, date]:
-    """Trades needed, trades of the backtest behind the release, and its first and last day."""
-    store = BacktestStore(account.releases_db)
-    run = store.run(release.run_id)
-    if run is None or run.first_day is None or run.last_day is None:
-        msg = f"the backtest behind the release, run {release.run_id}, is not there"
-        raise ValueError(msg)
-    strategy = release.form.strategy
-    if release.form.kind == "universe":
-        count = store.order_days(run.run_id, strategy)
-    else:
-        # A closing is a day on which a symbol was sold back, however many trades that took.
-        closed = Counter(
-            (row["symbol"], row["exit_day"]) for row in store.trades(run.run_id) if row["strategy"] == strategy
-        )
-        count = len(closed)
-    first, last = date.fromisoformat(run.first_day), date.fromisoformat(run.last_day)
-    needed = trades_needed(count, first, last, slow=release.form.schedule != "daily", rules=_rules(config))
-    return needed, count, first, last
-
-
 def open_differences(dashboard: Dashboard, account: Account) -> list[str]:
     """The strategies of an account that differ from their backtest, a sentence each, for the Overview."""
     if account.mode not in COMPARED_MODES:
@@ -290,7 +257,7 @@ def open_differences(dashboard: Dashboard, account: Account) -> list[str]:
     lines: list[str] = []
     for name in names:
         try:
-            release = ReleaseStore(account.releases_db).get(name)
+            release = ReleaseStore.for_mode(account.releases_db, account.mode).get(name)
             good = _newest_good(dashboard.database.comparisons(account.mode, release.release_id))
         except _UNREADABLE as exc:
             logger.debug("No comparison of %s: %s", name, exc, extra=_DOMAIN)

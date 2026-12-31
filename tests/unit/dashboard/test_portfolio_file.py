@@ -19,7 +19,7 @@ from src.dashboard.own_db import OwnDatabase
 from src.dashboard.portfolio_file import PortfolioFile, to_text
 from src.dashboard.settings import load_settings
 from tests.unit.dashboard.trading_helpers import add_order, release, sql, write_accounts
-from tests.unit.dashboard.workspace import make_databases, write_yaml
+from tests.unit.dashboard.workspace import account_config, make_databases, write_yaml
 
 
 if TYPE_CHECKING:
@@ -286,14 +286,100 @@ def test_a_full_database_of_the_dashboard_leaves_the_file(
     assert _text(account) == before
 
 
-def test_the_live_account_takes_no_release(tmp_path: Path, account: Account, database: OwnDatabase) -> None:
-    write_yaml(tmp_path / "live_portfolio.yaml", {"strategies": {}})
-    live = type(account)(**{**vars(account), "mode": "live", "portfolio_file": tmp_path / "live_portfolio.yaml"})
-    file = PortfolioFile(live, database)
-    ReleaseStore(account.releases_db).add(release("real", level="live"))
+# ── The live account ─────────────────────────────────────────────────────
 
-    with pytest.raises(ActionRefused, match="not built yet"):
-        file.add("real", 0.1, file.read().stamp, "operator")
+
+@pytest.fixture
+def live(tmp_path: Path, account: Account, database: OwnDatabase) -> PortfolioFile:
+    """The live account, in which ``real`` is in use and ``trend`` is not."""
+    (tmp_path / "config" / "portfolio_live.yaml").write_text("strategies: {}\n", encoding="utf-8")
+    storage = {
+        "portfolio_file": "config/portfolio_live.yaml",
+        "strategy_registry_db": "research/strategy_registry.sqlite",
+    }
+    write_yaml(tmp_path / "config" / "config_live.yaml", account_config("live", 8422, **storage))
+    paper = ReleaseStore(account.releases_db)
+    paper.add(release("real"))
+    ReleaseStore(account.releases_db, "live").go_live(paper.get("real"), [], None)
+    return PortfolioFile(load_settings(tmp_path / "config" / "dashboard.yaml").accounts[1], database)
+
+
+def _compared(database: OwnDatabase, trades: int, differences: int = 0) -> None:
+    missing = {"day": "2026-03-10", "symbol": "AAPL", "kind": "fill", "title": "another price", "text": "."}
+    database.save_comparison(
+        account="live",
+        strategy="real",
+        release_id="real-1",
+        first_day="2026-03-02",
+        last_day="2026-03-20",
+        bars_day="2026-03-20",
+        run_id="replay",
+        counts={"days": 15, "trades": trades},
+        differences=[missing | {"explained": False, "follows": None}] * differences,
+    )
+
+
+def test_only_what_was_promoted_to_live_is_added_there(live: PortfolioFile) -> None:
+    with pytest.raises(ActionRefused, match="trend was not promoted to live trading"):
+        live.add("trend", 0.1, live.read().stamp, "operator")
+
+    said = live.add("real", 0.4, live.read().stamp, "operator")
+    assert "a weight of 40.00%. It starts with 25% of that." in said
+    assert live.read().portfolio.strategies["real"] == PortfolioEntry(weight=0.4)
+
+
+def test_the_start_can_be_chosen_when_it_is_added(live: PortfolioFile, database: OwnDatabase) -> None:
+    said = live.add("real", 0.4, live.read().stamp, "operator", start_share=0.5, matching_trades=3)
+    assert "It starts with 50% of that." in said
+    entry = live.read().portfolio.strategies["real"]
+    assert (entry.start_share, entry.matching_trades) == (0.5, 3)
+    assert "3 matching trades" in database.config_changes(live.path)[0].what  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize("wrong", [{"start_share": 0.0}, {"start_share": 1.1}, {"matching_trades": 0}])
+def test_a_start_that_makes_no_sense(live: PortfolioFile, wrong: dict[str, float]) -> None:
+    with pytest.raises(ActionRefused):
+        live.add("real", 0.4, live.read().stamp, "operator", **wrong)  # type: ignore[arg-type]
+
+
+def test_paper_has_no_smaller_start(file: PortfolioFile) -> None:
+    with pytest.raises(ActionRefused, match="Only the live account"):
+        file.add("other", 0.1, file.read().stamp, "operator", start_share=0.5)
+
+
+def test_the_full_weight_needs_enough_matching_trades(live: PortfolioFile, database: OwnDatabase) -> None:
+    live.add("real", 0.4, live.read().stamp, "operator", matching_trades=3)
+
+    def confirm(release_id: str = "real-1", trading: dict[str, str] | None = None) -> str:
+        return live.use_full_weight(
+            "real",
+            release_id,
+            live.read().stamp,
+            "operator",
+            dashboard_db=database.path,
+            not_paused=lambda _: trading or {},
+        )
+
+    with pytest.raises(ActionRefused, match="it was not compared with its backtest yet"):
+        confirm()
+    _compared(database, trades=2)
+    with pytest.raises(ActionRefused, match="2 of 3 live trades match"):
+        confirm()
+    _compared(database, trades=5, differences=1)
+    with pytest.raises(ActionRefused, match="1 difference from the backtest has no explanation"):
+        confirm()
+    _compared(database, trades=3)
+    with pytest.raises(ActionRefused, match="It is active"):
+        confirm(trading={"real": "it is active"})
+    with pytest.raises(ActionRefused, match="another release"):
+        confirm("real-0")
+    assert live.read().portfolio.strategies["real"].full_weight_release is None
+
+    assert "its full weight from the next start" in confirm()
+    entry = live.read().portfolio.strategies["real"]
+    assert (entry.weight, entry.full_weight_release) == (0.4, "real-1")
+    with pytest.raises(ActionRefused, match="its full weight already"):
+        confirm()
 
 
 def test_an_account_without_a_portfolio_file(account: Account, database: OwnDatabase) -> None:

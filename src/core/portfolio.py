@@ -3,7 +3,7 @@
 It holds what changes in daily use. All else stays in the hand-written config
 file, which names it in ``storage.portfolio_file``. ``with_portfolio()`` puts
 its values where the rest of Atlas reads them: ``execution.strategies``,
-``capital.strategy_weights``, ``drift.strategies``, ``risk`` and ``notifications.muted_events``. A setting
+``capital.strategy_weights``, ``drift.strategies``, ``promotion.strategies``, ``risk`` and ``notifications.muted_events``. A setting
 that stands in both files is refused, because then nobody could tell which one counts.
 """
 
@@ -26,6 +26,7 @@ if TYPE_CHECKING:
 __all__: list[str] = [
     "LIMITS",
     "DriftRule",
+    "LiveStart",
     "Portfolio",
     "PortfolioEntry",
     "parse_portfolio",
@@ -65,7 +66,20 @@ class DriftRule(BaseModel):
         return self
 
 
-class PortfolioEntry(DriftRule):
+class LiveStart(BaseModel):
+    """How one strategy starts in the live account (R81). It has no meaning in another account."""
+
+    model_config = {"frozen": True, "extra": "forbid"}
+
+    start_share: float | None = Field(default=None, gt=0, le=1, strict=True, allow_inf_nan=False)
+    """The share of its weight that a new release trades at first. ``None``: ``promotion.live_start_share``."""
+    matching_trades: int | None = Field(default=None, ge=1, strict=True)
+    """Matching trades before the full weight is offered. ``None``: ``promotion.live_matching_trades``."""
+    full_weight_release: str | None = None
+    """The release that trades the full weight, as the operator confirmed. Any other one starts small."""
+
+
+class PortfolioEntry(DriftRule, LiveStart):
     """What an account decides about one release. All else about it is part of the release."""
 
     weight: float = Field(gt=0, le=1, strict=True, allow_inf_nan=False)
@@ -75,6 +89,11 @@ class PortfolioEntry(DriftRule):
     def drift_rule(self) -> dict[str, Any]:
         """Its settings for the drift check, as ``DriftConfig`` takes them."""
         return self.model_dump(include=set(DriftRule.model_fields))
+
+    @property
+    def live_start(self) -> dict[str, Any]:
+        """How it starts in the live account, as ``PromotionConfig`` takes it. Empty without a value of its own."""
+        return self.model_dump(include=set(LiveStart.model_fields), exclude_none=True)
 
 
 class Portfolio(BaseModel):
@@ -163,6 +182,8 @@ def with_portfolio(raw: dict[str, Any], portfolio: Portfolio | None = None) -> d
         "risk": dict(portfolio.risk),
         "drift": {"strategies": {name: entry.drift_rule for name, entry in portfolio.strategies.items()}},
     }
+    if starts := {name: entry.live_start for name, entry in portfolio.strategies.items() if entry.live_start}:
+        added["promotion"] = {"strategies": starts}
     if portfolio.muted_events is not None:
         added["notifications"] = {"muted_events": portfolio.muted_events}
     sections = {section: raw.get(section) or {} for section in added}

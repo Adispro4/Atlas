@@ -357,7 +357,7 @@ class IncidentKeeper:
         strategies = []
         for name in release_names(config):
             try:
-                release = ReleaseStore(account.releases_db).get(name)
+                release = ReleaseStore.for_mode(account.releases_db, account.mode).get(name)
                 market = config.execution.market_of(release.form.symbols[0])
             except (ReleaseError, IndexError, *_UNREADABLE) as exc:
                 problems.append(f"The release of {name} cannot be read: {exc}")

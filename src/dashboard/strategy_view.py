@@ -141,7 +141,7 @@ def _rules(account: Account, entry: Entry) -> tuple[str | None, list[tuple[str, 
     if entry.release is None:
         return None, []
     try:
-        form = ReleaseStore(account.releases_db).get(entry.name).form
+        form = ReleaseStore.for_mode(account.releases_db, account.mode).get(entry.name).form
     except (ReleaseError, OSError):
         return None, []  # the entry says why there is no release
     return form.schedule, [(str(key), str(value)) for key, value in form.parameters.items()]

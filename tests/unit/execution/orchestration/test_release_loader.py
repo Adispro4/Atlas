@@ -222,9 +222,49 @@ def test_a_ticker_means_one_contract(tmp_path: Path) -> None:
 def test_only_promotion_to_live_lets_a_release_trade_live(tmp_path: Path) -> None:
     _promote(tmp_path, "trend")
     store = ReleaseStore(tmp_path / "registry.sqlite")
-    store.add(replace(store.get("trend"), release_id="id-real", name="real", level="live"))
+    _promote(tmp_path, "real")
+    ReleaseStore(tmp_path / "registry.sqlite", "live").go_live(store.get("real"), [], None)
     for mode, trading in (("paper", {"trend", "real"}), ("live", {"real"})):
-        assert set(load_releases(_config(tmp_path, "trend", "real", mode=mode)).trading) == trading
+        loaded = load_releases(_config(tmp_path, "trend", "real", mode=mode))
+        assert set(loaded.trading) == trading
+    assert "is for paper trading only" in loaded.refused["trend"]
+
+
+def test_the_live_account_keeps_its_release_when_paper_gets_a_new_one(tmp_path: Path) -> None:
+    store = ReleaseStore(tmp_path / "registry.sqlite")
+    _promote(tmp_path, "trend")
+    ReleaseStore(tmp_path / "registry.sqlite", "live").go_live(store.get("trend"), [], None)
+    store.add(replace(store.get("trend"), release_id="id-newer"))
+
+    ids = {mode: load_releases(_config(tmp_path, "trend", mode=mode)).ids for mode in ("paper", "live")}
+    assert ids == {"paper": {"trend": "id-newer"}, "live": {"trend": "id-trend"}}
+
+
+@pytest.mark.parametrize(
+    ("mode", "start", "weight"),
+    [
+        ("paper", {}, 0.4),
+        ("live", {}, 0.1),
+        ("live", {"start_share": 0.5}, 0.2),
+        ("live", {"full_weight_release": "id-trend"}, 0.4),
+        ("live", {"full_weight_release": "id-older"}, 0.1),
+    ],
+)
+def test_a_release_starts_small_in_the_live_account(
+    tmp_path: Path, mode: str, start: dict[str, Any], weight: float
+) -> None:
+    """Also one that replaces a release which had its full weight. All else gets the weight that counts."""
+    _promote(tmp_path, "trend")
+    ReleaseStore(tmp_path / "registry.sqlite", "live").go_live(
+        ReleaseStore(tmp_path / "registry.sqlite").get("trend"), [], None
+    )
+    raw = _config(tmp_path, "trend", mode=mode).model_dump(mode="json")
+    raw["capital"]["strategy_weights"] = {"trend": 0.4, "missing": 0.3}
+    raw["promotion"]["strategies"] = {"trend": start} if start else {}
+
+    loaded = load_releases(SystemConfig.model_validate(raw))
+
+    assert loaded.config.capital.strategy_weights == {"trend": pytest.approx(weight), "missing": 0.3}
 
 
 def test_the_configuration_may_not_say_what_a_strategy_trades(tmp_path: Path) -> None:

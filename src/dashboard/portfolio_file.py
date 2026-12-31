@@ -23,6 +23,7 @@ from src.core.file_lock import FileLock, LockTimeoutError
 from src.core.portfolio import Portfolio, PortfolioEntry, parse_portfolio, read_portfolio
 from src.core.releases import ReleaseError, ReleaseStore, what_is_open
 from src.dashboard.actions import ActionRefused
+from src.dashboard.live_start import live_start
 from src.dashboard.portfolio_change import compare
 from src.dashboard.settings import check_account
 
@@ -31,6 +32,7 @@ if TYPE_CHECKING:
     from collections.abc import Callable, Iterable, Iterator, Mapping
     from pathlib import Path
 
+    from src.core.releases import Release
     from src.dashboard.own_db import ConfigChange, OwnDatabase
     from src.dashboard.portfolio_change import PortfolioChange
     from src.dashboard.settings import Account
@@ -58,6 +60,10 @@ _HEADER = """\
 # With "drift_action: automatic" beside the weight, Atlas halves new positions and then pauses the strategy if it
 # falls further than its backtest makes likely. Without it, Atlas only asks. "pause_at_fall_pct: 12" pauses it at 12%.
 # If a limit has room for only some of the orders of a morning, the strategies further up get it first.
+"""
+_LIVE_HEADER = """\
+# A release starts with a part of its weight, promotion.live_start_share of the config file. "start_share: 0.5" and
+# "matching_trades: 5" change this for one strategy. "full_weight_release" names the release that trades all of it.
 """
 _RISK_HEADER = "\n# Amounts are in risk.base_currency of the config file\n"
 _MUTED_HEADER = "\n# Alerts that are not sent, such as [connection_back]. All names: src/core/alerts.py\n"
@@ -109,12 +115,16 @@ class PortfolioFile:
         *,
         drift_action: str = "alert",
         pause_at_fall_pct: float | None = None,
+        start_share: float | None = None,
+        matching_trades: int | None = None,
     ) -> str:
         """Put release *name* at the end of the list. It trades from the next start on.
 
         *drift_action* and *pause_at_fall_pct* say what follows if it falls further than its backtest makes likely.
+        *start_share* and *matching_trades* are only for the live account, where it starts with a part of *weight*
+        (R81). ``None`` leaves them as the config of that account says.
         """
-        entry = _entry(weight, drift_action, pause_at_fall_pct)
+        entry = self._with_start(_entry(weight, drift_action, pause_at_fall_pct), start_share, matching_trades)
 
         def change(before: Portfolio) -> Portfolio:
             if name in before.strategies:
@@ -126,11 +136,58 @@ class PortfolioFile:
         rule, follows = _drift_words(entry)
         # As in the file, the record names only what is not the default.
         recorded = f", drift check: {rule}" if rule else ""
+        if start_share is not None:
+            recorded += f", starts with {start_share:.0%} of it"
+        if matching_trades is not None:
+            recorded += f", {matching_trades} matching trades until the full weight is offered"
         self._write(change, stamp, who, f"{name} was added with a weight of {weight:.4g}{recorded}")
+        starts = ""
+        if self._account.mode == "live":
+            share = check_account(self._account.config_path).promotion.start_share(name)
+            starts = f"It starts with {share:.0%} of that. "
         return (
-            f"{name} is in the portfolio with a weight of {weight:.2%}. It trades from the next start of Atlas. "
-            f"{follows}"
+            f"{name} is in the portfolio with a weight of {weight:.2%}. {starts}It trades from the next start of "
+            f"Atlas. {follows}"
         )
+
+    def use_full_weight(
+        self,
+        name: str,
+        release_id: str,
+        stamp: str,
+        who: str,
+        *,
+        dashboard_db: Path,
+        not_paused: Callable[[Iterable[str]], Mapping[str, str]],
+    ) -> str:
+        """Let live release *release_id* of *name* trade its full weight from the next start on (R81).
+
+        Refused until enough of its live trades match the backtest without an open
+        difference, and while it may open positions (R31).
+        """
+
+        def change(before: Portfolio) -> Portfolio:
+            entry = before.strategies.get(name)
+            if entry is None:
+                msg = f"{name} is not in the portfolio."
+                raise ActionRefused(msg)
+            release = self._check_release(name)
+            if release.release_id != release_id:
+                msg = f"{name} has another release than the one that this page showed. Look at it again."
+                raise ActionRefused(msg)
+            start = live_start(self._account, check_account(self._account.config_path, before), release, dashboard_db)
+            if start.full:
+                msg = f"{name} trades its full weight already."
+                raise ActionRefused(msg)
+            if start.missing is not None:
+                raise ActionRefused(_sentence(f"{name} keeps its smaller size: {start.missing}"))
+            if trading := not_paused([name]):
+                raise ActionRefused(" ".join(f"{one}: {_sentence(why)}" for one, why in trading.items()))
+            confirmed = entry.model_copy(update={"full_weight_release": release_id})
+            return before.model_copy(update={"strategies": {**before.strategies, name: confirmed}})
+
+        self._write(change, stamp, who, f"{name} trades its full weight with release {release_id}")
+        return f"{name} trades its full weight from the next start of Atlas. It stays paused until you resume it."
 
     def drop(self, name: str, stamp: str, who: str) -> str:
         """Take *name* out, which must hold nothing and have no order at IBKR."""
@@ -209,17 +266,35 @@ class PortfolioFile:
 
     # ── Checks ───────────────────────────────────────────────────────────
 
-    def _check_release(self, name: str) -> None:
-        """``live.py`` trades only releases of the level of its account, so nothing else is written."""
-        if self._account.mode == "live":
-            msg = "Promotion from paper to live trading is not built yet."
+    def _with_start(
+        self, entry: PortfolioEntry, start_share: float | None, matching_trades: int | None
+    ) -> PortfolioEntry:
+        """*entry* with how it starts in the live account."""
+        if start_share is None and matching_trades is None:
+            return entry
+        if self._account.mode != "live":
+            msg = "Only the live account starts a strategy with a smaller size."
             raise ActionRefused(msg)
-        store = ReleaseStore(self._account.releases_db)
+        if start_share is not None and not 0 < start_share <= 1:
+            msg = "The share at the start must be more than 0% and at most 100%."
+            raise ActionRefused(msg)
+        if matching_trades is not None and matching_trades < 1:
+            msg = "At least one live trade must match before the full weight is offered."
+            raise ActionRefused(msg)
+        return entry.model_copy(update={"start_share": start_share, "matching_trades": matching_trades})
+
+    def _check_release(self, name: str) -> Release:
+        """``live.py`` trades only what is in use in its account, so nothing else is written."""
+        store = ReleaseStore.for_mode(self._account.releases_db, self._account.mode)
         try:
             if name not in store.names():
-                msg = f"There is no release {name} in use. Promote a tested strategy first."
+                msg = (
+                    f"{name} was not promoted to live trading. Do that first."
+                    if self._account.mode == "live"
+                    else f"There is no release {name} in use. Promote a tested strategy first."
+                )
                 raise ActionRefused(msg)
-            store.get(name)  # raises if it was changed in the database
+            return store.get(name)  # raises if it was changed in the database
         except ReleaseError as exc:
             raise ActionRefused(_sentence(str(exc))) from exc
 
@@ -279,7 +354,13 @@ class PortfolioFile:
 def to_text(portfolio: Portfolio, mode: str) -> str:
     """The whole file, with its explanations."""
     strategies = {name: entry.model_dump(exclude_defaults=True) for name, entry in portfolio.strategies.items()}
-    lines = [_HEADER.format(mode=mode), _yaml({"strategies": strategies}), _RISK_HEADER, "risk:"]
+    lines = [
+        _HEADER.format(mode=mode),
+        *([_LIVE_HEADER] if mode == "live" else []),
+        _yaml({"strategies": strategies}),
+        _RISK_HEADER,
+        "risk:",
+    ]
     lines[-1] += "\n" if portfolio.risk else " {}\n"
     for name, value in portfolio.risk.items():
         setting = "  " + _yaml({name: value}).rstrip("\n")
@@ -338,6 +419,14 @@ def _change_words(change: PortfolioChange) -> str:
     for name, (old, new) in change.entries.items():
         if old.weight != new.weight:
             words.append(f"{name}: weight {old.weight:.4g} to {new.weight:.4g}")
+        if old.full_weight_release != new.full_weight_release:
+            words.append(f"{name}: full weight for release {new.full_weight_release or 'none'}")
+        for what, before, after in (
+            ("share at the start", old.start_share, new.start_share),
+            ("matching trades at the start", old.matching_trades, new.matching_trades),
+        ):
+            if before != after:
+                words.append(f"{name}: {what} {_start_value(before)} to {_start_value(after)}")
         rules = [_drift_words(entry)[0] or "only tells you" for entry in (old, new)]
         if rules[0] != rules[1]:
             words.append(f"{name}: drift check from '{rules[0]}' to '{rules[1]}'")
@@ -347,6 +436,10 @@ def _change_words(change: PortfolioChange) -> str:
     if change.muted:
         words.append("other alerts switched off")
     return ", ".join(words)
+
+
+def _start_value(value: float | None) -> str:
+    return "as in the config" if value is None else f"{value:g}"
 
 
 def _value(value: object) -> str:

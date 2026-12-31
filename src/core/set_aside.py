@@ -58,7 +58,12 @@ class SetAsideStore:
         if self.get(strategy, version) is not None:
             msg = f"version {version} of {strategy} is set aside already"
             raise ValueError(msg)
-        if releases := _releases_of(ReleaseStore(self._database), strategy):
+        in_use = {
+            name
+            for level in ("paper", "live")
+            for name in _releases_of(ReleaseStore.for_mode(self._database, level), strategy)
+        }
+        if releases := sorted(in_use):
             msg = f"{strategy} is released for trading as {', '.join(releases)}. Retire it first"
             raise ValueError(msg)
         with closing(sqlite3.connect(self._database, timeout=_TIMEOUT_SECONDS)) as connection, connection:

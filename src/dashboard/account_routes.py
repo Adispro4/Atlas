@@ -447,7 +447,7 @@ def _ask_add(dashboard: Dashboard, mode: str, fields: dict[str, str], ask: Calla
     portfolio, problem = portfolio_of(dashboard, mode)
     if portfolio is None:
         raise _problem(problem or "There is no portfolio file.")
-    release, why = release_of(ReleaseStore(process.account.releases_db), name)
+    release, why = release_of(ReleaseStore.for_mode(process.account.releases_db, process.account.mode), name)
     if release is None:
         raise _problem(why or f"There is no release {name}.")
     total = sum((Decimal(str(e.weight)) for e in portfolio.portfolio.strategies.values()), Decimal(str(weight)))
@@ -691,7 +691,7 @@ def answer_drift(
 
 def _copy_link(dashboard: Dashboard, mode: str, name: str) -> tuple[str | None, str]:
     """The builder with a copy of the strategy behind the release *name*, or why there is none."""
-    release, why = release_of(ReleaseStore(dashboard.trading[mode].account.releases_db), name)
+    release, why = release_of(ReleaseStore.for_mode(dashboard.trading[mode].account.releases_db, mode), name)
     if release is None:
         return None, f"No copy can be opened. {why}"
     try:

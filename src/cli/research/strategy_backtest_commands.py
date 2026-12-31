@@ -73,7 +73,7 @@ def _cmd_replay(args: argparse.Namespace, config: SystemConfig) -> int:
 
     def run(report: Callable[[RunEvent], None], stop_requested: Callable[[], bool]) -> None:
         storage = config.storage
-        release = ReleaseStore(Path(storage.strategy_registry_db)).get(args.name)
+        release = ReleaseStore.of(config).get(args.name)
         past = read_traded_past(
             release.name,
             release.release_id,

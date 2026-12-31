@@ -192,7 +192,7 @@ class Comparer:
         action_id: int | None = None,
     ) -> int | None:
         """Queue a replay of *name* if it is due, or if it was *asked* for. Returns the number of the job."""
-        release = ReleaseStore(account.releases_db).get(name)
+        release = ReleaseStore.for_mode(account.releases_db, account.mode).get(name)
         past = read_traded_past(
             name, release.release_id, account.state_db, account.audit_db, base_currency=config.risk.base_currency
         )
@@ -248,7 +248,7 @@ class Comparer:
             if process.account.config_path != path or len(words) < 2:  # noqa: PLR2004 - "replay" and the name
                 continue
             try:
-                release = ReleaseStore(process.account.releases_db).get(words[1])
+                release = ReleaseStore.for_mode(process.account.releases_db, process.account.mode).get(words[1])
                 newest = _newest_bar(check_account(path), release.form.symbols)
             except (*_UNREADABLE, *READ_ERRORS):
                 return None
@@ -291,7 +291,7 @@ class Comparer:
     def _compare(self, pending: _Pending, run_id: str) -> None:
         account = self._trading[pending.mode].account
         config = check_account(account.config_path)
-        release = ReleaseStore(account.releases_db).get(pending.name)
+        release = ReleaseStore.for_mode(account.releases_db, account.mode).get(pending.name)
         if release.release_id != pending.release_id:
             return  # another release took its place meanwhile, which gets a replay of its own
         past = read_traded_past(

@@ -5,6 +5,7 @@ from __future__ import annotations
 import sqlite3
 from contextlib import closing
 from datetime import UTC, datetime
+from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 import pytest
@@ -15,6 +16,7 @@ from src.backtest.promotion import promote, retire
 from src.backtest.research_path import strategy_paths
 from src.backtest.strategy_runs import StrategyRun
 from src.core.config import StressTestConfig, StressTestScenarioConfig
+from src.core.releases import ReleaseStore
 from src.core.set_aside import SetAsideStore
 from src.data.historical.metadata import MetadataIndex
 from tests.passed_steps import pass_steps
@@ -26,7 +28,6 @@ from tests.unit.strategy.built import CLOSE, above, number, side, single
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
-    from pathlib import Path
 
     from src.core.config import SystemConfig
 
@@ -320,6 +321,25 @@ def test_a_release_is_on_paper_and_a_retired_one_sets_aside(lab: PathLab) -> Non
 
     lab.define(DIP | {"size": {"type": "shares", "shares": 2}})
     assert path(lab)["state"] == "draft"
+
+
+def test_a_release_that_went_live(lab: PathLab) -> None:
+    run_id = ready(lab)
+    release = promote(lab.config(), run_id, "dip", name="dip_aaa")
+    database = Path(lab.config().storage.strategy_registry_db)
+    ReleaseStore(database, "live").go_live(release, [], None)
+
+    found = path(lab)
+
+    assert found["state"] == "live"
+    assert [(entry["level"], entry["same_form"]) for entry in found["releases"]] == [("live", True), ("paper", True)]
+    assert (states(found)["paper"], states(found)["promote_live"]) == ("done", "done")
+
+    retire(lab.config(), "dip_aaa", "only live from now on")
+    assert path(lab)["state"] == "live"
+
+    ReleaseStore(database, "live").retire("dip_aaa", "stopped")
+    assert path(lab)["state"] == "set_aside"
 
 
 def test_a_search_with_a_flag_fails_the_search_step(lab: PathLab) -> None:

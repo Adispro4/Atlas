@@ -66,7 +66,7 @@ def _resolve_universe_symbols(universe_arg: str, config: SystemConfig) -> list[s
         If a strategy or release cannot be read (exit code 1).
     """
     if universe_arg == "all":
-        store = ReleaseStore(Path(config.storage.strategy_registry_db))
+        store = ReleaseStore.of(config)
         try:
             forms = [store.get(name).form for name in config.execution.strategies]
         except ReleaseError as exc:

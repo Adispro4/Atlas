@@ -9,6 +9,8 @@
 # With "drift_action: automatic" beside the weight, Atlas halves new positions and then pauses the strategy if it
 # falls further than its backtest makes likely. Without it, Atlas only asks. "pause_at_fall_pct: 12" pauses it at 12%.
 # If a limit has room for only some of the orders of a morning, the strategies further up get it first.
+# A release starts with a part of its weight, promotion.live_start_share of the config file. "start_share: 0.5" and
+# "matching_trades: 5" change this for one strategy. "full_weight_release" names the release that trades all of it.
 strategies: {}
 
 # Amounts are in risk.base_currency of config_live.yaml

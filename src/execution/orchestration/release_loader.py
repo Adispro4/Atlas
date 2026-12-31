@@ -10,7 +10,6 @@ from __future__ import annotations
 import contextlib
 import logging
 from dataclasses import dataclass, replace
-from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from src.core.config import ExecutionConfig
@@ -52,7 +51,7 @@ class LoadedReleases:
     """The releases that trade, and what the rest of Atlas needs to know about them."""
 
     config: SystemConfig
-    """With the symbols, schedules and brackets of the releases filled in."""
+    """With the symbols, schedules and brackets of the releases filled in, and the weights that they trade."""
     trading: dict[str, TradingRelease]
     refused: dict[str, str]
     """Names in the configuration that do not trade, and why."""
@@ -121,7 +120,7 @@ def load_releases(config: SystemConfig) -> LoadedReleases:
         )
         raise ConfigurationError(msg)
 
-    store = ReleaseStore(Path(config.storage.strategy_registry_db))
+    store = ReleaseStore.of(config)
     trading: dict[str, TradingRelease] = {}
     refused: dict[str, str] = {}
     exchanges: dict[str, str] = {}
@@ -160,7 +159,23 @@ def load_releases(config: SystemConfig) -> LoadedReleases:
             }
     values |= {"strategies": single, "universe_strategies": universe}
     resolved = ExecutionConfig.model_validate(execution.model_dump() | values)
-    return LoadedReleases(config.model_copy(update={"execution": resolved}), trading, refused)
+    # The rest of Atlas knows only the weight that counts, so the smaller one at a live start is recorded like any.
+    traded = {
+        name: weight
+        for name, item in trading.items()
+        if (weight := config.traded_weight(name, item.release.release_id)) is not None
+    }
+    for name, weight in traded.items():
+        if weight != config.capital.strategy_weights[name]:
+            logger.info(
+                "Strategy '%s' starts with %.4g of its weight of %.4g",
+                name,
+                weight,
+                config.capital.strategy_weights[name],
+                extra=_DOMAIN,
+            )
+    capital = config.capital.model_copy(update={"strategy_weights": config.capital.strategy_weights | traded})
+    return LoadedReleases(config.model_copy(update={"execution": resolved, "capital": capital}), trading, refused)
 
 
 def rebuilt(item: TradingRelease) -> TradingRelease:

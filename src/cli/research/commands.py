@@ -81,6 +81,7 @@ from src.cli.research.registry_commands import (
     _cmd_set_timing,
 )
 from src.cli.research.release_commands import (
+    _cmd_go_live,
     _cmd_promote,
     _cmd_recheck,
     _cmd_retire,
@@ -145,6 +146,7 @@ __all__: list[str] = [
     "_cmd_define",
     "_cmd_download",
     "_cmd_evaluate",
+    "_cmd_go_live",
     "_cmd_ingest",
     "_cmd_monte_carlo",
     "_cmd_normalize",
@@ -536,7 +538,7 @@ def _build_parser() -> argparse.ArgumentParser:
     sb.add_argument("--json", action="store_true", help="Write each event as one JSON object per line")
     sb.add_argument("--config", type=str, default=argparse.SUPPRESS, help="Path to config.yaml")
 
-    # --- promote, recheck, replay and retire subcommands ---
+    # --- promote, recheck, replay, go-live and retire subcommands ---
     pr = subparsers.add_parser("promote", help="Let exactly what a strategy backtest tested trade on paper")
     pr.add_argument("--run", required=True, help="ID of the finished run")
     pr.add_argument("--strategy", required=True, help="Strategy of that run")
@@ -560,10 +562,20 @@ def _build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="When it has finished, delete the earlier replays of the same release",
     )
+    gl = subparsers.add_parser(
+        "go-live",
+        help="Use a release that was tested on paper in the live account, whose config --config names",
+    )
+    gl.add_argument("name", metavar="NAME")
+    gl.add_argument("--release", dest="release_id", help="ID of the release on paper that is meant")
+    gl.add_argument("--paper-config", default="config/config.yaml", help="Config of the paper account")
+    gl.add_argument("--dashboard-db", default="data/dashboard.sqlite", help="Where the dashboard keeps its findings")
+    gl.add_argument("--note", help="Kept with the release")
+    gl.add_argument("--dry-run", action="store_true", help="Only say what is missing, and write nothing")
     rt = subparsers.add_parser("retire", help="Take a release out of use")
     rt.add_argument("name", metavar="NAME")
     rt.add_argument("--reason", default="retired by the operator")
-    for command in (pr, rc, rp, rt):
+    for command in (pr, rc, rp, gl, rt):
         command.add_argument("--json", action="store_true", help="Write one JSON object per line")
         command.add_argument("--config", type=str, default=argparse.SUPPRESS, help="Path to config.yaml")
 
@@ -790,6 +802,8 @@ def main() -> None:
         sys.exit(_cmd_recheck(args, config))
     elif args.command == "replay":
         sys.exit(_cmd_replay(args, config))
+    elif args.command == "go-live":
+        sys.exit(_cmd_go_live(args, config))
     elif args.command == "retire":
         sys.exit(_cmd_retire(args, config))
     elif args.command == "monte-carlo":

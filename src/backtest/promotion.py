@@ -132,13 +132,14 @@ def examine(config: SystemConfig, run_id: str, strategy: str, *, name: str | Non
 
     Raises ``ReleaseError`` as ``promote()`` does if the name or the run cannot be used.
     """
+    _only_to_paper(config)
     name = _release_name(name, strategy)
     run = _read_run(config, run_id, strategy)
     stages = _stages(config, run)
     problems: list[str] = []
     if run.form is not None:
         store = ReleaseStore(Path(config.storage.strategy_registry_db))
-        for check in (_check_takeover, _check_groups):
+        for check in (check_takeover, check_groups):
             try:
                 check(config, store, name, run.form)
             except ReleaseError as exc:
@@ -162,6 +163,7 @@ def promote(
     A release in use under that name is replaced, and the new one takes over
     its position. Raises ``ReleaseError`` that says everything that is missing.
     """
+    _only_to_paper(config)
     name = _release_name(name, strategy)
     run = _read_run(config, run_id, strategy)
     stages = _stages(config, run)
@@ -177,8 +179,8 @@ def promote(
         raise ReleaseError(msg)
     stages.append(Stage("repeated", passed=True, value="identical", mark="identical", text="the same result again"))
     store = ReleaseStore(Path(config.storage.strategy_registry_db))
-    _check_takeover(config, store, name, run.form)
-    _check_groups(config, store, name, run.form)
+    check_takeover(config, store, name, run.form)
+    check_groups(config, store, name, run.form)
     request = run.request
     item = next(item for item in request["strategies"] if item["name"] == strategy)
     release = Release(
@@ -197,6 +199,13 @@ def promote(
     return store.get(name)
 
 
+def _only_to_paper(config: SystemConfig) -> None:
+    """The checks below look at the paper account, so its config must be the one that was given."""
+    if config.ibkr.trading_mode == "live":
+        msg = "this is the config of the live account. Promote with that of the paper account, then use go-live"
+        raise ReleaseError(msg)
+
+
 def recheck(config: SystemConfig, name: str) -> str | None:
     """Repeat the backtest of a release with today's code and settings, and save the result.
 
@@ -204,22 +213,25 @@ def recheck(config: SystemConfig, name: str) -> str | None:
     then the release may open positions again. Raises ``ReleaseError`` if the
     test cannot be repeated.
     """
-    store = ReleaseStore(Path(config.storage.strategy_registry_db))
-    release = store.get(name)
+    return recheck_form(config, ReleaseStore.of(config).get(name))
+
+
+def recheck_form(config: SystemConfig, release: Release) -> str | None:
+    """The same as ``recheck()`` for a *release* that need not be in use in the account of *config*."""
     form = release.form
     settings, code_hash = settings_today(form, config), shared_code_hash(form.source)
     try:
         difference = repeat_run(release.run_id, form.strategy, config)
     except StrategyBacktestError as exc:
-        msg = f"the backtest of {name} cannot be repeated: {exc}. Test and promote it again"
+        msg = f"the backtest of {release.name} cannot be repeated: {exc}. Test and promote it again"
         raise ReleaseError(msg) from exc
-    store.record_check(release, code_hash, settings, difference)
+    ReleaseStore.of(config).record_check(release, code_hash, settings, difference)
     return difference
 
 
 def retire(config: SystemConfig, name: str, reason: str) -> None:
     """Take a release out of use. Raises ``ReleaseError`` while the account holds something under its name."""
-    store = ReleaseStore(Path(config.storage.strategy_registry_db))
+    store = ReleaseStore.of(config)
     store.get_id(name)
     positions, orders = _open_in_account(config, name)
     if positions or orders:
@@ -530,7 +542,7 @@ def _read_run(config: SystemConfig, run_id: str, strategy: str) -> _Run:
 # ── Positions under the name ─────────────────────────────────────────────────
 
 
-def _check_takeover(config: SystemConfig, store: ReleaseStore, name: str, form: TestedForm) -> None:
+def check_takeover(config: SystemConfig, store: ReleaseStore, name: str, form: TestedForm) -> None:
     """Refuse a release that could not look after the position of the one that it replaces."""
     if name not in store.names():
         return
@@ -549,7 +561,7 @@ def _check_takeover(config: SystemConfig, store: ReleaseStore, name: str, form: 
         raise ReleaseError(msg)
 
 
-def _check_groups(config: SystemConfig, store: ReleaseStore, name: str, form: TestedForm) -> None:
+def check_groups(config: SystemConfig, store: ReleaseStore, name: str, form: TestedForm) -> None:
     """Refuse a second fund that holds the same thing.
 
     Every position belongs to a release in use, so this covers positions too.

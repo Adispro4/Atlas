@@ -107,6 +107,9 @@ promotion:  # what paper trading needs before a strategy may go live
   paper_months_slow: 6        # the same for a strategy that decides weekly or less often
   paper_least_trades: 3
   paper_most_trades: 30
+  allow_live: false           # true lets you promote a release from paper to this account. Change it only by hand
+  live_start_share: 0.25      # a new release trades this part of its weight at first
+  live_matching_trades: 10    # after so many live trades like its backtest, the full weight is offered
 
 # Structured logging configuration (LG-01 through LG-08)
 logging:

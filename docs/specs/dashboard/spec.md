@@ -831,6 +831,28 @@ All pages of an account get a row of links at the top (`parts/account_links.html
 - **Breakout entry** (section 5, after the stop entries of `docs/specs/stop-entries/spec.md`): the component `level` for strategies of one symbol. Stop-loss, target and a size by risk count from the level. The highest price to pay follows from `risk.entry_stop_limit_pct`. Not for ranked lists.
 - An entry whose level was not reached is no incident. The drift check measures its slippage from the level, or from the open if the day opened beyond it.
 
+**Design of paper and live side by side (task 31: R23, R33, R38, R72, R81).**
+
+*What exists already:* own files, port, lock, log and kill switch file per account, the check that no two share one, `allow_live_start: false`, `live.py` that refuses the other kind of IBKR account, and pages that take the account from the address.
+
+*A live release of its own.* Until now a name has one release. If a new version went to paper while the old one trades live, the live account would lose the release that looks after its position. So the live account gets its own list, `live_releases` in `strategy_registry.sqlite`: name, release, the evidence, when, and when it was retired. The release itself is not copied or changed. `ReleaseStore.of(config)` reads the list of the account whose config it gets, so `live.py`, `recheck`, `retire` and `replay` work for the live account with `--config config/config_live.yaml`. A new version on paper changes nothing in the live account until it is promoted there too.
+
+*The command* `research.py --config config/config_live.yaml go-live NAME --release ID [--paper-config FILE] [--dry-run]`. It refuses with everything that is missing:
+
+1. `promotion.allow_live: true` in the live config. The default is `false`, and only Adam changes it (R23).
+2. The release is the one in use on paper, and the one that the page showed.
+3. The criteria of step 7, from `src/core/paper_evidence.py`, which the page uses as well: trading days; complete trades that match (R93); no difference without an explanation, with a comparison that is up to date; no open incident of the strategy or of the whole paper account; the newest drift check as expected, which covers the fall, the number of trades and their cost, and no open prompt.
+4. The backtest of the release gives the same result with the settings of the live account.
+5. No second fund of the same group in the live account, and no position that the new release would not look after.
+
+A difference counts as explained if its incident was marked as solved, so that one explained case does not block a release for good.
+
+*Size at the start.* The portfolio file always holds the full weight. `live.py` itself trades `weight x promotion.live_start_share` as long as the entry does not name the release under `full_weight_release`. So each newly promoted release starts small, also one that replaces another, and a forgotten step can only make it smaller. The weight that counts is recorded with each day as before, so the comparison and the drift check need nothing new. `start_share` and `matching_trades` in the entry change both settings for one strategy.
+
+*Full weight.* When enough live trades match and no difference is open, the trading page offers it. Adam confirms while the strategy is paused, and it counts from the next start, like any change of weight. Without the evidence the page refuses.
+
+*Pages:* "Promote to live" with the criteria, the likely date and the state of both switches; the live release beside the one on paper; the start size with its progress on the trading page of the live account. Figures of the two accounts are never added together.
+
 **Design of the comparison with holding (R80).** For the days of a result: the traded symbol bought with everything at the first open and held, or the symbols of a list in equal parts, in the currency of the switch, without costs, beside cash at `backtest.cash_rate_pct`. It is worked out from the stored prices by `src/backtest/holding.py` when a run is saved, and stored with it, so that a later change of prices does not alter it.
 
 - For each strategy: its traded symbols, not those that it only reads. For the whole portfolio: each strategy's weight in the holding of that strategy, and the rest as money without interest.

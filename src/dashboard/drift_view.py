@@ -238,7 +238,7 @@ def _found(account: Account, store: ReleaseStore, name: str) -> Found:
 
 def drift_list(dashboard: Dashboard, mode: str, cache: DriftCache) -> DriftList:
     account = dashboard.trading[mode].account
-    store = ReleaseStore(account.releases_db)
+    store = ReleaseStore.for_mode(account.releases_db, account.mode)
     found = [_found(account, store, name) for name in drift_names_of(dashboard, mode)]
     rows = sorted((_list_row(mode, item) for item in found), key=lambda row: row.order)
     problems = [item.problem for item in found if item.problem]
@@ -455,7 +455,7 @@ def _overlap_cell(one: _Member, other: _Member) -> GridCell:
 
 def drift_strategy(dashboard: Dashboard, mode: str, name: str, cache: DriftCache) -> DriftStrategy:
     account = dashboard.trading[mode].account
-    found = _found(account, ReleaseStore(account.releases_db), name)
+    found = _found(account, ReleaseStore.for_mode(account.releases_db, account.mode), name)
     problems = [found.problem] if found.problem else []
     sizes: list[drift_data.SizeChange] = []
     try:
@@ -791,7 +791,7 @@ def _table(
 def series_of(dashboard: Dashboard, mode: str, name: str, cache: DriftCache) -> dict[str, object]:
     """The curve and the range by day, in percent since the start. The start is the first day, at 0."""
     account = dashboard.trading[mode].account
-    found = _found(account, ReleaseStore(account.releases_db), name)
+    found = _found(account, ReleaseStore.for_mode(account.releases_db, account.mode), name)
     empty: dict[str, object] = {"days": [], "strategy": [], "low": None, "middle": None, "high": None}
     if found.release is None or not found.measured:
         return empty

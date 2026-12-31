@@ -571,7 +571,9 @@ def _entry(name: str, before: PortfolioEntry, form: Mapping[str, str]) -> Portfo
 
     if (weight, action, fall) == (before.weight, before.drift_action, before.pause_at_fall_pct):
         return before
-    return PortfolioEntry(weight=weight, drift_action=action, pause_at_fall_pct=fall)
+    # The rest of the entry, such as how it starts in the live account, stays as it is.
+    changed = {"weight": weight, "drift_action": action, "pause_at_fall_pct": fall}
+    return PortfolioEntry.model_validate(before.model_dump() | changed)
 
 
 def _limit_value(spec: _Limit, text: str) -> Decimal | None:
@@ -750,7 +752,7 @@ def _releases_blocked(dashboard: Dashboard, mode: str, change: PortfolioChange, 
     """Releases that may open positions now and not with the new 2% limit, until they are checked again (R55)."""
     if "entry_collar_pct" not in change.limits:
         return []
-    store = ReleaseStore(dashboard.trading[mode].account.releases_db)
+    store = ReleaseStore.for_mode(dashboard.trading[mode].account.releases_db, mode)
     lines, found = [], []
     for name in asked.after.strategies:
         try:

@@ -249,7 +249,7 @@ def account_page(dashboard: Dashboard, mode: str) -> AccountPage:
     live = view.live
     holdings = read_holdings(account)
     portfolio, portfolio_note = portfolio_of(dashboard, mode)
-    store = ReleaseStore(account.releases_db)
+    store = ReleaseStore.for_mode(account.releases_db, account.mode)
     halted = _exists(account)
     running = view.running is not False
 

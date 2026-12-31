@@ -331,15 +331,13 @@ def test_the_weight_that_is_offered(weights: list[float], expected: str | None) 
 
 
 def test_releases_that_can_be_added(web: TestClient, board: Dashboard, account: Account) -> None:
-    ReleaseStore(account.releases_db).add(release("real", level="live"))
-
     text = _page(web, board)
 
     assert "Add to paper trading" in text
     assert 'name="weight" value="10"' in text
     assert "ask-add-other" in text
     assert "ask-add-trend" not in text
-    assert "ask-add-real" not in text
+    # Nothing was promoted to live, so the live account can add none of them.
     live = _page(web, board, "/trading/live")
     assert "ask-add-" not in live
 

@@ -109,7 +109,7 @@ def _releases(account: Account) -> list[str]:
     lines = []
     for name in names:
         try:
-            release = ReleaseStore(account.releases_db).get(name)
+            release = ReleaseStore.for_mode(account.releases_db, account.mode).get(name)
         except (ReleaseError, sqlite3.Error, OSError) as exc:
             lines.append(f"{name}: its release cannot be read ({type(exc).__name__})")
             continue

@@ -1,4 +1,4 @@
-"""The commands ``promote``, ``recheck`` and ``retire``: which tested strategies may trade."""
+"""The commands ``promote``, ``recheck``, ``go-live`` and ``retire``: which tested strategies may trade."""
 
 from __future__ import annotations
 
@@ -6,12 +6,15 @@ import json
 import logging
 import sqlite3
 import sys
+from dataclasses import asdict
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
+from src.backtest.live_promotion import examine_for_live, promote_to_live
 from src.backtest.promotion import promote, recheck, retire
 from src.backtest.promotion_preview import preview
 from src.cli.shared import _DOMAIN
+from src.core.config import load_and_validate_config
 from src.core.criteria import CriteriaLog
 from src.core.errors import StrategyBacktestError
 from src.core.releases import ReleaseError, ReleaseStore, why_no_entries
@@ -20,6 +23,7 @@ from src.core.releases import ReleaseError, ReleaseStore, why_no_entries
 if TYPE_CHECKING:
     import argparse
 
+    from src.backtest.live_promotion import LiveExamined
     from src.core.config import SystemConfig
 
 
@@ -91,7 +95,7 @@ def _cmd_recheck(args: argparse.Namespace, config: SystemConfig) -> int:
     Returns 0 if all of them may open positions afterwards, else 1. A dry run
     only lists them and returns 0.
     """
-    store = ReleaseStore(Path(config.storage.strategy_registry_db))
+    store = ReleaseStore.of(config)
     failed = False
     for name in args.names or store.names():
         try:
@@ -113,6 +117,91 @@ def _cmd_recheck(args: argparse.Namespace, config: SystemConfig) -> int:
             else:
                 _say(args, "identical", name, "same result as in its backtest, so it may open positions")
     return 1 if failed else 0
+
+
+def _cmd_go_live(args: argparse.Namespace, config: SystemConfig) -> int:
+    """Use a release of the paper account in the live account as well. Returns 0, or 1 if something is missing.
+
+    It starts nothing: ``live.py`` trades the release once the portfolio of
+    the live account names it and the operator has started that account.
+    """
+    paper, dashboard_db = load_and_validate_config(Path(args.paper_config)), Path(args.dashboard_db)
+    if args.dry_run:
+        return _would_go_live(args, config, paper, dashboard_db)
+    try:
+        if args.release_id is None:
+            msg = "say which release you looked at with --release. --dry-run shows it"
+            raise ReleaseError(msg)
+        release = promote_to_live(config, paper, args.name, dashboard_db, release_id=args.release_id, note=args.note)
+    except (ReleaseError, sqlite3.Error, OSError) as exc:
+        logger.error("Release %s did not go live: %s", args.name, exc, extra=_DOMAIN)
+        _say(args, "failed", args.name, f"did not go live: {exc}")
+        return 1
+    logger.warning("Release %s of %s may trade in the live account", release.release_id, release.name, extra=_DOMAIN)
+    share = config.promotion.start_share(release.name)
+    listed = release.name in config.execution.strategies
+    _say(
+        args,
+        "live",
+        release.name,
+        f"release {release.release_id} may trade in the live account from its next start, with {share:.0%} of its "
+        "weight at first. "
+        + (
+            "Its portfolio already lists it"
+            if listed
+            else "Add it with its full weight to the portfolio of that account"
+        ),
+        release_id=release.release_id,
+    )
+    return 0
+
+
+def _would_go_live(args: argparse.Namespace, live: SystemConfig, paper: SystemConfig, dashboard_db: Path) -> int:
+    """Say what is missing, and write nothing. Returns 0 if that can be said, else 1."""
+    try:
+        answer = {"ok": True} | _what_is_missing(examine_for_live(live, paper, args.name, dashboard_db), live, paper)
+    except (ReleaseError, sqlite3.Error, OSError, ValueError, KeyError, TypeError) as exc:
+        logger.warning("No preview of %s for the live account: %s", args.name, exc, extra=_DOMAIN)
+        answer = {"ok": False, "problems": [{"field": "", "text": str(exc)}]}
+    if args.json:
+        sys.stdout.write(json.dumps(answer) + "\n")
+    elif not answer["ok"]:
+        sys.stdout.write(f"{args.name}: {answer['problems'][0]['text']}\n")
+    else:
+        sys.stdout.write(f"{args.name}, release {answer['release_id']}\n")
+        for item in answer["criteria"]:
+            sys.stdout.write(f"{'passed' if item['passed'] else 'missing':8}{item['name']}: {item['text']}\n")
+        for text in answer["problems"]:
+            sys.stdout.write(f"problem {text}\n")
+        for text in answer["changed"]:
+            sys.stdout.write(f"different {text}. The repeated backtest judges it\n")
+    sys.stdout.flush()
+    return 0 if answer["ok"] else 1
+
+
+def _what_is_missing(found: LiveExamined, live: SystemConfig, paper: SystemConfig) -> dict[str, Any]:
+    """The answer of the dry run for the page."""
+    name, reached = found.release.name, found.evidence.progress
+    store = ReleaseStore.of(live)
+    replaces = store.get_id(name) if name in store.names() else None
+    return {
+        "ready": found.evidence.complete and not found.problems,
+        "name": name,
+        "strategy": found.release.form.strategy,
+        "release_id": found.release.release_id,
+        "run_id": found.release.run_id,
+        "since": found.release.created_at,
+        "criteria": [asdict(item) for item in found.evidence.criteria],
+        "likely": None if reached is None or reached.likely is None else reached.likely.isoformat(),
+        "problems": list(found.problems),
+        "changed": list(found.changed),
+        "blocked_on_paper": why_no_entries(ReleaseStore.of(paper), found.release, paper),
+        "replaces": None if replaces == found.release.release_id else replaces,
+        "enabled": live.promotion.allow_live,
+        "start_share": live.promotion.start_share(name),
+        "matching_trades": live.promotion.matching_trades(name),
+        "in_portfolio": live.capital.strategy_weights.get(name),
+    }
 
 
 def _cmd_retire(args: argparse.Namespace, config: SystemConfig) -> int:

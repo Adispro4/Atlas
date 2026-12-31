@@ -572,11 +572,12 @@ def _better(one: str, score: float | None, other: str, other_score: float | None
 
 def _trading(config: SystemConfig) -> set[str]:
     """The strategies that have a release in use."""
-    store = ReleaseStore(Path(config.storage.strategy_registry_db))
     found = set()
-    for name in store.names():
-        try:
-            found.add(store.get(name).form.strategy)
-        except ReleaseError:  # damaged, and then it does not trade
-            continue
+    for level in ("paper", "live"):
+        store = ReleaseStore.for_mode(Path(config.storage.strategy_registry_db), level)
+        for name in store.names():
+            try:
+                found.add(store.get(name).form.strategy)
+            except ReleaseError:  # damaged, and then it does not trade
+                continue
     return found

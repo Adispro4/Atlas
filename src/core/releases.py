@@ -6,6 +6,9 @@ code of Atlas that the strategy depends on, and the settings that decide its
 trades, are kept as a hash and as values. If they differ from those of today,
 the strategy opens nothing until ``research.py recheck`` has shown that its
 backtest still gives the same result.
+
+A release goes to paper first. ``research.py go-live`` puts the same release into
+use in the live account. Each account has its own release under a name.
 """
 
 from __future__ import annotations
@@ -78,7 +81,16 @@ CREATE TABLE IF NOT EXISTS release_checks (
     id INTEGER PRIMARY KEY AUTOINCREMENT, release_id TEXT NOT NULL, checked_at TEXT NOT NULL,
     code_hash TEXT NOT NULL, settings TEXT NOT NULL, identical INTEGER NOT NULL, difference TEXT
 );
+CREATE TABLE IF NOT EXISTS live_releases (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, release_id TEXT NOT NULL, stages TEXT NOT NULL,
+    note TEXT, created_at TEXT NOT NULL, retired_at TEXT, retired_reason TEXT
+);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_live_releases_active ON live_releases (name) WHERE retired_at IS NULL;
 """
+"""``strategy_releases`` holds each release, and which one is in use on paper. ``live_releases`` says which one the live
+account uses. So a new version can be on paper while the one before still trades live."""
+
+Level = Literal["paper", "live"]
 
 
 class ReleaseError(Exception):
@@ -131,7 +143,8 @@ class Release:
     run_id: str
     """The backtest behind it."""
     primary_exchange: str = ""
-    level: Literal["paper", "live"] = "paper"
+    level: Level = "paper"
+    """The kind of account that it was read for."""
     stages: Sequence[Mapping[str, Any]] = field(default_factory=list)
     """What was checked at promotion, with the values reached and the marks that applied."""
     combinations_tried: int = 1
@@ -144,13 +157,27 @@ class Release:
 
 
 class ReleaseStore:
-    """The releases in the research database. Reading creates nothing."""
+    """The releases in use on paper or in the live account, in the research database. Reading creates nothing."""
 
-    def __init__(self, database: Path) -> None:
+    def __init__(self, database: Path, level: Level = "paper") -> None:
         self._database = database
+        self.level: Level = level
+
+    @classmethod
+    def of(cls, config: SystemConfig) -> ReleaseStore:
+        """The releases of the account of *config*. A dry run uses those on paper."""
+        return cls.for_mode(Path(config.storage.strategy_registry_db), config.ibkr.trading_mode)
+
+    @classmethod
+    def for_mode(cls, database: Path, mode: str) -> ReleaseStore:
+        """The releases of an account with this trading mode."""
+        return cls(database, "live" if mode == "live" else "paper")
 
     def add(self, release: Release) -> None:
-        """Save a new release. One in use under the same name is retired in the same step."""
+        """Save a new release for paper. One in use under the same name is retired in the same step."""
+        if self.level != "paper" or release.level != "paper":
+            msg = "a new release goes to paper first"
+            raise ReleaseError(msg)
         now = datetime.now(UTC).isoformat()
         self._database.parent.mkdir(parents=True, exist_ok=True)
         with closing(sqlite3.connect(self._database, timeout=_TIMEOUT_SECONDS)) as connection:
@@ -184,22 +211,52 @@ class ReleaseStore:
                     ),
                 )
 
+    def go_live(self, release: Release, stages: Sequence[Mapping[str, Any]], note: str | None) -> None:
+        """Put a *release* of paper into use in the live account, instead of the one there under its name.
+
+        *stages* are what was checked for it. ``src/backtest/live_promotion.py`` decides whether it may.
+        """
+        now = datetime.now(UTC).isoformat()
+        with closing(sqlite3.connect(self._database, timeout=_TIMEOUT_SECONDS)) as connection:
+            connection.executescript(_TABLES)
+            with connection:
+                connection.execute(
+                    "UPDATE live_releases SET retired_at = ?, retired_reason = ? WHERE name = ? AND retired_at IS NULL",
+                    (now, f"replaced by {release.release_id}", release.name),
+                )
+                connection.execute(
+                    "INSERT INTO live_releases (name, release_id, stages, note, created_at) VALUES (?, ?, ?, ?, ?)",
+                    (release.name, release.release_id, _json(list(stages)), note, now),
+                )
+
     def names(self) -> list[str]:
         """Names of the releases in use."""
-        rows = self._read("SELECT name FROM strategy_releases WHERE retired_at IS NULL ORDER BY name")
+        rows = self._read(f"SELECT name FROM {self._in_use} WHERE retired_at IS NULL ORDER BY name")  # noqa: S608
         return [name for (name,) in rows]
+
+    @property
+    def _in_use(self) -> str:
+        """The table that says which release is in use."""
+        return "live_releases" if self.level == "live" else "strategy_releases"
 
     def get(self, name: str) -> Release:
         """The release in use under *name*. Raises ``ReleaseError`` if there is none, or if it was changed."""
+        live = self.level == "live"
         rows = self._read(
-            "SELECT release_id, name, form, run_id, primary_exchange, level, stages, combinations_tried, "
+            # Of a live release, the last checks, the note and the day are those of its step to live.
+            "SELECT r.release_id, r.name, r.form, r.run_id, r.primary_exchange, ?, l.stages, r.combinations_tried, "
+            "r.unseen_from, l.note, l.created_at, r.fingerprint FROM strategy_releases r "
+            "JOIN live_releases l ON l.release_id = r.release_id AND l.name = r.name "
+            "WHERE l.name = ? AND l.retired_at IS NULL"
+            if live
+            else "SELECT release_id, name, form, run_id, primary_exchange, level, stages, combinations_tried, "
             "unseen_from, note, created_at, fingerprint FROM strategy_releases "
             "WHERE name = ? AND retired_at IS NULL",
+            *(["live"] if live else []),
             name,
         )
         if not rows:
-            msg = f"there is no release {name}. Test the strategy, then promote it with `research.py promote`"
-            raise ReleaseError(msg)
+            raise ReleaseError(self._why_none(name))
         *values, fingerprint = rows[0]
         try:
             values[2], values[6] = TestedForm.from_json(values[2]), json.loads(values[6])
@@ -211,6 +268,14 @@ class ReleaseStore:
             msg = f"release {rows[0][0]} of {name} was changed after its promotion. Promote the strategy again"
             raise ReleaseError(msg)
         return release
+
+    def _why_none(self, name: str) -> str:
+        if self.level == "live":
+            if name in self.names():
+                return f"the live release {name} is not among the releases any more. Promote it again"
+            if name in ReleaseStore(self._database).names():
+                return f"release {name} is for paper trading only. Promote it to live first"
+        return f"there is no release {name}. Test the strategy, then promote it with `research.py promote`"
 
     def _expected(self, release_id: str) -> Expected | None:
         with closing(open_read_only(self._database)) as connection:
@@ -224,17 +289,29 @@ class ReleaseStore:
         release = self.get_id(name)
         with closing(sqlite3.connect(self._database, timeout=_TIMEOUT_SECONDS)) as connection, connection:
             connection.execute(
-                "UPDATE strategy_releases SET retired_at = ?, retired_reason = ? WHERE release_id = ?",
+                f"UPDATE {self._in_use} SET retired_at = ?, retired_reason = ? "  # noqa: S608
+                "WHERE release_id = ? AND retired_at IS NULL",
                 (datetime.now(UTC).isoformat(), reason, release),
             )
 
     def get_id(self, name: str) -> str:
         """ID of the release in use, also if the release is damaged."""
-        rows = self._read("SELECT release_id FROM strategy_releases WHERE name = ? AND retired_at IS NULL", name)
+        rows = self._read(
+            f"SELECT release_id FROM {self._in_use} WHERE name = ? AND retired_at IS NULL",  # noqa: S608
+            name,
+        )
         if not rows:
-            msg = f"there is no release {name}"
+            msg = f"there is no {'live ' if self.level == 'live' else ''}release {name}"
             raise ReleaseError(msg)
         return str(rows[0][0])
+
+    def since(self, name: str) -> str:
+        """When the release came into use, also if it is damaged."""
+        rows = self._read(
+            f"SELECT created_at FROM {self._in_use} WHERE name = ? AND retired_at IS NULL",  # noqa: S608
+            name,
+        )
+        return str(rows[0][0]) if rows else ""
 
     def record_check(
         self, release: Release, code_hash: str, settings: Mapping[str, Any], difference: str | None

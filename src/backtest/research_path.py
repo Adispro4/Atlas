@@ -303,11 +303,44 @@ def _releases(known: _Known) -> tuple[list[dict[str, Any]], dict[str, Any] | Non
         else:
             entry["same_form"] = form == known.candidate.form.to_json()
             retired.append((entry, run_id))
+    in_use = [*_live_releases(known), *in_use]
     if in_use or not retired:
         return in_use, None
     newest, _ = retired[0]
     versions = [_version_of_run(database, run_id, known.name) for _, run_id in retired]
     return [newest], newest | {"version": max(versions)}
+
+
+def _live_releases(known: _Known) -> list[dict[str, Any]]:
+    """Those that the live account uses. Whether they may open positions there depends on its own config."""
+    store = ReleaseStore(Path(known.config.storage.strategy_registry_db), "live")
+    found = []
+    for name in store.names():
+        try:
+            release = store.get(name)
+        except ReleaseError as exc:
+            if name != known.name:
+                continue
+            problem: str | None = str(exc)
+            release_id, since, same_form = store.get_id(name), store.since(name), False
+        else:
+            if release.form.strategy != known.name:
+                continue
+            same_form = release.form.fingerprint == known.candidate.form.fingerprint
+            release_id, since, problem = release.release_id, release.created_at, None
+        found.append(
+            {
+                "name": name,
+                "id": release_id,
+                "level": "live",
+                "since": since,
+                "same_form": same_form,
+                "no_entries": problem,
+                "retired_at": None,
+                "retired_reason": None,
+            }
+        )
+    return found
 
 
 def _version_of_run(database: Path, run_id: str, strategy: str) -> int:

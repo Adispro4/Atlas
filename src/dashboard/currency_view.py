@@ -219,7 +219,7 @@ def _symbols(
     account: Account, weights: dict[str, Decimal], positions: Positions
 ) -> tuple[dict[str, set[str]], list[str]]:
     """What each strategy trades: the symbols of its release, and what it holds."""
-    store = ReleaseStore(account.releases_db)
+    store = ReleaseStore.for_mode(account.releases_db, account.mode)
     found: dict[str, set[str]] = {}
     problems = []
     for name in dict.fromkeys([*weights, *(position.strategy for position in positions.held or ())]):

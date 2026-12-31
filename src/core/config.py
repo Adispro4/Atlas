@@ -24,7 +24,7 @@ from src.core.contracts import EquityContract
 from src.core.errors import ConfigurationError
 from src.core.markets import LONDON, MARKETS, US, Market
 from src.core.order_rules import StopEntryRule
-from src.core.portfolio import DriftRule, with_portfolio
+from src.core.portfolio import DriftRule, LiveStart, with_portfolio
 from src.core.precision import to_execution_decimal
 
 
@@ -435,7 +435,7 @@ class StrategyConfig(BaseModel):
 
 
 class PromotionConfig(BaseModel):
-    """What the paper step needs before a strategy may go live (R72, R93).
+    """What the paper step needs before a strategy may go live, and how it starts there (R23, R72, R81, R93).
 
     These settings belong to no release, so a change makes none count as changed.
     """
@@ -452,6 +452,15 @@ class PromotionConfig(BaseModel):
     """Paper never needs fewer trades than this."""
     paper_most_trades: int = Field(default=30, ge=1)
     """Paper never needs more trades than this."""
+    allow_live: bool = False
+    """Whether a release may go live at all. Only the config of the live account counts, and only the operator
+    changes it by hand."""
+    live_start_share: float = Field(default=0.25, gt=0, le=1)
+    """The share of its weight that a release trades at first in the live account."""
+    live_matching_trades: int = Field(default=10, ge=1)
+    """Live trades that must match the backtest before the full weight is offered."""
+    strategies: dict[str, LiveStart] = Field(default_factory=dict)
+    """Comes from the portfolio file."""
 
     @model_validator(mode="after")
     def _bounds_in_order(self) -> "PromotionConfig":
@@ -459,6 +468,21 @@ class PromotionConfig(BaseModel):
             msg = "promotion.paper_most_trades must be at least promotion.paper_least_trades"
             raise ValueError(msg)
         return self
+
+    def start_share(self, name: str) -> float:
+        """The share of its weight with which a release of this name starts in the live account."""
+        own = self.strategies.get(name)
+        return self.live_start_share if own is None or own.start_share is None else own.start_share
+
+    def matching_trades(self, name: str) -> int:
+        """The live trades that must match before the full weight of this name is offered."""
+        own = self.strategies.get(name)
+        return self.live_matching_trades if own is None or own.matching_trades is None else own.matching_trades
+
+    def full_weight(self, name: str, release_id: str) -> bool:
+        """Whether the operator confirmed the full weight for exactly this release."""
+        own = self.strategies.get(name)
+        return own is not None and own.full_weight_release == release_id
 
 
 class DriftConfig(BaseModel):
@@ -1212,6 +1236,26 @@ class SystemConfig(BaseModel):
                     key,
                     extra={"domain": "[SYSTEM.CORE]"},
                 )
+        return self
+
+    def traded_weight(self, name: str, release_id: str) -> float | None:
+        """The weight that a release trades, which is smaller at the start in the live account (R81).
+
+        ``None`` if the configuration gives it no weight.
+        """
+        weight = self.capital.strategy_weights.get(name)
+        if weight is None or self.ibkr.trading_mode != "live" or self.promotion.full_weight(name, release_id):
+            return weight
+        return weight * self.promotion.start_share(name)
+
+    @model_validator(mode="after")
+    def _live_start_only_when_live(self) -> "SystemConfig":
+        if self.promotion.strategies and self.ibkr.trading_mode != "live":
+            msg = (
+                f"start_share, matching_trades and full_weight_release of {', '.join(self.promotion.strategies)} "
+                "have an effect only in the live account. Remove them"
+            )
+            raise ValueError(msg)
         return self
 
     @model_validator(mode="after")
