@@ -80,7 +80,7 @@ IDEALPRO as `MIDPOINT` bars, free of charge and without the 15 minutes of delay.
   [do not support auction orders](https://www.interactivebrokers.co.uk/support/faq/content/limitations-paper-trading-account-35807733),
   so this says nothing about a live account.
 - **Paper TWS fills London orders badly without live data.** Sells of CSPX 1% to 5% below the market did not fill in 37
-  minutes, nor did a market order in 5, while buyers were bidding all the time. A VUAG sell filled after 26 seconds,
+  minutes, and a market order took 14 and a half, while buyers were bidding all the time. A VUAG sell filled after 26 seconds,
   after two others had waited a minute each. IBKR names a missing live subscription as one reason for
   [delays on paper](https://www.interactivebrokers.co.uk/support/faq/content/there-delays-paper-trading-execution-730713281).
 - For a sell 5% below the market IBKR sent code 2161: it first caps such a limit about 2% from the market.
