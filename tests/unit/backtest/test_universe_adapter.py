@@ -562,3 +562,18 @@ class TestSimulationIntegration:
         #   total_rebalance_count >= 2, floor(2*0.5)=1 → 1>1 is False → continues
         # If we get a result with executed rebalances > 1, the fix is working.
         assert len(result.rebalance_dates) >= 2, "Simulation should not have aborted on 1 early failure"
+
+
+def test_a_target_with_entry_stop_prices_ends_the_run_with_an_error() -> None:
+    """R19: the adapter cannot wait for a level, and must not buy without one."""
+
+    class Breakout(_StubUniverseStrategy):
+        def generate_portfolio(self, universe_data: dict) -> PortfolioTarget:
+            return PortfolioTarget(
+                positions=self._target_weights, confidence=0.9, metadata={}, entry_stop_prices={"AAA": 101.0}
+            )
+
+    adapter, _, _, start, end = TestSimulationIntegration()._make_adapter()
+
+    with pytest.raises(ValueError, match=r"'test_sim'.*research\.py strategy-backtest"):
+        adapter.run(Breakout({"AAA": 0.5}), "STK", start, end)

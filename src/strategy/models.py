@@ -239,12 +239,12 @@ class PortfolioTarget(BaseModel):
         return self
 
     def with_positions(self, positions: dict[str, float]) -> "PortfolioTarget":
-        """The same target for other weights. Entry stop prices of symbols that are left out go too."""
+        """The same target for other weights. Prices of symbols that are left out go too."""
         return PortfolioTarget(
             positions=positions,
             confidence=self.confidence,
             metadata=self.metadata,
-            limit_prices=self.limit_prices,
+            limit_prices={symbol: price for symbol, price in self.limit_prices.items() if symbol in positions},
             entry_stop_prices={
                 symbol: price for symbol, price in self.entry_stop_prices.items() if symbol in positions
             },

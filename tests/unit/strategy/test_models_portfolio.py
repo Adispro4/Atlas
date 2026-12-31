@@ -178,3 +178,39 @@ def test_portfolio_target_dict_is_typed_dict() -> None:
     """PortfolioTargetDict is a TypedDict (static typing companion)."""
     d: PortfolioTargetDict = {"positions": {"AAPL": 0.5}, "confidence": 0.8, "metadata": {}}
     assert d["positions"] == {"AAPL": 0.5}
+
+
+# ── Entry stop prices ────────────────────────────────────────────────────────
+
+
+def _breakout(**prices: dict[str, float]) -> PortfolioTarget:
+    return PortfolioTarget(positions={"AAA": 0.4, "BBB": 0.3}, confidence=0.9, metadata={"a": 1}, **prices)
+
+
+def test_a_limit_at_the_entry_stop_is_accepted() -> None:
+    target = _breakout(entry_stop_prices={"AAA": 100.0}, limit_prices={"AAA": 100.0})
+    assert target.entry_stop_prices == {"AAA": 100.0}
+
+
+@pytest.mark.parametrize(
+    ("prices", "message"),
+    [
+        ({"entry_stop_prices": {"CCC": 100.0}}, "not in the target"),
+        ({"entry_stop_prices": {"AAA": 0.0}}, "positive and finite"),
+        ({"entry_stop_prices": {"AAA": -1.0}}, "positive and finite"),
+        ({"entry_stop_prices": {"AAA": float("nan")}}, "positive and finite"),
+        ({"entry_stop_prices": {"AAA": float("inf")}}, "positive and finite"),
+        ({"entry_stop_prices": {"AAA": 100.0}, "limit_prices": {"AAA": 99.99}}, "below its entry stop"),
+    ],
+)
+def test_bad_entry_stop_prices_are_refused(prices: dict[str, dict[str, float]], message: str) -> None:
+    with pytest.raises(ValidationError, match=message):
+        _breakout(**prices)
+
+
+def test_other_weights_keep_only_the_prices_of_positions_that_stay() -> None:
+    target = _breakout(entry_stop_prices={"AAA": 100.0, "BBB": 50.0}, limit_prices={"AAA": 101.0, "BBB": 51.0})
+    kept = target.with_positions({"AAA": 0.2})
+    assert (kept.positions, kept.entry_stop_prices) == ({"AAA": 0.2}, {"AAA": 100.0})
+    assert kept.limit_prices == {"AAA": 101.0}
+    assert (kept.confidence, kept.metadata) == (0.9, {"a": 1})

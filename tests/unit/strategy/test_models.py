@@ -321,3 +321,26 @@ class TestModuleAll:
         from src.strategy import models as m
 
         assert m.__all__ == sorted(m.__all__)
+
+
+# ── Entry stop price ─────────────────────────────────────────────────────────
+
+
+@pytest.mark.parametrize(("side", "limit"), [(1, None), (1, 100.0), (1, 102.0), (-1, None), (-1, 100.0), (-1, 98.0)])
+def test_an_entry_stop_with_a_limit_at_or_beyond_it(side: int, limit: float | None) -> None:
+    metadata = _valid_metadata(entry_stop_price=100.0, limit_price=limit)
+    assert SignalOutput.model_validate(_valid_signal(signal=side, metadata=metadata)).metadata.limit_price == limit
+
+
+@pytest.mark.parametrize(("side", "limit"), [(1, 99.99), (-1, 100.01)])
+def test_a_limit_better_than_the_entry_stop_is_refused(side: int, limit: float) -> None:
+    metadata = _valid_metadata(entry_stop_price=100.0, limit_price=limit)
+    with pytest.raises(ValidationError, match="better than entry_stop_price"):
+        SignalOutput.model_validate(_valid_signal(signal=side, metadata=metadata))
+
+
+@pytest.mark.parametrize("name", ["entry_stop_price", "limit_price"])
+@pytest.mark.parametrize("price", [0.0, -1.0, float("nan"), float("inf")])
+def test_an_entry_price_that_is_not_positive_and_finite_is_refused(name: str, price: float) -> None:
+    with pytest.raises(ValidationError, match=name):
+        SignalMetadata.model_validate(_valid_metadata(**{name: price}))

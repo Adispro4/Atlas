@@ -190,3 +190,39 @@ def test_an_unknown_age_does_not_disturb_the_calendar() -> None:
         asyncio.run(schedule.refresh())
         assert schedule.last_session == date(2026, 12, 28)
         assert asyncio.run(schedule.sessions_held(date(2026, 12, 28))) == 1
+
+
+@pytest.mark.parametrize(
+    ("day", "expected"),
+    [
+        (date(2026, 9, 11), date(2026, 9, 8)),  # Monday was a holiday, so Tuesday was the run
+        (date(2026, 9, 8), date(2026, 8, 31)),  # the run day itself looks a week back
+        (date(2026, 9, 1), date(2026, 8, 31)),  # the day after the run
+    ],
+)
+def test_the_last_weekly_run(day: date, expected: date) -> None:
+    schedule = _schedule(date(2026, 9, 7))
+    with time_machine.travel("2026-09-14T14:00:00Z", tick=False):
+        asyncio.run(schedule.refresh())
+        assert schedule.last_weekly_run(day) == expected
+
+
+def test_a_calendar_that_does_not_reach_back_gives_no_weekly_run() -> None:
+    schedule = _schedule()
+    assert schedule.last_weekly_run(date(2026, 12, 29)) is None  # nothing read yet
+    with time_machine.travel("2026-12-29T14:00:00Z", tick=False):
+        asyncio.run(schedule.refresh())
+        assert schedule.last_weekly_run(date(2026, 11, 1)) is None  # before the first known session
+
+
+def test_the_sessions_since_a_day() -> None:
+    schedule = _schedule(date(2026, 12, 25))
+    with time_machine.travel("2026-12-29T14:00:00Z", tick=False):
+        asyncio.run(schedule.refresh())
+        assert schedule.sessions_since(date(2026, 12, 23)) == [
+            date(2026, 12, 23),
+            date(2026, 12, 24),
+            date(2026, 12, 28),
+        ]
+        assert schedule.sessions_since(date(2026, 12, 25)) == [date(2026, 12, 28)]
+        assert schedule.sessions_since(date(2026, 12, 29)) == []  # today is not completed

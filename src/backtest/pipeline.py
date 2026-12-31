@@ -1208,6 +1208,12 @@ class ResearchPipeline:
         # ── 4. Generate signals ──────────────────────────────────────────
         signal_dict = strategy_instance.generate_signals(df)
         signal_value = signal_dict.get("signal", 0)
+        if (signal_dict.get("metadata") or {}).get("entry_stop_price") is not None:
+            msg = (
+                f"{strategy_class.__name__} gives an entry_stop_price, and the close-fill run cannot simulate stop "
+                "entries. Use 'research.py strategy-backtest' instead."
+            )
+            raise PipelineExecutionError(msg)
 
         # Build boolean entry/exit arrays from the signal series
         close_arr = df["close"].values.astype(np.float64)

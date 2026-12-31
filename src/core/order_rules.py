@@ -33,6 +33,7 @@ __all__: list[str] = [
     "extends_position",
     "is_due",
     "largest_size",
+    "last_weekly_run",
     "new_sessions",
     "price_is_acceptable",
     "sessions_held",
@@ -224,6 +225,19 @@ def is_due(frequency: str, day: date, *, weekly_day: int, past_sessions: Collect
     weekly_first = day - timedelta(days=day.weekday() - weekly_day)
     first = weekly_first if frequency == "weekly" else day.replace(day=1)
     return first <= day and not any(first <= session < day for session in past_sessions)
+
+
+def last_weekly_run(day: date, *, weekly_day: int, past_sessions: Collection[date]) -> date | None:
+    """The newest of *past_sessions* before *day* on which weekly strategies ran, if they reach back that far."""
+    before = sorted(session for session in past_sessions if session < day)
+    return next(
+        (
+            session
+            for session in reversed(before)
+            if is_due("weekly", session, weekly_day=weekly_day, past_sessions=before)
+        ),
+        None,
+    )
 
 
 def new_sessions(frequency: str, day: date, *, weekly_day: int, past_sessions: Collection[date]) -> list[date]:

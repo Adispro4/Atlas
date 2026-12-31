@@ -3678,3 +3678,34 @@ class TestZiplineRunWithSameClose:
 
         # If we get here, the method completed — it did not raise or abort.
         # The actual run() would continue after this call.
+
+
+@pytest.mark.parametrize("signal", [1, -1, 0])
+def test_a_stop_entry_ends_the_run_with_an_error(signal: int) -> None:
+    """R19: the engine cannot wait for a level, and must not buy without one."""
+    strategy = MagicMock()
+    strategy.min_warmup_bars = 1
+    strategy.generate_signals.return_value = {
+        "signal": signal,
+        "confidence": 0.8,
+        "target_position_size": 100.0,
+        "metadata": {"stop_loss_price": 95.0, "take_profit_price": 110.0, "entry_stop_price": 101.0},
+    }
+    signal_cache: dict[str, list[int]] = {"breakout": []}
+
+    with (
+        patch.dict("sys.modules", {"zipline": MagicMock(), "zipline.api": MagicMock()}),
+        pytest.raises(ValueError, match=r"'breakout'.*research\.py strategy-backtest"),
+    ):
+        _process_strategy_bar(
+            strategy=strategy,
+            name="breakout",
+            weight=1.0,
+            sym="AAPL",
+            data=MagicMock(),
+            portfolio_value=100_000.0,
+            warmup_count=1,
+            state={"signal_cache": signal_cache, "per_strategy_equity": {"breakout": []}},
+        )
+
+    assert signal_cache["breakout"] == []
