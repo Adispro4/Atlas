@@ -89,7 +89,7 @@ from src.cli.research.universe_commands import (
 )
 
 # Re-export the shared formatters so old ``from commands import _fmt_*`` works.
-from src.cli.shared import _fmt_float, _fmt_int, _fmt_pct
+from src.cli.shared import _Default, _fmt_float, _fmt_int, _fmt_pct
 from src.core.config import SystemConfig, load_and_validate_config, resolve_config_path  # noqa: F401
 from src.core.logging import configure_logging
 
@@ -180,8 +180,8 @@ def _build_parser() -> argparse.ArgumentParser:
     dl.add_argument("--start", required=True, type=str, help="Start date (YYYYMMDD)")
     dl.add_argument("--end", default=None, type=str, help="End date (YYYYMMDD, default: today)")
     dl.add_argument("--sec-type", default="STK", choices=["STK", "OPT", "FUT"], help="Security type (default: STK)")
-    dl.add_argument("--exchange", default="SMART", type=str, help="Exchange (default: SMART)")
-    dl.add_argument("--currency", default="USD", type=str, help="Currency (default: USD)")
+    dl.add_argument("--exchange", default=_Default("SMART"), help="Exchange (default: that of the listing, else SMART)")
+    dl.add_argument("--currency", default=_Default("USD"), help="Currency (default: that of the listing, else USD)")
 
     # --- rates subcommand ---
     rates = subparsers.add_parser("rates", help="Download daily exchange rates from IBKR and keep them up to date")
@@ -437,7 +437,7 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     sb.add_argument("--start", type=str, help="First day to trade (YYYYMMDD)")
     sb.add_argument("--end", type=str, help="Last day (YYYYMMDD, default: newest stored bar)")
-    sb.add_argument("--initial-equity", type=float, help="In GBP (default: risk.initial_equity_usd converted)")
+    sb.add_argument("--initial-equity", type=float, help="In the base currency (default: risk.initial_equity)")
     sb.add_argument("--label", type=str, help="Name of the run")
     sb.add_argument("--json", action="store_true", help="Write each event as one JSON object per line")
     sb.add_argument("--config", type=str, default=argparse.SUPPRESS, help="Path to config.yaml")
@@ -572,8 +572,10 @@ def _build_parser() -> argparse.ArgumentParser:
     ing.add_argument("--symbol", required=True, type=str, help="Target symbol name")
     ing.add_argument("--bar-size", required=True, type=str, help="Bar size string (e.g. '1 day', '5 mins')")
     ing.add_argument("--sec-type", default="STK", type=str, help="Security type (default: STK)")
-    ing.add_argument("--exchange", default="SMART", type=str, help="Exchange (default: SMART)")
-    ing.add_argument("--currency", default="USD", type=str, help="Currency (default: USD)")
+    ing.add_argument(
+        "--exchange", default=_Default("SMART"), help="Exchange (default: that of the listing, else SMART)"
+    )
+    ing.add_argument("--currency", default=_Default("USD"), help="Currency (default: that of the listing, else USD)")
     ing.add_argument("--timezone", default=None, type=str, help="IANA timezone for naive timestamps")
     ing.add_argument("--delimiter", default=None, type=str, help="Single character or 'auto'")
     ing.add_argument("--source-label", default=None, type=str, help="Optional provenance label (max 128 chars)")

@@ -14,6 +14,7 @@ from hypothesis import strategies as st
 from pydantic import ValidationError
 
 from src.core.config import (
+    BacktestConfig,
     IBKRConfig,
     MonitoringConfig,
     PipelineConfig,
@@ -1674,3 +1675,20 @@ class TestRankingConfigValidation:
         assert cfg.ranking.cross_strategy_enabled is True
         assert cfg.ranking.weights["momentum"] == 0.5
         assert cfg.ranking.strategy_priority == ["alpha", "beta"]
+
+
+# ── London costs ─────────────────────────────────────────────────────────
+
+
+def test_london_costs_default_to_the_fixed_prices_of_ibkr() -> None:
+    costs = BacktestConfig().london_costs
+    assert {currency: (c.model, c.rate, c.minimum, c.maximum_pct) for currency, c in costs.items()} == {
+        "GBP": ("basis_points", 5.0, 3.0, 0.0),
+        "USD": ("basis_points", 5.0, 4.0, 0.0),
+    }
+
+
+@pytest.mark.parametrize("currencies", [["GBP"], ["GBP", "USD", "EUR"]], ids=["one-missing", "one-too-many"])
+def test_london_costs_name_gbp_and_usd(currencies: list[str]) -> None:
+    with pytest.raises(ValidationError, match="london_costs"):
+        BacktestConfig.model_validate({"london_costs": {currency: {} for currency in currencies}})

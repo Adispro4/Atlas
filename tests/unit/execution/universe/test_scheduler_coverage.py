@@ -19,6 +19,7 @@ from typing import Any
 from unittest.mock import AsyncMock, MagicMock
 from zoneinfo import ZoneInfo
 
+from src.core.markets import US
 from src.execution.orders.execution import VirtualPosition
 from src.execution.universe.universe_scheduler import (
     EODRefreshTask,
@@ -89,8 +90,6 @@ def _make_strat(
 
 def _make_scheduler(
     *,
-    deadline_et: str = "15:55",
-    daily_wake_time_et: str = "15:30",
     weekly_rebalance_day: int = 0,
     signal_ranker: Any = None,
     notifier: Any = None,
@@ -99,8 +98,7 @@ def _make_scheduler(
     ctx = MagicMock()
     ctx.config.execution.universe_strategies = []
     ctx.config.execution.universe_bracket_overrides = {}
-    ctx.config.execution.daily_wake_time_et = daily_wake_time_et
-    ctx.config.execution.order_submission_deadline_et = deadline_et
+    ctx.config.execution.market_of.return_value = US
     ctx.config.execution.min_fresh_data_pct = 90.0
     ctx.config.execution.weekly_rebalance_day = weekly_rebalance_day
     ctx.config.backtest.universe_computation_timeout_sec = 10
@@ -127,6 +125,7 @@ def _make_scheduler(
     sp.write_risk_event = MagicMock()
 
     return UniverseRebalanceScheduler(
+        rates=MagicMock(to_base=MagicMock(return_value=Decimal(1))),
         context=ctx,
         execution_manager=em,
         state_persistence=sp,
@@ -189,7 +188,7 @@ class TestDeltaReversalLongToShort:
         pos = {"AAPL": _make_position("AAPL", Decimal("200"))}
         prices = {"AAPL": 150.0}
         equity = Decimal("100000")
-        result = _DeltaComputationEngine.compute(target, prices, equity, pos, "rb-rev")
+        result = _DeltaComputationEngine.compute(target, prices, equity, pos, "rb-rev", rates={})
         assert len(result) == 1
         assert result[0].action == "SELL"
         assert result[0].quantity == Decimal("200")
@@ -199,7 +198,9 @@ class TestDeltaWeightedMissingPrice:
     """Weighted delta with missing snapshot price returns None."""
 
     def test_missing_price_skipped(self) -> None:
-        result = _DeltaComputationEngine._compute_weighted_delta("AAPL", 0.5, {}, Decimal("100000"), {}, "rb-1")
+        result = _DeltaComputationEngine._compute_weighted_delta(
+            "AAPL", 0.5, {}, Decimal("100000"), {}, "rb-1", Decimal(1)
+        )
         assert result is None
 
 
@@ -208,13 +209,13 @@ class TestDeltaNonPositivePrice:
 
     def test_zero_price_skipped(self) -> None:
         result = _DeltaComputationEngine._compute_weighted_delta(
-            "AAPL", 0.5, {"AAPL": 0.0}, Decimal("100000"), {}, "rb-1"
+            "AAPL", 0.5, {"AAPL": 0.0}, Decimal("100000"), {}, "rb-1", Decimal(1)
         )
         assert result is None
 
     def test_negative_price_skipped(self) -> None:
         result = _DeltaComputationEngine._compute_weighted_delta(
-            "AAPL", 0.5, {"AAPL": -10.0}, Decimal("100000"), {}, "rb-1"
+            "AAPL", 0.5, {"AAPL": -10.0}, Decimal("100000"), {}, "rb-1", Decimal(1)
         )
         assert result is None
 
@@ -224,12 +225,12 @@ class TestDeltaZeroEquityAborts:
 
     def test_zero_equity(self) -> None:
         target = _make_target({"AAPL": 0.5})
-        result = _DeltaComputationEngine.compute(target, {"AAPL": 150.0}, Decimal("0"), {}, "rb-1")
+        result = _DeltaComputationEngine.compute(target, {"AAPL": 150.0}, Decimal("0"), {}, "rb-1", rates={})
         assert result == []
 
     def test_negative_equity(self) -> None:
         target = _make_target({"AAPL": 0.5})
-        result = _DeltaComputationEngine.compute(target, {"AAPL": 150.0}, Decimal("-1000"), {}, "rb-1")
+        result = _DeltaComputationEngine.compute(target, {"AAPL": 150.0}, Decimal("-1000"), {}, "rb-1", rates={})
         assert result == []
 
 
@@ -244,7 +245,7 @@ class TestDeltaUnmatchedLedgerPositions:
         }
         prices = {"AAPL": 150.0, "MSFT": 300.0}
         equity = Decimal("100000")
-        result = _DeltaComputationEngine.compute(target, prices, equity, pos, "rb-unmatched")
+        result = _DeltaComputationEngine.compute(target, prices, equity, pos, "rb-unmatched", rates={})
         # Should have SELL for MSFT (unmatched)
         msft_orders = [o for o in result if o.symbol == "MSFT"]
         assert len(msft_orders) == 1
@@ -260,7 +261,7 @@ class TestDeltaSellBeforeBuy:
         pos = {"MSFT": _make_position("MSFT", Decimal("50"))}
         prices = {"AAPL": 150.0, "MSFT": 300.0}
         equity = Decimal("100000")
-        result = _DeltaComputationEngine.compute(target, prices, equity, pos, "rb-order")
+        result = _DeltaComputationEngine.compute(target, prices, equity, pos, "rb-order", rates={})
         if len(result) >= 2:
             sell_indices = [i for i, o in enumerate(result) if o.action == "SELL"]
             buy_indices = [i for i, o in enumerate(result) if o.action == "BUY"]
@@ -273,7 +274,7 @@ class TestDeltaZeroWeightNoPosition:
 
     def test_zero_weight_no_position_skipped(self) -> None:
         target = _make_target({"AAPL": 0.0})
-        result = _DeltaComputationEngine.compute(target, {"AAPL": 150.0}, Decimal("100000"), {}, "rb-1")
+        result = _DeltaComputationEngine.compute(target, {"AAPL": 150.0}, Decimal("100000"), {}, "rb-1", rates={})
         assert result == []
 
 

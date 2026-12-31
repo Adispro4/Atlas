@@ -21,6 +21,7 @@ if TYPE_CHECKING:
 _CONFIGS = Path(__file__).resolve().parents[2] / "config"
 
 STATE_TABLES = {
+    "exchange_rates",
     "order_id_state",
     "risk_events",
     "schema_version",
@@ -30,6 +31,7 @@ STATE_TABLES = {
     "strategy_trades",
 }
 AUDIT_TABLES = {
+    "currency_exposure",
     "order_audit",
     "portfolio_equity",
     "schema_version",

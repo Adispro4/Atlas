@@ -35,6 +35,7 @@ from src.core.errors import IBKRConnectionError, StateError, StateTransitionErro
 from src.execution.state._position_utils import (
     build_contract_identity,
     compute_net_virtual_positions,
+    identity_by_symbol,
     newest_positions,
     validate_position_event,
 )
@@ -483,11 +484,8 @@ class BootReconciler:
         """
         # Build symbol→identity lookup from cached physical data if not provided
         if physical_identity_map is None:
-            physical_identity_map = {}
-            for identity in getattr(self, "_last_physical_positions", {}):
-                symbol = identity[0]
-                if symbol not in physical_identity_map:
-                    physical_identity_map[symbol] = identity
+            physical = getattr(self, "_last_physical_positions", {})
+            physical_identity_map = identity_by_symbol(physical, self._ledger.currency_of)
 
         return compute_net_virtual_positions(self._ledger, physical_identity_map)
 
@@ -770,7 +768,7 @@ class BootReconciler:
         self._check_kill_switch()
         for event in await self._request_executions():
             if event.get("type") == "commission_report":
-                self._execution_manager.apply_commission(event["exec_id"], event["commission"])
+                self._execution_manager.apply_commission(event["exec_id"], event["commission"], event["currency"])
             elif event.get("type") == "exec_details" and self._validate_exec_details_event(event):
                 self._apply_execution(event)
         await self._catch_up()
@@ -867,7 +865,7 @@ class BootReconciler:
 
         physical = newest_positions(events)
         # The broker's identity of each symbol, so that virtual keys can match it
-        physical_identity_by_symbol = {identity[0]: identity for identity in physical}
+        physical_identity_by_symbol = identity_by_symbol(physical, self._ledger.currency_of)
 
         # Compute virtual side — pass physical identity map so virtual keys
         # use broker-reported (secType, exchange, currency) instead of defaults
@@ -984,6 +982,17 @@ class BootReconciler:
         for disc in discrepancies:
             symbol = disc.contract_identity[0]
 
+            if disc.contract_identity[3] != self._ledger.currency_of(symbol):
+                # Another listing of this ticker, which Atlas cannot value or close. The verification then fails.
+                logger.critical(
+                    "Cannot adopt the position in %s in %s: Atlas trades it in %s",
+                    symbol,
+                    disc.contract_identity[3],
+                    self._ledger.currency_of(symbol),
+                    extra=_DOMAIN_ORDER,
+                )
+                continue
+
             if disc.discrepancy_type == "broker_extra":
                 # Assign to orphan strategy
                 now = datetime.now(UTC)
@@ -1000,8 +1009,7 @@ class BootReconciler:
                     realized_pnl=Decimal("0"),
                     close_reason=None,
                 )
-                self._ledger.restore_position(orphan_pos)
-                self._state_persistence.persist_position(orphan_pos)
+                self._state_persistence.persist_position(self._ledger.restore_position(orphan_pos))
                 logger.warning(
                     "Adopted broker-extra position: symbol=%s qty=%s → orphan strategy",
                     symbol,
@@ -1033,8 +1041,7 @@ class BootReconciler:
                             realized_pnl=pos.realized_pnl,
                             close_reason="reconciliation_adopt",
                         )
-                        self._ledger.restore_position(adjusted_pos)
-                        self._state_persistence.persist_position(adjusted_pos)
+                        self._state_persistence.persist_position(self._ledger.restore_position(adjusted_pos))
                         logger.warning(
                             "Adopted quantity mismatch: strategy=%s symbol=%s virtual=%s → broker=%s (delta=%s)",
                             strat_name,
@@ -1066,8 +1073,7 @@ class BootReconciler:
                         unrealized_pnl=Decimal("0"),
                         realized_pnl=Decimal("0"),
                     )
-                    self._ledger.restore_position(orphan_pos)
-                    self._state_persistence.persist_position(orphan_pos)
+                    self._state_persistence.persist_position(self._ledger.restore_position(orphan_pos))
 
             elif disc.discrepancy_type == "virtual_extra":
                 # Zero the virtual position via flatten

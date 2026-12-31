@@ -72,6 +72,7 @@ class TestConstructBracketOrder:
         """Bracket order allocates 3 consecutive IDs: parent, TP, SL."""
         em = _make_em(tmp_path)
         orders, error = em._construct_bracket_order(
+            symbol="AAPL",
             action="BUY",
             quantity=Decimal("100"),
             limit_price=Decimal("150"),
@@ -89,6 +90,7 @@ class TestConstructBracketOrder:
         """Parent order has transmit=False."""
         em = _make_em(tmp_path)
         orders, _ = em._construct_bracket_order(
+            symbol="AAPL",
             action="BUY",
             quantity=Decimal("100"),
             limit_price=Decimal("150"),
@@ -103,6 +105,7 @@ class TestConstructBracketOrder:
         """TP child has transmit=False."""
         em = _make_em(tmp_path)
         orders, _ = em._construct_bracket_order(
+            symbol="AAPL",
             action="BUY",
             quantity=Decimal("100"),
             limit_price=Decimal("150"),
@@ -117,6 +120,7 @@ class TestConstructBracketOrder:
         """SL child (last) has transmit=True — triggers atomic submission."""
         em = _make_em(tmp_path)
         orders, _ = em._construct_bracket_order(
+            symbol="AAPL",
             action="BUY",
             quantity=Decimal("100"),
             limit_price=Decimal("150"),
@@ -131,6 +135,7 @@ class TestConstructBracketOrder:
         """TP child orderType is LMT."""
         em = _make_em(tmp_path)
         orders, _ = em._construct_bracket_order(
+            symbol="AAPL",
             action="BUY",
             quantity=Decimal("100"),
             limit_price=Decimal("150"),
@@ -145,6 +150,7 @@ class TestConstructBracketOrder:
         """SL child orderType is STP."""
         em = _make_em(tmp_path)
         orders, _ = em._construct_bracket_order(
+            symbol="AAPL",
             action="BUY",
             quantity=Decimal("100"),
             limit_price=Decimal("150"),
@@ -159,6 +165,7 @@ class TestConstructBracketOrder:
         """Both bracket children have tif='GTC' regardless of parent TIF."""
         em = _make_em(tmp_path, lifecycle_policy="market_close")
         orders, _ = em._construct_bracket_order(
+            symbol="AAPL",
             action="BUY",
             quantity=Decimal("100"),
             limit_price=Decimal("150"),
@@ -177,6 +184,7 @@ class TestConstructBracketOrder:
         """Both children have parentId set to the parent's order ID."""
         em = _make_em(tmp_path)
         orders, _ = em._construct_bracket_order(
+            symbol="AAPL",
             action="BUY",
             quantity=Decimal("100"),
             limit_price=Decimal("150"),
@@ -194,6 +202,7 @@ class TestConstructBracketOrder:
         """BUY with stop_loss_price >= last_price → rejected."""
         em = _make_em(tmp_path)
         orders, error = em._construct_bracket_order(
+            symbol="AAPL",
             action="BUY",
             quantity=Decimal("100"),
             limit_price=Decimal("150"),
@@ -210,6 +219,7 @@ class TestConstructBracketOrder:
         """BUY with take_profit_price <= last_price → rejected."""
         em = _make_em(tmp_path)
         orders, error = em._construct_bracket_order(
+            symbol="AAPL",
             action="BUY",
             quantity=Decimal("100"),
             limit_price=Decimal("150"),
@@ -225,6 +235,7 @@ class TestConstructBracketOrder:
         """SELL with stop_loss_price <= last_price → rejected."""
         em = _make_em(tmp_path)
         orders, error = em._construct_bracket_order(
+            symbol="AAPL",
             action="SELL",
             quantity=Decimal("100"),
             limit_price=Decimal("150"),
@@ -239,6 +250,7 @@ class TestConstructBracketOrder:
         """SELL with take_profit_price >= last_price → rejected."""
         em = _make_em(tmp_path)
         orders, error = em._construct_bracket_order(
+            symbol="AAPL",
             action="SELL",
             quantity=Decimal("100"),
             limit_price=Decimal("150"),
@@ -253,6 +265,7 @@ class TestConstructBracketOrder:
         """SELL with tp < last_price < sl → accepted."""
         em = _make_em(tmp_path)
         orders, error = em._construct_bracket_order(
+            symbol="AAPL",
             action="SELL",
             quantity=Decimal("100"),
             limit_price=Decimal("150"),
@@ -267,6 +280,7 @@ class TestConstructBracketOrder:
         """NaN bracket price triggers PrecisionError → validation_error (EC-12)."""
         em = _make_em(tmp_path)
         orders, error = em._construct_bracket_order(
+            symbol="AAPL",
             action="BUY",
             quantity=Decimal("100"),
             limit_price=Decimal("150"),
@@ -282,6 +296,7 @@ class TestConstructBracketOrder:
         """Inf bracket price triggers PrecisionError → validation_error."""
         em = _make_em(tmp_path)
         orders, error = em._construct_bracket_order(
+            symbol="AAPL",
             action="BUY",
             quantity=Decimal("100"),
             limit_price=Decimal("150"),
@@ -296,6 +311,7 @@ class TestConstructBracketOrder:
         """lifecycle_policy='indefinite' → parent tif='GTC'."""
         em = _make_em(tmp_path, lifecycle_policy="indefinite")
         orders, _ = em._construct_bracket_order(
+            symbol="AAPL",
             action="BUY",
             quantity=Decimal("100"),
             limit_price=Decimal("150"),
@@ -309,6 +325,7 @@ class TestConstructBracketOrder:
         """lifecycle_policy='time_bound' → parent tif='DAY'."""
         em = _make_em(tmp_path, lifecycle_policy="time_bound")
         orders, _ = em._construct_bracket_order(
+            symbol="AAPL",
             action="BUY",
             quantity=Decimal("100"),
             limit_price=Decimal("150"),
@@ -322,6 +339,7 @@ class TestConstructBracketOrder:
         """BUY parent → children have action='SELL'."""
         em = _make_em(tmp_path)
         orders, _ = em._construct_bracket_order(
+            symbol="AAPL",
             action="BUY",
             quantity=Decimal("100"),
             limit_price=Decimal("150"),
@@ -336,6 +354,7 @@ class TestConstructBracketOrder:
         """SELL parent → children have action='BUY'."""
         em = _make_em(tmp_path)
         orders, _ = em._construct_bracket_order(
+            symbol="AAPL",
             action="SELL",
             quantity=Decimal("100"),
             limit_price=Decimal("150"),

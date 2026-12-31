@@ -13,6 +13,7 @@ from typing import TYPE_CHECKING, Any
 
 from src.cli.shared import (
     _DOMAIN,
+    _Default,
     _parse_date,
     _progress_callback,
     _validate_bar_size,
@@ -117,6 +118,48 @@ def _resolve_universe_symbols(universe_arg: str, config: SystemConfig) -> list[s
     return sorted(symbols)
 
 
+def _by_hand(value: str) -> str | None:
+    """The value of an option, or ``None`` if the operator did not give it."""
+    return None if isinstance(value, _Default) else value
+
+
+def _equity_spec(config: SystemConfig, symbol: str, exchange: str | None, currency: str | None) -> EquitySpec:
+    """The contract to ask IBKR for.
+
+    A symbol in ``execution.listings`` is asked for through SMART with its
+    listing exchange and currency. Any other symbol is taken as *exchange*
+    and *currency* say, and as a US stock through SMART without them.
+
+    Raises:
+        ValueError: If *exchange* or *currency* contradicts the listing.
+    """
+    if symbol not in config.execution.listings:
+        routed = "SMART" if exchange is None else exchange
+        return EquitySpec(
+            sec_type="STK",
+            symbol=symbol,
+            exchange=routed,
+            primary_exchange=routed,
+            currency="USD" if currency is None else currency,
+        )
+    listing = config.execution.listing(symbol)
+    primary = listing.primary_exchange or "SMART"
+    wrong = []
+    if exchange is not None and exchange not in ("SMART", primary):
+        wrong.append(f"--exchange {exchange}")
+    if currency is not None and currency != listing.currency:
+        wrong.append(f"--currency {currency}")
+    if wrong:
+        msg = (
+            f"{' and '.join(wrong)} contradicts execution.listings, where {symbol} is listed on "
+            f"{primary} in {listing.currency}. Leave the option out, or correct the listing"
+        )
+        raise ValueError(msg)
+    return EquitySpec(
+        sec_type="STK", symbol=symbol, exchange="SMART", primary_exchange=primary, currency=listing.currency
+    )
+
+
 def _cmd_download(args: argparse.Namespace, config: SystemConfig) -> int:
     """Execute the download subcommand.
 
@@ -186,16 +229,13 @@ def _cmd_download(args: argparse.Namespace, config: SystemConfig) -> int:
         return 1
 
     # Construct EquitySpec instances
-    specs: list[ContractSpec] = [
-        EquitySpec(
-            sec_type="STK",
-            symbol=sym,
-            exchange=args.exchange,
-            primary_exchange=args.exchange,
-            currency=args.currency,
-        )
-        for sym in symbols
-    ]
+    try:
+        specs: list[ContractSpec] = [
+            _equity_spec(config, sym, _by_hand(args.exchange), _by_hand(args.currency)) for sym in symbols
+        ]
+    except ValueError as exc:
+        logger.error("%s", exc, extra=_DOMAIN)
+        return 1
 
     # Halt if any requested symbols have orphaned metadata (Parquet deleted
     # but metadata still present).  The user must run reconcile-metadata first.
@@ -503,13 +543,11 @@ def _update_contract_group(
         # is the download command's job.
         symbol_start = last_ts
 
-        spec = EquitySpec(
-            sec_type="STK",
-            symbol=c["symbol"],
-            exchange=exchange,
-            primary_exchange=exchange,
-            currency=currency,
-        )
+        # The metadata does not keep the listing exchange, so a listed symbol takes it from the configuration.
+        if c["symbol"] in config.execution.listings:
+            spec = _equity_spec(config, c["symbol"], None, None)
+        else:
+            spec = _equity_spec(config, c["symbol"], exchange, currency)
         specs_with_dates.append((spec, symbol_start))
 
     if not specs_with_dates:
@@ -817,6 +855,16 @@ def _cmd_ingest(args: argparse.Namespace, config: SystemConfig) -> int:
     else:
         overlap_policy = "reject"
 
+    # --- A listed symbol is stored with the currency of its listing ---
+    exchange, currency = str(args.exchange), str(args.currency)
+    if args.symbol in config.execution.listings:
+        try:
+            spec = _equity_spec(config, args.symbol, _by_hand(args.exchange), _by_hand(args.currency))
+        except ValueError as exc:
+            logger.error("%s", exc, extra=_DOMAIN)
+            return 1
+        exchange, currency = spec.exchange, spec.currency
+
     # --- Build IngestConfig (Pydantic validation) ---
     try:
         ingest_config = IngestConfig(
@@ -824,8 +872,8 @@ def _cmd_ingest(args: argparse.Namespace, config: SystemConfig) -> int:
             symbol=args.symbol,
             bar_size=args.bar_size,
             sec_type=args.sec_type,
-            exchange=args.exchange,
-            currency=args.currency,
+            exchange=exchange,
+            currency=currency,
             timezone=args.timezone,
             delimiter=args.delimiter,
             source_label=args.source_label,

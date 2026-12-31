@@ -20,7 +20,7 @@ paths:
 
 ### Pre-Trade Static Matrix (from config.yaml → risk)
 - Per-strategy per-instrument caps (`risk.strategy_limits`: `max_shares`, `max_notional_usd`, `max_contracts`) are planned; the config model does not have them yet.
-- Global caps: `max_position_size_usd`, `per_strategy_max_notional_usd`, `concentration_limit_pct`.
+- Global caps: `max_position_size`, `per_strategy_max_notional`, `concentration_limit_pct`. Amounts, equity and capital are in `risk.base_currency` (GBP); prices are converted at the rate of `LiveRates`. An entry is refused if that rate is older than four days.
 - Loaded at startup, treated as immutable.
 
 ### Truncation Behavior
@@ -67,7 +67,7 @@ paths:
 | Daily Circuit Breaker | Session-start equity | Intraday loss | Halts all trading for the day |
 | Global Kill Switch (KS-04) | Lifetime high-water mark | Multi-day preservation | Full liquidation + terminate |
 
-- ALL PnL summation and threshold comparisons use `decimal.Decimal`.
+- ALL PnL summation and threshold comparisons use `decimal.Decimal`, in `risk.base_currency`, with open positions at today's rate. A move of the exchange rate alone can trigger either breaker.
 - Recalculate on every fill + periodic timer (10s default) using latest mark-to-market.
 
 ### Kill Switch Mechanisms
@@ -89,7 +89,7 @@ Only the lockfile is built today. The pipe and socket triggers are still planned
 5. CRITICAL Telegram alert with full position summary.
 6. `sys.exit(1)`. Lockfile remains — prevents auto-restart.
 
-Without a connection to TWS, steps 2 and 3 are skipped: the stops and targets keep working at the broker, and the operator closes the positions in TWS.
+Without a connection to TWS, steps 2 and 3 are skipped, so nothing is liquidated: the stops and targets keep working at the broker, and the operator closes the positions in TWS.
 
 ### Rules
 - Monitor BOTH mechanisms concurrently as independent asyncio tasks.
@@ -124,7 +124,7 @@ Without a connection to TWS, steps 2 and 3 are skipped: the stops and targets ke
 
 ### No-Fly Zones
 
-| Zone | Time (US/Eastern) | Default | Blocked |
+| Zone | Time (US/Eastern, for intraday strategies) | Default | Blocked |
 |------|-------------------|---------|---------|
 | Session Open | 09:30–09:35 | OFF | None (configurable) |
 | Session Close | 15:55–16:00 | ON | 1-min through 4-hour entries |
@@ -135,7 +135,7 @@ Without a connection to TWS, steps 2 and 3 are skipped: the stops and targets ke
 - Convert boundaries to UTC internally.
 
 ### Universe Strategy Scheduling (Phase 8)
-- Universe strategies run on the same mornings and times as daily strategies (`data-pipeline.md` §15), daily, weekly or monthly.
+- Universe strategies run on the same mornings and times as daily strategies (`data-pipeline.md` §15), daily, weekly or monthly. There is one `UniverseRebalanceScheduler` for each market in use.
 - `generate_portfolio()` gets bars up to the last completed session. Share targets use those closes and the equity of that moment.
 - Missing daily bars are downloaded before the run. A symbol without the last close is neither bought nor sold that day. Below `execution.min_fresh_data_pct` complete symbols (default 90%) there is no rebalance (CRITICAL).
 - A held symbol that is no longer in the target is sold.
@@ -165,7 +165,7 @@ Without a connection to TWS, steps 2 and 3 are skipped: the stops and targets ke
 
 ### Position Changes (`src/execution/orders/position_changes.py`)
 - The ledger decides whether a wanted position means open, add, reduce, close or reverse. Callers do not.
-- Quantities are whole shares, rounded down. Prices are rounded to the tick IBKR accepts.
+- Quantities are whole shares, rounded down. Every order price goes through `ExecutionManager.round_price()`, which knows the steps of the listing. Never round to cents.
 - Signal 0 means "no change". A strategy closes with signal 1 or -1 and size 0.
 - While an entry works, the same target sends nothing. A different target cancels the entry first.
 - Exit procedure: check the risk gate, cancel every order working on the position, wait up to 5 s for confirmation, read the position again, then send one limit order 1% through the latest price and no larger than the position. Retry unfilled exits three times in total.
@@ -180,16 +180,24 @@ Without a connection to TWS, steps 2 and 3 are skipped: the stops and targets ke
 - Orders submitted by `BaseUniverseStrategy` execution path are EXEMPT from mandatory bracket attachment.
 - Universe strategies manage risk at the portfolio level (weight limits, sector caps, account drawdown) — not per-trade SL/TP.
 - The execution layer MUST determine bracket policy based on strategy type: `BaseStrategy` → brackets mandatory, `BaseUniverseStrategy` → brackets exempted.
-- Universe strategy orders never persist overnight: they are `OPG` or `DAY`, as described below.
+- Universe strategy orders never persist overnight: they are good for the opening auction or the day, as described below.
 - Kill switch and account-level circuit breakers still apply universally to both strategy types.
 
 ### Orders Before the Open (daily, weekly and universe strategies)
-- An entry with the strategy's own price (`metadata.limit_price`): `LMT`, `tif=DAY`, at that price.
-- An entry without one: `LMT`, `tif=OPG`, at the last close plus or minus `risk.entry_collar_pct`. If it does not fill in the auction, it lapses.
-- `entry_price()` and `_entry_tif()` in `execution.py` decide this, and nothing else does. Every entry of a `1 day` strategy is good for one day, whatever the lifecycle policy.
-- An exit: `MKT`, `tif=OPG`, so a gap cannot trap the position. The stop and target are cancelled first; they cannot trigger before 09:30. An exit that has not filled by 09:35 becomes a normal exit.
-- A reversal closes in the auction. The new side follows after that fill as a `DAY` limit, still priced from the last close.
-- Between 09:25 and 09:30 nothing is sent or cancelled (`too_close_to_the_open`).
+
+The market of the symbol decides (`src/core/markets.py`).
+
+| | US | London |
+|---|---|---|
+| Entry with the strategy's own price (`metadata.limit_price`) | `LMT`, `DAY` | `LMT`, `DAY` |
+| Entry without one: last close plus or minus `risk.entry_collar_pct` | `LMT`, `OPG`: lapses if the auction does not fill it | `LMT`, `DAY`: IBKR offers no `OPG` there |
+| Exit | `MKT`, `OPG` | `MKT`, `DAY`: paper accounts refuse `AUC` |
+
+- `entry_price()` and `_entry_tif()` in `execution.py` decide entries, and nothing else does. Every entry of a `1 day` strategy is good for one day, whatever the lifecycle policy.
+- An exit has no price, so a gap cannot trap the position. The stop and target are cancelled first; they cannot trigger before the open. An exit that has not filled 5 minutes after the open becomes a normal exit.
+- A reversal closes at the open. The new side follows after that fill as a `DAY` limit, still priced from the last close.
+- In the last 5 minutes before the open nothing is sent or cancelled (`too_close_to_the_open`).
+- London entries filled at the open on paper TWS on 31 December 2026. The exit has run against the simulated broker only (`docs/ibkr-market-data.md`).
 
 ### Emergency Liquidation — Tiered Slippage Collar
 1. **Aggressive limit** for stocks: 1% through the latest price, or through the average entry price if no price is known. IBKR refuses `MKT PRT` for stocks (error 387, tested on paper TWS).
@@ -281,21 +289,23 @@ Every order passes through in strict order. First failure = immediate reject (no
 | Gate | Check | On Fail |
 |------|-------|---------|
 | 1 | Kill switch active? (REJECT ALL) Daily loss limit reached, strategy not `active`, or its release changed? (these reject opening and adding only) | REJECT |
-| 2 | Within regular hours, 09:30-16:00 ET as reported by IBKR? Unknown hours count as closed. Orders for today's open are allowed before 09:30 on a trading day | REJECT |
+| 2 | Within the regular hours of the symbol's market, as reported by IBKR? Unknown hours count as closed. Orders for today's open are allowed before it on a trading day | REJECT |
 | 3 | No-fly zone? (blocked timeframe in window) | REJECT |
 | 4 | Signal fresh? (within timeframe's window) | REJECT |
 | 5 | Static size cap? (per-strategy per-instrument) | TRUNCATE + WARNING |
-| 6 | Portfolio concentration? The symbol's positions, working entries and this order against account equity (30%). Unknown equity rejects | REJECT |
+| 6 | A second symbol of a `group` that is held or has a working entry? Portfolio concentration: the symbol's positions, working entries and this order against account equity (30%), unknown equity rejects. Then `risk.max_currency_exposure_pct`, if set (off by default) | REJECT |
 | 7 | Capital reservation? (sufficient allocated capital, counting working entries as used) | REJECT |
 | 8 | Price cap? Entry limit within `price_cap_pct` (0.5%) of market. Orders for the open: at most `entry_collar_pct` (2%) worse than the last close, any better price allowed | REJECT |
 | 9 | Bracket attached? (SL+TP in metadata) | REJECT |
 | 10 | Rate limiter? (token bucket has capacity) | QUEUE (wait, don't reject) |
 
+- Beside Gate 1, an entry is also refused if the exchange rate is older than four days (`exchange_rate_too_old`), or if IBKR's price steps of the symbol are unknown (`price_steps_unknown`).
+- Gates 5 to 7 and the currency limit compare amounts in the base currency. Gate 8 compares prices as quoted.
 - Gate 5 is the ONLY gate that truncates rather than rejects.
 - Gate 10 is the ONLY gate that queues rather than rejects.
 - Log every rejection with gate number, reason, strategy, symbol.
 - Orders that only reduce or close a position skip the daily halt, the check of the release and Gates 3, 5, 6, 7, 8 and 9, because those limit new risk. They still pass Gates 1, 2, 4 and 10.
-- The daily halt lasts for the rest of its day in New York and survives a restart. The loss is measured from the first equity check after 09:30 ET.
+- The day of the daily loss limit begins at the open of the market that opens first, among those in use at the start of the process. The halt lasts for the rest of that day there and survives a restart. The loss is measured from the first equity check after that open.
 
 ### Universe Strategy Gate Modifications (Phase 8)
 - Gate 3 (No-fly zone): Universe strategies use scheduled rebalance times — no-fly zone applies to the rebalance window, not per-bar.
@@ -387,7 +397,7 @@ CREATE TABLE IF NOT EXISTS order_audit (
 ## 12. RTH Enforcement & Broker Compliance
 
 - If `allow_outside_rth = false` → reject ANY order outside Regular Trading Hours.
-- Determine RTH per instrument from `ContractDetails.tradingHours` (cached at startup).
+- `TradingHours` reads `ContractDetails.liquidHours` and keeps only the part inside the market's regular session, because TWS lists early and late trading there too. A symbol without hours of its own has those of its market's calendar symbol.
 - If `allow_outside_rth = true` → set `order.outsideRth = True` on ibapi Order object.
 - Convert all RTH boundaries to UTC for comparison.
 
@@ -396,7 +406,7 @@ CREATE TABLE IF NOT EXISTS order_audit (
 ## 13. Margin Monitoring (required, not yet built)
 
 - Track IBKR-reported `ExcessLiquidity` in real-time.
-- Below `risk.margin_excess_liquidity_floor_usd` → alert (Telegram + dashboard) + begin orderly position reduction before broker liquidation.
+- Below `risk.margin_excess_liquidity_floor` → alert (Telegram + dashboard) + begin orderly position reduction before broker liquidation.
 
 ---
 
@@ -416,3 +426,17 @@ CREATE TABLE IF NOT EXISTS order_audit (
 - Suppress duplicate alerts: 60s cooldown per event TYPE (except kill switch/fatal — always immediate).
 - Markdown format: event type, UTC timestamp, affected strategy, one-line summary.
 - Bot token from env var. NEVER in source/config/logs.
+
+---
+
+## 15. Listings, Markets and Currencies
+
+- A symbol in `execution.listings` has its exchange, currency, market, `exposure` and `group` there. Any other symbol is a US stock in USD. One ticker has one listing.
+- Build contracts only with `ExecutionConfig.contract()` (`ExecutionManager.contract()`). A contract made from the ticker alone names a London fund that does not exist, and the order to close it fails.
+- Hours, dates and times of a symbol come from `ExecutionConfig.market_of()`. Never assume New York. Facts about a market belong in `src/core/markets.py`, run times in `execution.markets`.
+- Limits, equity, capital and sizes are in `risk.base_currency`. Prices, orders, the ledger's positions and `order_audit` stay in the listing's currency.
+- Add amounts of different currencies only after converting them with `LiveRates` (live) or `ExchangeRates` (backtest). GBP and USD are the only listing currencies and base currencies, and GBP.USD the only rate.
+- `live.py` does not start if the account's base currency differs from `risk.base_currency`, if the config leaves out an amount of `risk`, or if no exchange rate is known at all.
+- A GBP total times a rate is not the USD total. Each view counts entries, commissions and the starting equity at the rates of their own days, so `history.py` works each one out by itself.
+- `exposure` is what a fund holds: VUAG is priced in GBP and counts as dollar exposure.
+

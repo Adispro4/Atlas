@@ -54,14 +54,14 @@ def test_changing_the_starting_equity_is_not_a_loss(harness: Harness) -> None:
         await atlas.stop()
 
     assert harness.run(script) == 0
-    harness.config["risk"]["initial_equity_usd"] = 50_000.0
+    harness.config["risk"]["initial_equity"] = 50_000.0
     assert harness.run(script) == 0
     assert harness.rows("live_state", "SELECT high_water_mark_equity FROM session_state") == [("50000.0",)]
 
 
 def test_daily_halt_cancels_entries_and_survives_a_restart(harness: Harness) -> None:
     """E7: stops and targets stay, exits stay possible, and a restart does not lift the halt."""
-    harness.config["risk"].update(daily_loss_limit_usd=500, per_strategy_max_notional_usd=50_000)
+    harness.config["risk"].update(daily_loss_limit=500, per_strategy_max_notional=50_000)
     harness.allow_orders()
     harness.set_time("2026-12-29T10:00:00")
 

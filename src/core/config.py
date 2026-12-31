@@ -18,7 +18,9 @@ from dotenv import load_dotenv
 from pydantic import BaseModel, Field, field_validator, model_validator
 
 from src.core.const import RANKING_MAX_LOOKBACK, RANKING_VALID_LOOKBACK_KEYS, RANKING_VALID_WEIGHT_KEYS
+from src.core.contracts import EquityContract
 from src.core.errors import ConfigurationError
+from src.core.markets import LONDON, MARKETS, US, Market
 
 
 __all__: list[str] = [
@@ -32,6 +34,7 @@ __all__: list[str] = [
     "ExecutionConfig",
     "IBKRConfig",
     "LLMConfig",
+    "ListingConfig",
     "LoggingConfig",
     "NotificationsConfig",
     "PerStrategyDriftOverride",
@@ -184,29 +187,62 @@ class PortfolioRiskConfig(BaseModel):
         return self
 
 
+_AMOUNTS_IN_BASE_CURRENCY: tuple[str, ...] = (
+    "initial_equity",
+    "daily_loss_limit",
+    "max_position_size",
+    "per_strategy_max_notional",
+    "margin_excess_liquidity_floor",
+)
+"""Settings of ``risk`` that are amounts of money."""
+
+
 class RiskConfig(BaseModel):
-    """Risk management thresholds."""
+    """Risk management thresholds. Amounts are in ``base_currency``."""
 
     model_config = {"frozen": True}
+
+    base_currency: Literal["GBP", "USD"] = "GBP"
+    """The base currency of the IBKR account. ``live.py`` compares them and does not start if they differ."""
 
     kill_switch_max_drawdown_pct: float = Field(default=5.0, gt=0, le=100)
     drawdown_reference: Literal["high_water_mark", "session_start"] = "high_water_mark"
     daily_drawdown_reference: Literal["session_start", "high_water_mark"] = "session_start"
-    max_position_size_usd: float = Field(default=50000, gt=0)
-    daily_loss_limit_usd: float = Field(default=10000, gt=0)
-    per_strategy_max_notional_usd: float = Field(default=25000, gt=0)
+    max_position_size: float = Field(default=50000, gt=0)
+    daily_loss_limit: float = Field(default=10000, gt=0)
+    per_strategy_max_notional: float = Field(default=25000, gt=0)
     per_strategy_max_contracts: int = Field(default=100, ge=1)
+    max_currency_exposure_pct: float | None = Field(default=None, gt=0)
+    """Largest exposure to one foreign currency as a share of the equity. ``None``: no limit, only shown."""
     concentration_limit_pct: float = Field(default=30.0, gt=0, le=100)
-    margin_excess_liquidity_floor_usd: float = Field(default=5000, ge=0)
+    margin_excess_liquidity_floor: float = Field(default=5000, ge=0)
     gap_scenario_action: Literal["flatten_and_halt", "alert_only"] = "flatten_and_halt"
     reconciliation_policy: Literal["halt_and_alert", "auto_adopt"] = "auto_adopt"
-    initial_equity_usd: float = Field(default=100_000.0, gt=0)
+    initial_equity: float = Field(default=100_000.0, gt=0)
     price_cap_pct: float = Field(default=0.5, ge=0.1, le=5.0)
     entry_collar_pct: float = Field(default=2.0, ge=0.1, le=20.0)
     liquidation_limit_steps_pct: list[Annotated[float, Field(ge=0.1, le=20.0)]] = Field(
         default=[1.0, 3.0, 5.0], min_length=1, max_length=5
     )
     portfolio: PortfolioRiskConfig = Field(default_factory=PortfolioRiskConfig)
+
+    @property
+    def amounts_left_out(self) -> list[str]:
+        """Amounts that the config file does not name, so that nobody chose them. ``live.py`` needs them all."""
+        return [name for name in _AMOUNTS_IN_BASE_CURRENCY if name not in self.model_fields_set]
+
+    @model_validator(mode="before")
+    @classmethod
+    def _refuse_amounts_in_dollars(cls, values: Any) -> Any:
+        """10,000 USD must not silently become 10,000 GBP."""
+        old = [name for name in _AMOUNTS_IN_BASE_CURRENCY if isinstance(values, dict) and f"{name}_usd" in values]
+        if old:
+            msg = (
+                f"Settings of risk were in dollars and now count in risk.base_currency. Convert these amounts and "
+                f"remove _usd from their names: {', '.join(f'{name}_usd' for name in old)}"
+            )
+            raise ValueError(msg)
+        return values
 
 
 class CapitalConfig(BaseModel):
@@ -237,6 +273,22 @@ class TransactionCostConfig(BaseModel):
     maximum_pct: float = Field(default=0.5, ge=0, le=100)
 
 
+def _london_costs() -> dict[Literal["GBP", "USD"], TransactionCostConfig]:
+    """IBKR's fixed prices for shares and ETFs in London with SmartRouting, per order.
+
+    0.05% of the trade value, at least 3.00 GBP or 4.00 USD by the currency of
+    the listing, without a maximum. Source:
+    https://www.interactivebrokers.co.uk/en/pricing/commissions-stocks.php
+    (read 30 December 2026). TWS quoted the same minimum for one VUAG and one
+    CSPX that day. UK stamp duty on purchases of shares is not included; ETFs
+    pay none.
+    """
+    return {
+        "GBP": TransactionCostConfig(model="basis_points", rate=5.0, minimum=3.0, maximum_pct=0.0),
+        "USD": TransactionCostConfig(model="basis_points", rate=5.0, minimum=4.0, maximum_pct=0.0),
+    }
+
+
 class BacktestConfig(BaseModel):
     """Backtesting engine configuration."""
 
@@ -247,6 +299,8 @@ class BacktestConfig(BaseModel):
     oos_split_ratio: float = Field(default=0.3, gt=0, lt=1)
     data_split_method: str = "temporal"
     transaction_costs: dict[str, TransactionCostConfig] = Field(default_factory=dict)
+    london_costs: dict[Literal["GBP", "USD"], TransactionCostConfig] = Field(default_factory=_london_costs)
+    """Costs of symbols that ``execution.listings`` puts in London, by the currency of the listing."""
     evaluation_metrics: list[str] = Field(default_factory=lambda: ["zero_sharpe", "sharpe", "max_drawdown"])
     evaluator_thresholds: dict[str, float] = Field(
         default_factory=lambda: {
@@ -259,6 +313,16 @@ class BacktestConfig(BaseModel):
     rebalance_fixed_cost_usd: float = Field(default=0.0, ge=0.0)
     promotion_min_trades: int = Field(default=1, ge=1)
     """Closed trades that a backtest needs before its strategy can be promoted."""
+
+    @field_validator("london_costs")
+    @classmethod
+    def _validate_both_london_currencies(
+        cls, v: dict[Literal["GBP", "USD"], TransactionCostConfig]
+    ) -> dict[Literal["GBP", "USD"], TransactionCostConfig]:
+        if set(v) != {"GBP", "USD"}:
+            msg = "london_costs needs an entry for GBP and one for USD"
+            raise ValueError(msg)
+        return v
 
     @field_validator("evaluation_metrics")
     @classmethod
@@ -537,11 +601,40 @@ class UniverseBracketOverrideConfig(BaseModel):
     take_profit_atr_multiplier: float = Field(default=3.0, gt=0.0)
 
 
-_LATEST_ORDER_DEADLINE_ET: str = "09:25"
+class ListingConfig(BaseModel):
+    """Where a stock or ETF is listed. The default is a US stock."""
+
+    model_config = {"frozen": True, "extra": "forbid"}
+
+    primary_exchange: str = ""
+    """Listing exchange, such as ``LSEETF``. Outside the US, IBKR does not find a ticker without it."""
+    currency: Literal["USD", "GBP"] = "USD"
+    market: Literal["US", "LONDON"] = "US"
+    """Whose hours and calendar count."""
+    exposure: str | None = Field(default=None, pattern=r"^[A-Z]{3}$")
+    """The currency of what a fund holds, if it is not the one it is priced in: VUAG is priced in GBP and holds US shares."""
+
+    group: str | None = Field(default=None, pattern=r"^[A-Z0-9_]{1,32}$")
+    """Shared by listings that hold the same thing, such as all funds of the S&P 500. An account trades only one of them."""
+
+    @property
+    def exposure_currency(self) -> str:
+        """The currency whose moves change the value of the holdings."""
+        return self.exposure or self.currency
+
+    @model_validator(mode="after")
+    def _check(self) -> "ListingConfig":
+        if self.market == "US" and self.currency != "USD":
+            msg = "a listing in the market US must be in USD"
+            raise ValueError(msg)
+        if self.market != "US" and not self.primary_exchange:
+            msg = f"a listing in the market {self.market} needs its primary_exchange"
+            raise ValueError(msg)
+        return self
 
 
 class InstrumentConfig(BaseModel):
-    """The US stock or ETF that a single-symbol strategy trades, and how often it runs."""
+    """The stock or ETF that a single-symbol strategy trades, and how often it runs."""
 
     model_config = {"frozen": True, "extra": "forbid"}
 
@@ -549,6 +642,53 @@ class InstrumentConfig(BaseModel):
     primary_exchange: str = ""
     """Listing exchange, such as ``NASDAQ``, ``NYSE`` or ``ARCA``. Needed if IBKR finds several matches."""
     schedule: Literal["daily", "weekly"] = "daily"
+
+
+_HH_MM: re.Pattern[str] = re.compile(r"^([01]\d|2[0-3]):[0-5]\d$")
+
+
+class MarketTimes(BaseModel):
+    """When strategies run before the open of a market, in its own time."""
+
+    model_config = {"frozen": True, "extra": "forbid"}
+
+    run: str
+    """``HH:MM``. Daily and weekly strategies decide on the last close."""
+    deadline: str
+    """``HH:MM``. No strategy order for the open is sent after this. A missed run is skipped."""
+
+
+class MarketsConfig(BaseModel):
+    """The times of each market."""
+
+    model_config = {"frozen": True, "extra": "forbid"}
+
+    US: MarketTimes = MarketTimes(run="09:00", deadline="09:20")
+    LONDON: MarketTimes = MarketTimes(run="07:15", deadline="07:45")
+
+    def of(self, market: Market) -> MarketTimes:
+        """The times of *market*."""
+        times: MarketTimes = getattr(self, market.name)
+        return times
+
+    @model_validator(mode="after")
+    def _check(self) -> "MarketsConfig":
+        for market in (US, LONDON):
+            times, key = self.of(market), f"execution.markets.{market.name}"
+            for name, value in (("run", times.run), ("deadline", times.deadline)):
+                if not _HH_MM.fullmatch(value):
+                    raise ConfigurationError(f"{key}.{name} = '{value}' is not valid HH:MM (00:00-23:59)")
+            if times.run >= times.deadline:
+                raise ConfigurationError(f"{key}.run ('{times.run}') must be before its deadline ('{times.deadline}')")
+            if times.deadline > (latest := market.latest_deadline.strftime("%H:%M")):
+                raise ConfigurationError(
+                    f"{key}.deadline ('{times.deadline}') must not be after {latest}, because exchanges stop taking "
+                    "orders for the opening auction shortly after that"
+                )
+        return self
+
+
+_MOVED_TIMES = {"daily_wake_time_et": "run", "order_submission_deadline_et": "deadline"}
 
 
 class ExecutionConfig(BaseModel):
@@ -574,6 +714,11 @@ class ExecutionConfig(BaseModel):
     instruments: dict[str, InstrumentConfig] = Field(default_factory=dict)
     """What each strategy trades. ``live.py`` takes it from the releases and refuses to start if a file sets it."""
 
+    listings: dict[str, ListingConfig] = Field(default_factory=dict)
+    """Symbols that are not plain US stocks. One ticker has one listing."""
+
+    markets: MarketsConfig = MarketsConfig()
+
     mode_b_mtm_snapshots: bool = True
     """If *True*, Mode B fetches snapshot prices for mark-to-market.
     Falls back to the latest bar close if snapshot fails.
@@ -582,11 +727,7 @@ class ExecutionConfig(BaseModel):
     # ── Universe strategy fields (Feature 8.2) ───────────────────────
     universe_strategies: list[str] = Field(default_factory=list)
     """Those of ``strategies`` that trade a universe. Set by ``live.py``, like ``instruments``."""
-    daily_wake_time_et: str = Field(default="09:00")
-    """When daily and weekly strategies run, before that day's open."""
     weekly_rebalance_day: int = Field(default=0, ge=0, le=4)
-    order_submission_deadline_et: str = Field(default="09:20")
-    """No strategy order for the open is sent after this. A missed run is skipped."""
     eod_refresh_time_et: str = Field(default="16:30")
     eod_refresh_enabled: bool = True
     snapshot_failure_alert_threshold_pct: float = Field(default=0.0, ge=0.0, le=100.0)
@@ -597,8 +738,31 @@ class ExecutionConfig(BaseModel):
     eod_refresh_retry_enabled: bool = True
 
     # ── Compiled regexes for universe field validation ────────────────
-    _HH_MM_RE: ClassVar[re.Pattern[str]] = re.compile(r"^([01]\d|2[0-3]):[0-5]\d$")
     _STRATEGY_NAME_RE: ClassVar[re.Pattern[str]] = re.compile(r"^[a-z][a-z0-9_]{0,63}$")
+
+    def listing(self, symbol: str) -> ListingConfig:
+        """Where *symbol* is listed: its own entry, or a US stock on the exchange its release names."""
+        if symbol in self.listings:
+            return self.listings[symbol]
+        exchanges = (item.primary_exchange for item in self.instruments.values() if item.symbol == symbol)
+        return ListingConfig(primary_exchange=next(filter(None, exchanges), ""))
+
+    def market_of(self, symbol: str) -> Market:
+        """Whose hours and holidays count for *symbol*."""
+        return MARKETS[self.listing(symbol).market]
+
+    def contract(self, symbol: str) -> EquityContract:
+        """The contract of *symbol*. Every order and data request in trading uses this one."""
+        listing = self.listing(symbol)
+        return EquityContract(symbol=symbol, currency=listing.currency, primary_exchange=listing.primary_exchange)
+
+    @model_validator(mode="before")
+    @classmethod
+    def _refuse_moved_times(cls, values: Any) -> Any:
+        if isinstance(values, dict) and (old := sorted(_MOVED_TIMES.keys() & values.keys())):
+            moves = ", ".join(f"execution.{name} is now execution.markets.US.{_MOVED_TIMES[name]}" for name in old)
+            raise ConfigurationError(f"each market has its own times: {moves}")
+        return values
 
     @model_validator(mode="after")
     def _validate_dispatch_modes(self) -> "ExecutionConfig":
@@ -629,24 +793,20 @@ class ExecutionConfig(BaseModel):
         """Validate universe strategy time fields and strategy name format.
 
         Rules enforced:
-        (d) All four *_et time fields must match HH:MM 24-hour format.
+        (d) The *_et time fields must match HH:MM 24-hour format.
         (e) Each universe_strategies name must be a valid snake_case identifier
             with no path separators.
-        (a) daily_wake_time_et must be strictly before order_submission_deadline_et,
-            which must leave time before the opening auction.
-        (b) eod_refresh_time_et must be strictly after order_submission_deadline_et.
+        (b) eod_refresh_time_et must be strictly after the US deadline.
         (c) When eod_refresh_retry_enabled, eod_refresh_retry_time_et must be
-            strictly before daily_wake_time_et.
+            strictly before the US run.
         """
         # (d) HH:MM format validation
         time_fields = {
-            "daily_wake_time_et": self.daily_wake_time_et,
-            "order_submission_deadline_et": self.order_submission_deadline_et,
             "eod_refresh_time_et": self.eod_refresh_time_et,
             "eod_refresh_retry_time_et": self.eod_refresh_retry_time_et,
         }
         for field_name, value in time_fields.items():
-            if not ExecutionConfig._HH_MM_RE.fullmatch(value):
+            if not _HH_MM.fullmatch(value):
                 raise ConfigurationError(f"execution.{field_name} = '{value}' is not valid HH:MM (00:00-23:59)")
 
         # (e) Strategy name validation
@@ -658,35 +818,20 @@ class ExecutionConfig(BaseModel):
                     "no path separators"
                 )
 
-        # (a) Wake must be strictly before deadline
-        if self.daily_wake_time_et >= self.order_submission_deadline_et:
-            raise ConfigurationError(
-                f"execution.daily_wake_time_et ('{self.daily_wake_time_et}') "
-                f"must be strictly before order_submission_deadline_et "
-                f"('{self.order_submission_deadline_et}')"
-            )
-
         # (b) EOD refresh must be strictly after deadline
-        if self.eod_refresh_time_et <= self.order_submission_deadline_et:
+        us = self.markets.US
+        if self.eod_refresh_time_et <= us.deadline:
             raise ConfigurationError(
                 f"execution.eod_refresh_time_et ('{self.eod_refresh_time_et}') "
-                f"must be strictly after order_submission_deadline_et "
-                f"('{self.order_submission_deadline_et}')"
+                f"must be strictly after execution.markets.US.deadline ('{us.deadline}')"
             )
 
-        # (c) When retry enabled, retry must be strictly before wake
-        if self.eod_refresh_retry_enabled and self.eod_refresh_retry_time_et >= self.daily_wake_time_et:
+        # (c) When retry enabled, retry must be strictly before the run
+        if self.eod_refresh_retry_enabled and self.eod_refresh_retry_time_et >= us.run:
             raise ConfigurationError(
                 f"execution.eod_refresh_retry_time_et ('{self.eod_refresh_retry_time_et}') "
-                f"must be strictly before daily_wake_time_et "
-                f"('{self.daily_wake_time_et}') when eod_refresh_retry_enabled is True"
-            )
-
-        if self.order_submission_deadline_et > _LATEST_ORDER_DEADLINE_ET:
-            raise ConfigurationError(
-                f"execution.order_submission_deadline_et ('{self.order_submission_deadline_et}') "
-                f"must not be after {_LATEST_ORDER_DEADLINE_ET}, because exchanges stop taking "
-                "orders for the opening auction shortly after that"
+                f"must be strictly before execution.markets.US.run "
+                f"('{us.run}') when eod_refresh_retry_enabled is True"
             )
 
         return self

@@ -54,8 +54,7 @@ def test_property_15_wake_before_deadline(
     if should_fail:
         try:
             ExecutionConfig(
-                daily_wake_time_et=wake,
-                order_submission_deadline_et=deadline,
+                markets={"US": {"run": wake, "deadline": deadline}},
                 eod_refresh_time_et=eod_refresh,
                 eod_refresh_retry_enabled=False,
             )
@@ -66,10 +65,9 @@ def test_property_15_wake_before_deadline(
     else:
         # Should succeed
         cfg = ExecutionConfig(
-            daily_wake_time_et=wake,
-            order_submission_deadline_et=deadline,
+            markets={"US": {"run": wake, "deadline": deadline}},
             eod_refresh_time_et=eod_refresh,
             eod_refresh_retry_enabled=False,
         )
-        assert cfg.daily_wake_time_et == wake
-        assert cfg.order_submission_deadline_et == deadline
+        assert cfg.markets.US.run == wake
+        assert cfg.markets.US.deadline == deadline

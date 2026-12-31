@@ -47,6 +47,7 @@ from src.core.events import (
     HistoricalDataEndEvent,
     HistoricalDataEvent,
     KillSwitchEvent,
+    MarketRuleEvent,
     OpenOrderEvent,
     OrderStatusEvent,
     PortfolioUpdateEvent,
@@ -184,6 +185,7 @@ KNOWN_EVENT_TYPES: frozenset[str] = frozenset(
         # Contract events
         "contract_details",
         "contract_details_end",
+        "market_rule",
         "historical_schedule",
         # System events
         "heartbeat_timeout",
@@ -247,6 +249,7 @@ _EVENT_TYPE_TO_MODEL: dict[str, type[BaseGatewayEvent]] = {
     "current_time": CurrentTimeEvent,
     "contract_details": ContractDetailsEvent,
     "contract_details_end": BaseGatewayEvent,
+    "market_rule": MarketRuleEvent,
     "historical_schedule": BaseGatewayEvent,
     "heartbeat_timeout": HeartbeatTimeoutEvent,
     "kill_switch_activated": KillSwitchEvent,
@@ -723,7 +726,12 @@ class IBKRGateway(EWrapper, EClient):  # type: ignore[misc]
                 {
                     "type": "portfolio_update",
                     "timestamp": self._now_utc(),
-                    "contract": {"conId": contract.conId, "symbol": contract.symbol, "secType": contract.secType},
+                    "contract": {
+                        "conId": contract.conId,
+                        "symbol": contract.symbol,
+                        "secType": contract.secType,
+                        "currency": contract.currency,
+                    },
                     "position": float(position),
                     "market_price": float(marketPrice),
                 }
@@ -738,11 +746,23 @@ class IBKRGateway(EWrapper, EClient):  # type: ignore[misc]
         currency: str,
         accountName: str,  # noqa: N803, ARG002
     ) -> None:
-        """An account figure. Only the net liquidation value in USD is passed on."""
-        if key != "NetLiquidation" or currency != "USD":
+        """An account figure. The net liquidation value and the cash of each currency are passed on.
+
+        IBKR gives the net liquidation value in the account's base currency. The
+        cash total over all currencies has the currency ``BASE`` and is left out.
+        """
+        if key not in {"NetLiquidation", "CashBalance"} or currency in {"", "BASE"}:
             return
         try:
-            self._push_event({"type": "account_value", "timestamp": self._now_utc(), "key": key, "value": float(val)})
+            self._push_event(
+                {
+                    "type": "account_value",
+                    "timestamp": self._now_utc(),
+                    "key": key,
+                    "currency": currency,
+                    "value": float(val),
+                }
+            )
         except Exception:
             logger.exception("updateAccountValue callback failed", extra=_DOMAIN)
 
@@ -858,6 +878,10 @@ class IBKRGateway(EWrapper, EClient):  # type: ignore[misc]
                 "localSymbol": getattr(contract, "localSymbol", ""),
                 "contractMonth": getattr(contractDetails, "contractMonth", ""),
                 "minTick": getattr(contractDetails, "minTick", 0.0),
+                "priceMagnifier": getattr(contractDetails, "priceMagnifier", 0),
+                # Exchanges and the market rule of each, in the same order
+                "validExchanges": getattr(contractDetails, "validExchanges", ""),
+                "marketRuleIds": getattr(contractDetails, "marketRuleIds", ""),
                 "multiplier": getattr(contract, "multiplier", ""),
                 # Trading schedule fields (consumed by Feature 4.3 for RTH)
                 "tradingHours": getattr(contractDetails, "tradingHours", ""),
@@ -891,6 +915,20 @@ class IBKRGateway(EWrapper, EClient):  # type: ignore[misc]
             )
         except Exception:
             logger.exception("contractDetailsEnd callback failed", extra=_DOMAIN)
+
+    def marketRule(self, marketRuleId: int, priceIncrements: Any) -> None:  # noqa: N802, N803
+        """The price steps of a market rule."""
+        try:
+            self._push_event(
+                {
+                    "type": "market_rule",
+                    "timestamp": self._now_utc(),
+                    "market_rule_id": marketRuleId,
+                    "steps": [(float(step.lowEdge), float(step.increment)) for step in priceIncrements],
+                }
+            )
+        except Exception:
+            logger.exception("marketRule callback failed", extra=_DOMAIN)
 
     # ── 6.4: error() callback with IBKR error classification ─────────────
 
@@ -1622,6 +1660,12 @@ class IBKRGateway(EWrapper, EClient):  # type: ignore[misc]
         self._check_outbound_preconditions("request_contract_details")
         await self._acquire_rate_limit()
         EClient.reqContractDetails(self, req_id, contract)
+
+    async def request_market_rule(self, rule_id: int) -> None:
+        """Ask for the price steps of a market rule. The answer names the rule, not a request."""
+        self._check_outbound_preconditions("request_market_rule")
+        await self._acquire_rate_limit()
+        EClient.reqMarketRule(self, rule_id)
 
     # ── 9.7: Heartbeat monitor ───────────────────────────────────────────
 

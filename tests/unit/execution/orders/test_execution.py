@@ -12,12 +12,13 @@ import asyncio
 from datetime import UTC, datetime
 from decimal import Decimal
 from pathlib import Path  # noqa: TC003 — used at runtime: tmp_path / "..."
+from types import SimpleNamespace
 from typing import Any
 from unittest.mock import MagicMock
 
 import pytest
 
-from src.core.config import SystemConfig
+from src.core.config import ExecutionConfig, ListingConfig, SystemConfig
 from src.core.context import LiveContext
 from src.core.request_ids import RequestIdDispenser
 from src.execution.orders.execution import ExecutionManager, VirtualLedger, VirtualPosition
@@ -32,9 +33,9 @@ def _make_context(tmp_path: Path) -> LiveContext:
     """Build a minimal LiveContext for ExecutionManager construction."""
     config = SystemConfig(
         risk={
-            "per_strategy_max_notional_usd": 250000,
+            "per_strategy_max_notional": 250000,
             "per_strategy_max_contracts": 10000,
-            "max_position_size_usd": 500000,
+            "max_position_size": 500000,
             "concentration_limit_pct": 100.0,
         },
     )
@@ -220,6 +221,16 @@ def _make_pos(
 
 class TestBuildEmergencyOrder:
     """Tests for ExecutionManager.build_emergency_order() per-asset collar logic."""
+
+    def test_the_contract_is_the_one_that_was_traded(self, tmp_path: Path) -> None:
+        """L4: with the ticker alone, IBKR would not know a London fund, and its position would stay open."""
+        em = _make_em(tmp_path)
+        listing = ListingConfig(primary_exchange="LSEETF", currency="GBP", market="LONDON")
+        execution = ExecutionConfig(listings={"VUAG": listing})
+        em._config = SimpleNamespace(execution=execution)  # type: ignore[assignment]
+        contract, _order = em.build_emergency_order(_make_pos("VUAG"), "SELL", Decimal(1))
+        assert (contract.symbol, contract.currency, contract.primaryExchange) == ("VUAG", "GBP", "LSEETF")
+        assert (contract.secType, contract.exchange) == ("STK", "SMART")
 
     def test_stk_produces_lmt_99pct(self, tmp_path: Path) -> None:
         """STK SELL produces LMT at 1% below reference: IBKR has no MKT PRT for stocks."""
@@ -433,9 +444,9 @@ def _make_dry_run_context(tmp_path: Path) -> LiveContext:
             "audit_db": str(tmp_path / "dry_audit.sqlite"),
         },
         risk={
-            "per_strategy_max_notional_usd": 250000,
+            "per_strategy_max_notional": 250000,
             "per_strategy_max_contracts": 10000,
-            "max_position_size_usd": 500000,
+            "max_position_size": 500000,
             "concentration_limit_pct": 100.0,
         },
     )

@@ -36,9 +36,9 @@ _ZERO = Decimal("0")
 def _make_config(**overrides: Any) -> SystemConfig:
     """Create a minimal SystemConfig with optional risk overrides."""
     risk = {
-        "per_strategy_max_notional_usd": 250000,
+        "per_strategy_max_notional": 250000,
         "per_strategy_max_contracts": 10000,
-        "max_position_size_usd": 500000,
+        "max_position_size": 500000,
         "concentration_limit_pct": 99.0,
         **overrides,
     }
@@ -415,9 +415,9 @@ class TestProperty12TruncationIsGate5Exclusive:
         """If outcome is 'truncated', gate_number must be 5."""
         # Use moderate caps so some inputs trigger truncation
         gate = _make_gate(
-            per_strategy_max_notional_usd=5000,
+            per_strategy_max_notional=5000,
             per_strategy_max_contracts=50,
-            max_position_size_usd=10000,
+            max_position_size=10000,
             concentration_limit_pct=99.0,
         )
 
@@ -459,9 +459,9 @@ class TestProperty12TruncationIsGate5Exclusive:
     ) -> None:
         """No gate other than 5 ever produces a 'truncated' outcome."""
         gate = _make_gate(
-            per_strategy_max_notional_usd=5000,
+            per_strategy_max_notional=5000,
             per_strategy_max_contracts=50,
-            max_position_size_usd=10000,
+            max_position_size=10000,
             concentration_limit_pct=99.0,
         )
 

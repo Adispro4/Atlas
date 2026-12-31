@@ -127,7 +127,7 @@ class TestProperty3DecimalOnlyArithmetic:
             if pos.quantity != Decimal(0):
                 ledger.restore_position(pos)
 
-        provider = TickBasedEquityProvider(ledger=ledger, initial_equity=initial_equity)
+        provider = TickBasedEquityProvider(ledger=ledger, initial_equity=initial_equity, currency="GBP")
         result = asyncio.run(provider.get_equity())
 
         assert type(result) is Decimal, f"Expected Decimal, got {type(result)}"
@@ -182,14 +182,14 @@ class TestProperty12DualProcessLockfileIsolation:
 # ══════════════════════════════════════════════════════════════════════════════
 
 
-def _make_breaker(daily_loss_limit_usd: float = 10000.0) -> DailyCircuitBreaker:
+def _make_breaker(daily_loss_limit: float = 10000.0) -> DailyCircuitBreaker:
     """Create a DailyCircuitBreaker with mock dependencies."""
     from unittest.mock import AsyncMock, MagicMock
 
     from src.gateway.gateway import ConnectionState
 
     config = MagicMock()
-    config.risk.daily_loss_limit_usd = daily_loss_limit_usd
+    config.risk.daily_loss_limit = daily_loss_limit
     gw = MagicMock()
     gw._connection_state = ConnectionState.CONNECTED
     gw.is_connected = True
@@ -218,7 +218,7 @@ class TestProperty5SessionResetClearsDailyState:
         """After try_session_reset, triggered=False and state=None (ready for fresh capture)."""
         from zoneinfo import ZoneInfo
 
-        breaker = _make_breaker(daily_loss_limit_usd=5000.0)
+        breaker = _make_breaker(daily_loss_limit=5000.0)
 
         # Set up a prior state
         breaker.evaluate(session_equity)  # capture session start
@@ -272,7 +272,7 @@ class TestProperty6BracketPreservationOnDailyHalt:
         order_rows = [(oid,) for oid in parent_ids]
 
         config = MagicMock()
-        config.risk.daily_loss_limit_usd = 5000.0
+        config.risk.daily_loss_limit = 5000.0
         gw = MagicMock()
         gw._connection_state = ConnectionState.CONNECTED
         gw.is_connected = True
@@ -325,7 +325,7 @@ class TestProperty4IndependentStateMachines:
         - neither: normal operation
         """
         kill_switch_event = asyncio.Event()
-        breaker = _make_breaker(daily_loss_limit_usd=10000.0)
+        breaker = _make_breaker(daily_loss_limit=10000.0)
 
         # Set up initial state
         breaker.evaluate(Decimal("100000"))
@@ -498,7 +498,7 @@ def _make_monitor_for_property(
     config = MagicMock()
     config.risk.kill_switch_max_drawdown_pct = max_drawdown_pct
     config.risk.gap_scenario_action = gap_scenario_action
-    config.risk.daily_loss_limit_usd = 10000.0
+    config.risk.daily_loss_limit = 10000.0
     config.ibkr.trading_mode = "paper"
     # Prevent MagicMock leak: stringified MagicMock creates real dirs
     config.storage.log_dir = tempfile.mkdtemp()

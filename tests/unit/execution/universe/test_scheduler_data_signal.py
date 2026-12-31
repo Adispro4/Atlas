@@ -9,11 +9,13 @@ from __future__ import annotations
 
 import asyncio
 from datetime import UTC, datetime, timedelta
+from decimal import Decimal
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock
 
 import pandas as pd
 
+from src.core.markets import US
 from src.execution.universe.universe_scheduler import (
     UniverseRebalanceScheduler,
     _ActiveUniverseStrategy,
@@ -34,8 +36,7 @@ def _make_scheduler(
     ctx = MagicMock()
     ctx.config.execution.universe_strategies = []
     ctx.config.execution.universe_bracket_overrides = {}
-    ctx.config.execution.daily_wake_time_et = "15:30"
-    ctx.config.execution.order_submission_deadline_et = "15:55"
+    ctx.config.execution.market_of.return_value = US
     ctx.config.execution.min_fresh_data_pct = min_fresh_data_pct
     ctx.config.backtest.universe_computation_timeout_sec = universe_computation_timeout_sec
 
@@ -54,6 +55,7 @@ def _make_scheduler(
     gw.deregister_consumer = MagicMock()
 
     return UniverseRebalanceScheduler(
+        rates=MagicMock(to_base=MagicMock(return_value=Decimal(1))),
         context=ctx,
         execution_manager=MagicMock(),
         state_persistence=MagicMock(),

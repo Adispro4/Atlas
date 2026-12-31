@@ -1,6 +1,6 @@
 # Feature: universe-live-execution-path
 # Tasks 5.6-5.9: Property tests for _DeltaComputationEngine (P1, P2, P3, P18)
-"""Hypothesis property tests for ``_DeltaComputationEngine.compute()``.
+"""Hypothesis property tests for ``_DeltaComputationEngine.compute(, rates={})``.
 
 P1:  Signed delta correctness — current + signed_delta == floor(weight*equity/price).
 P2:  Sell-before-buy ordering.
@@ -115,7 +115,7 @@ def test_prop_1_signed_delta_correctness(data: tuple[PortfolioTarget, dict[str, 
     """For every symbol, current + signed_delta == floor(weight * equity / price)."""
     target, prices, equity = data
 
-    result = _DeltaComputationEngine.compute(target, prices, equity, {}, "prop1")
+    result = _DeltaComputationEngine.compute(target, prices, equity, {}, "prop1", rates={})
 
     # Build a map of signed deltas from the result.
     deltas: dict[str, Decimal] = {}
@@ -154,7 +154,7 @@ def test_prop_2_sell_before_buy_ordering(data: tuple[PortfolioTarget, dict[str, 
             # Give an existing position larger than target to produce a SELL.
             current[sym] = _make_position(sym, equity)
 
-    result = _DeltaComputationEngine.compute(target, prices, equity, current, "prop2")
+    result = _DeltaComputationEngine.compute(target, prices, equity, current, "prop2", rates={})
 
     if not result:
         return
@@ -177,7 +177,7 @@ def test_prop_3_decimal_isolation(data: tuple[PortfolioTarget, dict[str, float],
     """All quantity and limit_price on every _DeltaOrder are Decimal instances."""
     target, prices, equity = data
 
-    result = _DeltaComputationEngine.compute(target, prices, equity, {}, "prop3")
+    result = _DeltaComputationEngine.compute(target, prices, equity, {}, "prop3", rates={})
 
     for order in result:
         assert isinstance(order.quantity, Decimal), (
@@ -244,7 +244,7 @@ def test_prop_18_full_exit_for_dropped_symbols(
     """Symbols in current_positions but absent from target produce SELL equal to full qty."""
     target, prices, equity, current = data
 
-    result = _DeltaComputationEngine.compute(target, prices, equity, current, "prop18")
+    result = _DeltaComputationEngine.compute(target, prices, equity, current, "prop18", rates={})
 
     # Identify dropped symbols.
     dropped = {sym for sym in current if sym not in target.positions}

@@ -180,7 +180,7 @@ def test_a_failed_run_an_unknown_run_and_an_unknown_strategy(folder: Folder) -> 
 def test_a_strategy_that_answers_differently_is_refused(folder: Folder) -> None:
     source = (folder.implementations / "buyer.py").read_text()
     folder.write_strategy(
-        "buyer", "_calls = []\n" + source.replace("len(data) % 7", "(_calls.append(1) or id(data)) % 7")
+        "buyer", "import random\n\n" + source.replace("len(data) % 7", "random.SystemRandom().randrange(7)")
     )
     run_id, ended = folder.run()
     assert ended == "finished"
@@ -262,6 +262,62 @@ def test_retiring_needs_an_empty_account(folder: Folder) -> None:
     connection.close()
     retire(config, "buyer", "test")
     assert ReleaseStore(folder.database).names() == []
+
+
+# ── One fund of a group ──────────────────────────────────────────────────────
+
+
+def one_group(folder: Folder) -> SystemConfig:
+    """AAA and BBB hold the same thing."""
+    folder.listings = {"AAA": {"group": "SP500"}, "BBB": {"group": "SP500"}}
+    return settings(folder)
+
+
+def test_a_second_fund_of_a_group_waits_until_the_other_is_retired(folder: Folder) -> None:
+    config = one_group(folder)
+    first, _ = folder.run()
+    promote(config, first, "buyer")
+    other, _ = folder.run(buyer(symbol="BBB"))
+    with pytest.raises(ReleaseError) as refused:
+        promote(config, other, "buyer", name="buyer_bbb")
+    assert str(refused.value) == (
+        "BBB holds the same as AAA, which buyer trades. An account trades only one of them. "
+        "Test the strategy with AAA, or retire buyer first"
+    )
+    assert ReleaseStore(folder.database).names() == ["buyer"]
+
+    account(folder)
+    retire(config, "buyer", "changed the fund")
+    assert promote(config, other, "buyer", name="buyer_bbb").form.symbols == ["BBB"]
+
+
+def test_a_new_version_may_change_the_fund_if_nothing_is_held(folder: Folder) -> None:
+    config = one_group(folder)
+    first, _ = folder.run()
+    promote(config, first, "buyer")
+    other, _ = folder.run(buyer(symbol="BBB"))
+    account(folder, AAA=10)
+    with pytest.raises(ReleaseError, match="still has 10 AAA"):
+        promote(config, other, "buyer")
+    connection = sqlite3.connect(folder.root / "state.sqlite")
+    connection.execute("DELETE FROM strategy_positions")
+    connection.commit()
+    connection.close()
+    assert promote(config, other, "buyer").form.symbols == ["BBB"]
+
+
+def test_a_universe_with_two_funds_of_a_group_is_not_promoted(folder: Folder) -> None:
+    """It holds both and sells them in turn, so that everything else of the promotion passes."""
+    turns = 'positions = {symbol: 0.4 for symbol in universe_data} if universe_data["AAA"].index[-1].isocalendar()[1] % 2 else {}'
+    source = UNIVERSE.replace(
+        '        return {"positions": {symbol: 0.4 for symbol in universe_data},',
+        f'        {turns}\n        return {{"positions": positions,',
+    )
+    folder.write_strategy("pair", with_parameters(source))
+    config = one_group(folder)
+    run_id, _ = folder.run(StrategyRun(name="pair"))
+    with pytest.raises(ReleaseError, match="AAA holds the same as BBB, and an account trades only one of them"):
+        promote(config, run_id, "pair")
 
 
 # ── Repeating the test ───────────────────────────────────────────────────────

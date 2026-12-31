@@ -11,6 +11,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from src.cli.research.data_commands import _equity_spec
 from src.cli.shared import (
     _DOMAIN,
     _auto_evaluate_after_sweep,
@@ -23,7 +24,6 @@ from src.cli.shared import (
 )
 from src.core.errors import IBKRConnectionError
 from src.core.request_ids import RequestIdDispenser
-from src.data.historical.models import ContractSpec, EquitySpec
 from src.data.historical.parquet_store import ParquetStore
 
 
@@ -33,6 +33,7 @@ if TYPE_CHECKING:
 
     from src.backtest.adhoc_builder import AdhocBacktestResult
     from src.core.config import SystemConfig
+    from src.data.historical.models import ContractSpec
 
 
 logger = logging.getLogger(__name__)
@@ -222,16 +223,7 @@ def _auto_download_for_sweep(
     effective_start = start_date if start_date else datetime(2020, 1, 1, tzinfo=UTC)
     effective_end = end_date if end_date else datetime.now(tz=UTC).replace(hour=0, minute=0, second=0, microsecond=0)
 
-    specs: list[ContractSpec] = [
-        EquitySpec(
-            sec_type="STK",
-            symbol=sym,
-            exchange="SMART",
-            primary_exchange="SMART",
-            currency="USD",
-        )
-        for sym in symbols
-    ]
+    specs: list[ContractSpec] = [_equity_spec(config, sym, None, None) for sym in symbols]
 
     request_id_dispenser = RequestIdDispenser(start_id=1000)
     service = StandaloneDownloadService(

@@ -33,9 +33,9 @@ from src.core.errors import ConfigurationError
 
 def _exec_cfg(**overrides: object) -> ExecutionConfig:
     """Build an ExecutionConfig with universe-safe defaults, overridable per-field."""
+    times = {"run": overrides.pop("run", "09:00"), "deadline": overrides.pop("deadline", "09:20")}
     defaults: dict[str, object] = {
-        "daily_wake_time_et": "09:00",
-        "order_submission_deadline_et": "09:20",
+        "markets": {"US": times},
         "eod_refresh_time_et": "16:30",
         "eod_refresh_retry_time_et": "08:00",
         "eod_refresh_retry_enabled": True,
@@ -54,9 +54,9 @@ class TestUniverseConfigDefaults:
         """ExecutionConfig() with no args must succeed (backward compat)."""
         cfg = ExecutionConfig()
         assert cfg.universe_strategies == []
-        assert cfg.daily_wake_time_et == "09:00"
+        assert cfg.markets.US.run == "09:00"
         assert cfg.weekly_rebalance_day == 0
-        assert cfg.order_submission_deadline_et == "09:20"
+        assert cfg.markets.US.deadline == "09:20"
         assert cfg.eod_refresh_time_et == "16:30"
         assert cfg.eod_refresh_enabled is True
         assert cfg.snapshot_failure_alert_threshold_pct == 0.0
@@ -88,35 +88,35 @@ class TestUniverseTimeOrdering:
     """Verify time ordering constraints raise ConfigurationError on violation."""
 
     def test_wake_after_deadline_raises(self) -> None:
-        """daily_wake_time_et >= order_submission_deadline_et → ConfigurationError."""
-        with pytest.raises(ConfigurationError, match="strictly before"):
-            _exec_cfg(daily_wake_time_et="16:00", order_submission_deadline_et="09:20")
+        """markets.US.run >= markets.US.deadline → ConfigurationError."""
+        with pytest.raises(ConfigurationError, match="must be before its deadline"):
+            _exec_cfg(run="16:00", deadline="09:20")
 
     def test_wake_equal_to_deadline_raises(self) -> None:
         """Exact equality is also a violation (not strictly before)."""
-        with pytest.raises(ConfigurationError, match="strictly before"):
-            _exec_cfg(daily_wake_time_et="09:20", order_submission_deadline_et="09:20")
+        with pytest.raises(ConfigurationError, match="must be before its deadline"):
+            _exec_cfg(run="09:20", deadline="09:20")
 
     def test_eod_refresh_before_deadline_raises(self) -> None:
-        """eod_refresh_time_et <= order_submission_deadline_et → ConfigurationError."""
+        """eod_refresh_time_et <= markets.US.deadline → ConfigurationError."""
         with pytest.raises(ConfigurationError, match="strictly after"):
-            _exec_cfg(eod_refresh_time_et="09:10", order_submission_deadline_et="09:20")
+            _exec_cfg(eod_refresh_time_et="09:10", deadline="09:20")
 
     def test_eod_refresh_equal_to_deadline_raises(self) -> None:
         """Exact equality is also a violation (not strictly after)."""
         with pytest.raises(ConfigurationError, match="strictly after"):
-            _exec_cfg(eod_refresh_time_et="09:20", order_submission_deadline_et="09:20")
+            _exec_cfg(eod_refresh_time_et="09:20", deadline="09:20")
 
     def test_deadline_too_close_to_the_opening_auction_raises(self) -> None:
         with pytest.raises(ConfigurationError, match="opening auction"):
-            _exec_cfg(order_submission_deadline_et="09:26")
+            _exec_cfg(deadline="09:26")
 
     def test_retry_after_wake_raises_when_enabled(self) -> None:
-        """eod_refresh_retry_time_et >= daily_wake_time_et when retry enabled → error."""
+        """eod_refresh_retry_time_et >= markets.US.run when retry enabled → error."""
         with pytest.raises(ConfigurationError, match="strictly before"):
             _exec_cfg(
                 eod_refresh_retry_time_et="16:00",
-                daily_wake_time_et="09:00",
+                run="09:00",
                 eod_refresh_retry_enabled=True,
             )
 
@@ -125,7 +125,7 @@ class TestUniverseTimeOrdering:
         with pytest.raises(ConfigurationError, match="strictly before"):
             _exec_cfg(
                 eod_refresh_retry_time_et="09:00",
-                daily_wake_time_et="09:00",
+                run="09:00",
                 eod_refresh_retry_enabled=True,
             )
 
@@ -133,7 +133,7 @@ class TestUniverseTimeOrdering:
         """When retry is disabled, ordering constraint is not checked."""
         cfg = _exec_cfg(
             eod_refresh_retry_time_et="16:00",
-            daily_wake_time_et="09:00",
+            run="09:00",
             eod_refresh_retry_enabled=False,
         )
         assert cfg.eod_refresh_retry_time_et == "16:00"
@@ -141,12 +141,12 @@ class TestUniverseTimeOrdering:
     def test_valid_ordering_accepted(self) -> None:
         """A valid ordering passes without error."""
         cfg = _exec_cfg(
-            daily_wake_time_et="09:00",
-            order_submission_deadline_et="09:20",
+            run="09:00",
+            deadline="09:20",
             eod_refresh_time_et="16:30",
             eod_refresh_retry_time_et="08:00",
         )
-        assert cfg.daily_wake_time_et == "09:00"
+        assert cfg.markets.US.run == "09:00"
 
 
 class TestUniverseTimeFormat:
@@ -154,15 +154,15 @@ class TestUniverseTimeFormat:
 
     @pytest.mark.parametrize("bad_value", ["25:00", "1:30", "abc", "24:00", "12:60", "", "15:5"])
     def test_invalid_wake_time_format(self, bad_value: str) -> None:
-        """Invalid HH:MM for daily_wake_time_et raises ConfigurationError."""
+        """Invalid HH:MM for markets.US.run raises ConfigurationError."""
         with pytest.raises(ConfigurationError, match="not valid HH:MM"):
-            _exec_cfg(daily_wake_time_et=bad_value)
+            _exec_cfg(run=bad_value)
 
     @pytest.mark.parametrize("bad_value", ["25:00", "1:30", "abc"])
     def test_invalid_deadline_format(self, bad_value: str) -> None:
-        """Invalid HH:MM for order_submission_deadline_et raises ConfigurationError."""
+        """Invalid HH:MM for markets.US.deadline raises ConfigurationError."""
         with pytest.raises(ConfigurationError, match="not valid HH:MM"):
-            _exec_cfg(order_submission_deadline_et=bad_value)
+            _exec_cfg(deadline=bad_value)
 
     @pytest.mark.parametrize("bad_value", ["25:00", "1:30", "abc"])
     def test_invalid_eod_refresh_format(self, bad_value: str) -> None:
@@ -179,13 +179,13 @@ class TestUniverseTimeFormat:
     def test_valid_boundary_times(self) -> None:
         """00:00 and 23:59 are valid HH:MM values."""
         cfg = _exec_cfg(
-            daily_wake_time_et="00:00",
-            order_submission_deadline_et="00:01",
+            run="00:00",
+            deadline="00:01",
             eod_refresh_time_et="23:59",
             eod_refresh_retry_time_et="00:00",
             eod_refresh_retry_enabled=False,
         )
-        assert cfg.daily_wake_time_et == "00:00"
+        assert cfg.markets.US.run == "00:00"
         assert cfg.eod_refresh_time_et == "23:59"
 
 
@@ -310,10 +310,10 @@ class TestUniverseConfigFrozen:
             cfg.universe_strategies = ["new"]  # type: ignore[misc]
 
     def test_cannot_mutate_daily_wake_time(self) -> None:
-        """Attempting to set daily_wake_time_et on a frozen model raises."""
+        """Attempting to set the US run time on a frozen model raises."""
         cfg = _exec_cfg()
         with pytest.raises(ValidationError):
-            cfg.daily_wake_time_et = "10:00"  # type: ignore[misc]
+            cfg.markets.US.run = "10:00"  # type: ignore[misc]
 
     def test_bracket_override_frozen(self) -> None:
         """UniverseBracketOverrideConfig is frozen."""

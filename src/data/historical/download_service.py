@@ -35,7 +35,7 @@ from src.core.config import IBKRConfig
 from src.core.request_ids import RequestIdDispenser
 from src.data.historical.downloader import HistoricalDownloader
 from src.data.historical.metadata import MetadataIndex
-from src.data.historical.models import BatchResult
+from src.data.historical.models import BatchResult, EquitySpec
 from src.data.historical.models import validate_symbols as _validate_symbols_impl
 from src.data.historical.normalizer import DataNormalizer
 from src.data.historical.parquet_store import ParquetStore
@@ -473,6 +473,9 @@ class StandaloneDownloadService:
         ibapi_contract.secType = sec_type
         ibapi_contract.exchange = exchange
         ibapi_contract.currency = currency
+        # Through SMART, IBKR finds a London fund only with its listing exchange.
+        if isinstance(spec, EquitySpec) and spec.primary_exchange != exchange:
+            ibapi_contract.primaryExchange = spec.primary_exchange
 
         trading_hours: str | None = None
         liquid_hours: str | None = None

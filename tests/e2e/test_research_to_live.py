@@ -17,8 +17,9 @@ from typing import TYPE_CHECKING, Any
 import pandas as pd
 import pytest
 
-from src.backtest.sessions import us_sessions
+from src.backtest.sessions import sessions_of
 from src.cli.research import commands
+from src.core.markets import US
 from src.data.historical.metadata import MetadataIndex
 from src.data.historical.parquet_store import ParquetStore
 
@@ -61,6 +62,7 @@ _FIRST_BAR = date(2026, 6, 1)
 _FIRST_DAY = date(2026, 9, 15)
 _LAST_DAY = date(2026, 10, 9)
 _LABOR_DAY = date(2026, 9, 7)
+_RATE = 1.25
 _PAUSED, _OFF, _FLATTENED = date(2026, 9, 17), date(2026, 9, 22), date(2026, 9, 25)
 """Days on which the operator pauses the strategy, leaves Atlas off, and closes the position."""
 
@@ -69,7 +71,7 @@ def _prices() -> pd.DataFrame:
     """Prices that never reach a stop-loss or target. The strategy wants to buy on the paused day and the day off."""
     dice = random.Random(536)  # noqa: S311 — not a secret
     close, rows = 100.0, []
-    days = us_sessions(_FIRST_BAR, _LAST_DAY)
+    days = sessions_of(US, _FIRST_BAR, _LAST_DAY)
     for _day in days:
         open_ = round(close * dice.uniform(0.993, 1.007), 2)
         close = round(open_ * dice.uniform(0.992, 1.008), 2)
@@ -82,7 +84,7 @@ def _store(harness: Harness, prices: pd.DataFrame) -> None:
     """What ``research.py download`` and ``research.py rates`` would leave."""
     store = ParquetStore(harness.folder / "historical")
     store.write(prices, "KO", "STK", "1 day")
-    rates = pd.DataFrame(dict.fromkeys(("open", "high", "low", "close"), 1.25) | {"volume": 0.0}, index=prices.index)
+    rates = pd.DataFrame(dict.fromkeys(("open", "high", "low", "close"), _RATE) | {"volume": 0.0}, index=prices.index)
     store.write(rates, "GBP.USD", "CASH", "1 day")
     metadata = MetadataIndex(harness.folder / "historical" / "metadata.sqlite")
     metadata.update_last_downloaded("KO", "STK", "SMART", "USD", "1 day", datetime.now(UTC))
@@ -112,7 +114,8 @@ def _trade(harness: Harness, prices: pd.DataFrame) -> None:
     """Run ``live.py`` once on every day but one."""
     broker = harness.broker
     broker.holidays.add(_LABOR_DAY)
-    for day in us_sessions(_FIRST_DAY, _LAST_DAY):
+    broker.pound_in_dollars = _RATE
+    for day in sessions_of(US, _FIRST_DAY, _LAST_DAY):
         past = prices[prices.index < pd.Timestamp(day, tz="UTC")]
         today = prices.loc[pd.Timestamp(day, tz="UTC")]
         broker.close_market()

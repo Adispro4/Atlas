@@ -281,7 +281,7 @@ def _make_dry_run_monitor(
     config = MagicMock()
     config.risk.kill_switch_max_drawdown_pct = max_drawdown_pct
     config.risk.gap_scenario_action = "flatten_and_halt"
-    config.risk.daily_loss_limit_usd = daily_loss_limit
+    config.risk.daily_loss_limit = daily_loss_limit
     config.ibkr.trading_mode = "dry_run"
     config.storage.log_dir = tempfile.mkdtemp()
 
@@ -551,9 +551,9 @@ def _make_property_em(tmp_path: Any, *, action: str, qty: int) -> tuple[Any, Any
             "audit_db": str(tmp_path / "dry_audit.sqlite"),
         },
         risk={
-            "per_strategy_max_notional_usd": 250000,
+            "per_strategy_max_notional": 250000,
             "per_strategy_max_contracts": 10000,
-            "max_position_size_usd": 500000,
+            "max_position_size": 500000,
             "concentration_limit_pct": 100.0,
         },
     )

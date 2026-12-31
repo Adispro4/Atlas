@@ -10,9 +10,14 @@ and start it again.
 
 What it models: orders and brackets, one-cancels-other groups, the opening
 auction, day orders expiring, partial fills, positions, executions with IDs and
-commissions, historical daily bars, trading hours and account marks. It has no
+commissions, historical daily bars, trading hours, account marks and values, and
+the exchange rate between GBP and USD, which is 1 unless a test sets it. It has no
 market data subscription, so ``reqMktData`` answers with error 10089, as Adam's
 account does.
+
+US stocks are all symbols that are not in ``london``. Those listed there trade in
+London, with hours, holidays, currency, price steps and an opening auction of
+their own, and each market is opened and closed by itself.
 """
 
 from __future__ import annotations
@@ -22,14 +27,14 @@ import queue
 import threading
 from copy import copy
 from dataclasses import dataclass, field
-from datetime import UTC, date, datetime, time, timedelta
+from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 from typing import TYPE_CHECKING, Any
 from zoneinfo import ZoneInfo
 
 from ibapi.client import EClient
 from ibapi.commission_and_fees_report import CommissionAndFeesReport
-from ibapi.common import BarData, HistoricalSession
+from ibapi.common import BarData, HistoricalSession, PriceIncrement
 from ibapi.contract import Contract, ContractDetails
 from ibapi.execution import Execution
 from ibapi.order_state import OrderState
@@ -44,6 +49,17 @@ if TYPE_CHECKING:
 ET = ZoneInfo("US/Eastern")
 ACCOUNT = "DU0000000"
 UNSET_DOUBLE = 1.7976931348623157e308
+
+_LSE = "LSEETF"
+_CALENDAR = {"CSPX": "USD"}
+"""The fund whose hours stand for London. IBKR knows it whether or not a strategy trades it."""
+_ZONES = {"US": "US/Eastern", "LONDON": "MET"}
+"""The time zone in which IBKR gives the hours. MET is one hour ahead of London."""
+_HOURS = {"US": ("0930", "1600", "1300"), "LONDON": ("0900", "1750", "1330")}
+"""Open, close and the close of a half day, as IBKR sends them."""
+_US_STEPS = [(0.0, 0.0001), (1.0, 0.01)]
+_LONDON_STEPS = {"VUAG": [(0.0, 0.01), (100.0, 0.02)], "VUSA": [(0.0, 0.0025)]}
+_OTHER_LONDON_STEPS = [(0.0, 0.01)]
 
 _WORKING = frozenset({"PreSubmitted", "Submitted", "PendingCancel"})
 
@@ -84,6 +100,7 @@ class SimOrder:
 
     @property
     def is_opening(self) -> bool:
+        """Waits for an opening auction."""
         return bool(self.order.tif == "OPG")
 
 
@@ -120,6 +137,11 @@ class Faults:
     ignore_history: bool = False
     auction_cancels: bool = False
     auction_ignores: bool = False
+    market_order_fills: float | None = None
+    """The most shares of a market order that fill. The rest waits, as on paper TWS on 31 December 2026."""
+    no_market_rule: set[str] = field(default_factory=set)
+    """Symbols whose price steps IBKR does not send."""
+    no_account_values: bool = False
 
 
 @dataclass
@@ -130,9 +152,24 @@ class SimBroker:
     bars: dict[str, list[tuple[date, float, float, float, float, float]]] = field(default_factory=dict)
     holidays: set[date] = field(default_factory=set)
     half_days: set[date] = field(default_factory=set)
+    london: dict[str, str] = field(default_factory=dict)
+    """Symbols listed in London, with their currency."""
+    london_holidays: set[date] = field(default_factory=set)
+    london_half_days: set[date] = field(default_factory=set)
     unknown_symbols: set[str] = field(default_factory=set)
     faults: Faults = field(default_factory=Faults)
     account: str = ACCOUNT
+    base_currency: str = "GBP"
+    net_liquidation: float = 100_000.0
+    cash: dict[str, float] = field(default_factory=lambda: {"GBP": 100_000.0})
+    pound_in_dollars: float | None = 1.0
+    """The exchange rate now. ``None``: IBKR sends none."""
+    past_pound_in_dollars: dict[date, float] = field(default_factory=dict)
+    """The rate at the end of past days, where it was not the one of now."""
+    position_currencies: dict[str, str] = field(default_factory=dict)
+    """Positions held on a listing in another currency than the USD one that Atlas finds."""
+    converted: dict[str, float] = field(default_factory=dict)
+    """Currencies that were converted into dollars. TWS lists them among the positions, as the pair with the dollar."""
 
     def __post_init__(self) -> None:
         self._lock = threading.RLock()
@@ -140,16 +177,47 @@ class SimBroker:
         self._perm_ids = itertools.count(900_001)
         self._exec_ids = itertools.count(1)
         self._con_ids: dict[str, int] = {}
+        self._rule_ids: dict[str, int] = {}
+        self._open: set[str] = set()
         self._held_back: dict[int, SimOrder] = {}
         self._account_subscribers: set[int] = set()
         self._position_subscribers: set[int] = set()
         self.orders: dict[int, SimOrder] = {}
         self.fills: list[SimFill] = []
         self.positions: dict[str, SimPosition] = {}
-        self.market_open = False
+        self.rejected: list[tuple[str, int]] = []
         self.calls: list[str] = []
         self.sent: list[SimOrder] = []
         self.moved_limits: list[tuple[str, float]] = []
+
+    # ── Markets ──────────────────────────────────────────────────────────
+
+    def listed_currency(self, symbol: str) -> str | None:
+        """The currency of a London listing, or ``None`` for a US stock."""
+        if not self.london:
+            return None
+        return (_CALENDAR | self.london).get(symbol)
+
+    def market_of(self, symbol: str) -> str:
+        return "US" if self.listed_currency(symbol) is None else "LONDON"
+
+    @property
+    def market_open(self) -> bool:
+        """Whether the US market is open."""
+        return "US" in self._open
+
+    @market_open.setter
+    def market_open(self, is_open: bool) -> None:
+        self._set_open("US", is_open)
+
+    def _set_open(self, market: str, is_open: bool) -> None:
+        if is_open:
+            self._open.add(market)
+        else:
+            self._open.discard(market)
+
+    def _trading(self, symbol: str) -> bool:
+        return self.market_of(symbol) in self._open
 
     # ── Installing in place of the network ───────────────────────────────
 
@@ -166,6 +234,7 @@ class SimBroker:
             "reqAllOpenOrders": self._req_all_open_orders,
             "reqExecutions": self._req_executions,
             "reqContractDetails": self._req_contract_details,
+            "reqMarketRule": self._req_market_rule,
             "reqHistoricalData": self._req_historical_data,
             "reqMktData": self._req_mkt_data,
             "cancelMktData": lambda _client, _req_id: None,
@@ -259,7 +328,11 @@ class SimBroker:
         for symbol, pos in self.positions.items():
             if symbol != changed and (changed is not None or pos.quantity == 0):
                 continue
-            self._send(client, "position", ACCOUNT, self.contract(symbol), Decimal(str(pos.quantity)), pos.avg_cost)
+            contract = self._held_contract(symbol)
+            self._send(client, "position", ACCOUNT, contract, Decimal(str(pos.quantity)), pos.avg_cost)
+        if changed is None:
+            for currency, amount in self.converted.items():
+                self._send(client, "position", ACCOUNT, self._pair(currency), Decimal(str(amount)), 1.3)
 
     def _req_all_open_orders(self, client: Any) -> None:
         with self._lock:
@@ -278,18 +351,50 @@ class SimBroker:
                     self._send(client, "commissionAndFeesReport", self._commission(fill))
             self._send(client, "execDetailsEnd", req_id)
 
-    def _req_contract_details(self, client: Any, req_id: int, contract: Any) -> None:
+    def _found(self, contract: Any) -> bool:
+        """Whether IBKR knows the contract that is asked for. A London fund needs its listing exchange."""
+        currency = self.listed_currency(contract.symbol)
         if contract.symbol in self.unknown_symbols:
-            self._send(client, "error", req_id, 0, 200, "No security definition has been found for the request")
+            return False
+        return currency is None or (contract.currency, contract.primaryExchange) == (currency, _LSE)
+
+    def _unknown_contract(self, client: Any, req_id: int) -> None:
+        self._send(client, "error", req_id, 0, 200, "No security definition has been found for the request")
+
+    def _req_contract_details(self, client: Any, req_id: int, contract: Any) -> None:
+        if not self._found(contract):
+            self._unknown_contract(client, req_id)
             return
+        market = self.market_of(contract.symbol)
         details = ContractDetails()
         details.contract = self.contract(contract.symbol)
-        details.timeZoneId = "US/Eastern"
-        details.liquidHours = self.liquid_hours()
+        details.timeZoneId = _ZONES[market]
+        details.liquidHours = self.liquid_hours(market=market)
         details.tradingHours = details.liquidHours
-        details.minTick = 0.01
+        details.minTick = 0.01 if market == "US" else 0.0001  # not the price step
+        details.priceMagnifier = 1
+        rule = self._rule_ids.setdefault(contract.symbol if market == "LONDON" else "", 26 + len(self._rule_ids))
+        details.validExchanges = f"SMART,{details.contract.primaryExchange}"
+        details.marketRuleIds = f"{rule},{rule}"
         self._send(client, "contractDetails", req_id, details)
         self._send(client, "contractDetailsEnd", req_id)
+
+    def price_steps(self, symbol: str) -> list[tuple[float, float]]:
+        """Lowest price of each range and its step."""
+        if self.market_of(symbol) == "US":
+            return _US_STEPS
+        return _LONDON_STEPS.get(symbol, _OTHER_LONDON_STEPS)
+
+    def _req_market_rule(self, client: Any, rule_id: int) -> None:
+        (symbol,) = (symbol for symbol, known in self._rule_ids.items() if known == rule_id)
+        if symbol in self.faults.no_market_rule:
+            return
+        increments = []
+        for low, step in self.price_steps(symbol) if symbol else _US_STEPS:
+            increment = PriceIncrement()
+            increment.lowEdge, increment.increment = low, step
+            increments.append(increment)
+        self._send(client, "marketRule", rule_id, increments)
 
     def _req_historical_data(  # noqa: PLR0913 — ibapi signature
         self,
@@ -307,8 +412,16 @@ class SimBroker:
     ) -> None:
         if self.faults.ignore_history:
             return
+        if contract.secType == "CASH":
+            self._send_rates(client, reqId, contract, durationStr, barSizeSetting, whatToShow, formatDate)
+            return
+        if self.market_of(contract.symbol) == "LONDON" and not self._found(contract):
+            self._unknown_contract(client, reqId)
+            return
         if whatToShow == "SCHEDULE":
-            self._send(client, "historicalSchedule", reqId, "", "", "US/Eastern", self._past_sessions(durationStr))
+            market = self.market_of(contract.symbol)
+            sessions = self._past_sessions(durationStr, market)
+            self._send(client, "historicalSchedule", reqId, "", "", _ZONES[market], sessions)
             return
         rows = self.bars.get(contract.symbol)
         if not rows or barSizeSetting != "1 day":
@@ -324,25 +437,57 @@ class SimBroker:
             self._send(client, "historicalData", reqId, bar)
         self._send(client, "historicalDataEnd", reqId, "", "")
 
-    def _past_sessions(self, duration: str) -> list[HistoricalSession]:
+    def _send_rates(
+        self, client: Any, req_id: int, contract: Any, duration: str, bar_size: str, what: str, format_date: int
+    ) -> None:
+        assert (contract.symbol, contract.currency, contract.exchange) == ("GBP", "USD", "IDEALPRO")
+        assert what == "MIDPOINT"
+        if self.pound_in_dollars is None:
+            self._send(client, "error", req_id, 0, 162, "Historical Market Data Service error message: no data")
+            return
+        now = datetime.now(UTC)
+        if bar_size == "1 day":
+            count, unit = duration.split()
+            days = int(count) * (365 if unit == "Y" else 1)
+            past = [now.date() - timedelta(days=back) for back in range(days, 0, -1)]
+            closes = [(f"{day:%Y%m%d}", self.past_pound_in_dollars.get(day, self.pound_in_dollars)) for day in past]
+        else:
+            assert (bar_size, format_date) == ("1 hour", 2)
+            hour = now.replace(minute=0, second=0, microsecond=0)
+            closes = [
+                (str(int((hour - timedelta(hours=back)).timestamp())), self.pound_in_dollars)
+                for back in range(3, -1, -1)
+            ]
+        for stamp, rate in closes:
+            bar = BarData()
+            bar.date = stamp
+            bar.open = bar.high = bar.low = bar.close = rate
+            bar.volume = bar.wap = Decimal(-1)
+            bar.barCount = -1
+            self._send(client, "historicalData", req_id, bar)
+        self._send(client, "historicalDataEnd", req_id, "", "")
+
+    def _past_sessions(self, duration: str, market: str) -> list[HistoricalSession]:
         count, unit = duration.split()
         assert unit == "Y" or int(count) <= 365, f"IBKR refuses a duration of {duration}"
         days = int(count) * (365 if unit == "Y" else 1)
-        today = datetime.now(ET).date()
+        today = datetime.now(ZoneInfo(_ZONES[market])).date()
+        opens, closes, _half = _HOURS[market]
         sessions = []
         for back in range(days, -1, -1):
             day = today - timedelta(days=back)
-            if self.trades_on(day):
+            if self.trades_on(day, market):
                 session = HistoricalSession()
                 session.refDate = day.strftime("%Y%m%d")
-                session.startDateTime = f"{day:%Y%m%d}-09:30:00"
-                session.endDateTime = f"{day:%Y%m%d}-16:00:00"
+                session.startDateTime = f"{day:%Y%m%d}-{opens[:2]}:{opens[2:]}:00"
+                session.endDateTime = f"{day:%Y%m%d}-{closes[:2]}:{closes[2:]}:00"
                 sessions.append(session)
         return sessions
 
-    def trades_on(self, day: date) -> bool:
+    def trades_on(self, day: date, market: str = "US") -> bool:
         """Whether the market opens on *day*."""
-        return day.weekday() < 5 and day not in self.holidays  # up to Friday
+        holidays = self.holidays if market == "US" else self.london_holidays
+        return day.weekday() < 5 and day not in holidays  # up to Friday
 
     def _req_mkt_data(self, client: Any, req_id: int, *_args: Any) -> None:
         self._send(client, "error", req_id, 0, 10089, "Requested market data requires additional subscription for API.")
@@ -355,13 +500,29 @@ class SimBroker:
             else:
                 self._account_subscribers.discard(id(client))
 
+    def _held_contract(self, symbol: str) -> Contract:
+        contract = self.contract(symbol)
+        contract.currency = self.position_currencies.get(symbol, contract.currency)
+        return contract
+
+    def _pair(self, currency: str) -> Contract:
+        contract = Contract()
+        contract.symbol, contract.secType, contract.currency = currency, "CASH", "USD"
+        return contract
+
     def _send_portfolio(self, client: Any) -> None:
+        if not self.faults.no_account_values:
+            self._send(
+                client, "updateAccountValue", "NetLiquidation", str(self.net_liquidation), self.base_currency, ACCOUNT
+            )
+            for currency, amount in self.cash.items():
+                self._send(client, "updateAccountValue", "CashBalance", str(amount), currency, ACCOUNT)
         for symbol, pos in self.positions.items():
             price = self.prices.get(symbol, pos.avg_cost)
             self._send(
                 client,
                 "updatePortfolio",
-                self.contract(symbol),
+                self._held_contract(symbol),
                 Decimal(str(pos.quantity)),
                 price,
                 price * pos.quantity,
@@ -386,6 +547,10 @@ class SimBroker:
                 code, text = self.faults.reject_orders
                 self._send(client, "error", order_id, 0, code, text)
                 return
+            if (refusal := self._refusal(contract, order)) is not None:
+                self.rejected.append((str(contract.symbol), refusal[0]))
+                self._send(client, "error", order_id, 0, *refusal)
+                return
             existing = self.orders.get(order_id)
             if existing is not None:
                 self._modify(client, existing, order)
@@ -407,9 +572,29 @@ class SimBroker:
                 self._held_back.pop(member.order_id, None)
                 member.status = "PreSubmitted" if self._is_dormant(member) else "Submitted"
                 self._report(member)
-            if self.market_open:
-                for symbol in {m.symbol for m in family}:
+            for symbol in {m.symbol for m in family}:
+                if self._trading(symbol):
                     self._match(symbol)
+
+    def _refusal(self, contract: Any, order: Any) -> tuple[int, str] | None:
+        """Why IBKR does not take an order: its contract, its auction or its price."""
+        symbol = str(contract.symbol)
+        market = self.market_of(symbol)
+        if market == "LONDON" and not self._found(contract):
+            return 200, "No security definition has been found for the request"
+        if order.tif == "OPG" and market != "US":
+            return 201, "Order rejected - reason:OPG orders are not accepted by this exchange"
+        if order.tif == "AUC":
+            return 202, "Order Canceled - reason:No auction exchange available and not able to simulate"
+        price = {"LMT": order.lmtPrice, "STP": order.auxPrice}.get(order.orderType)
+        if price is not None and not self.is_price_step(symbol, price):
+            return 110, "The price does not conform to the minimum price variation for this contract."
+        return None
+
+    def is_price_step(self, symbol: str, price: float) -> bool:
+        value = Decimal(str(price))
+        step = next(step for low, step in reversed(self.price_steps(symbol)) if value >= Decimal(str(low)))
+        return value % Decimal(str(step)) == 0
 
     def _modify(self, client: Any, existing: SimOrder, order: Any) -> None:
         """The same order ID again changes the order, if the same client sends it and it still works."""
@@ -423,7 +608,7 @@ class SimBroker:
             existing.order.orderId = existing.order_id
             self.moved_limits.append((existing.symbol, order.lmtPrice))
             self._report(existing)
-            if self.market_open:
+            if self._trading(existing.symbol):
                 self._match(existing.symbol)
 
     def _family(self, order: SimOrder) -> list[SimOrder]:
@@ -436,7 +621,7 @@ class SimBroker:
         parent = self.orders.get(order.order.parentId) if order.order.parentId else None
         if parent is not None and parent.filled <= 0:
             return True
-        return order.is_opening or not self.market_open
+        return order.is_opening or not self._trading(order.symbol)
 
     def _cancel_order(self, _client: Any, order_id: int, _cancel: Any) -> None:
         with self._lock:
@@ -485,45 +670,52 @@ class SimBroker:
 
     # ── Market ───────────────────────────────────────────────────────────
 
-    def open_market(self, **prices: float) -> None:
-        """Run the opening auction at *prices*, then start normal trading."""
+    def open_market(self, market: str = "US", **prices: float) -> None:
+        """Run the opening auction of *market* at *prices*, then start normal trading there."""
         with self._lock:
             self.prices.update(prices)
             self.send_marks()  # so that an order sent after a cancel below uses the new price
-            for order in [o for o in self.orders.values() if o.working and o.is_opening]:
-                if self.faults.auction_ignores:
-                    continue
-                if self.faults.auction_cancels:
-                    self._cancel(order)
-                    continue
-                price = self.prices[order.symbol]
-                if order.order.orderType == "MKT" or self._limit_ok(order, price):
-                    self._fill(order, order.remaining, price)
-                else:
-                    self._cancel(order)
-            self.market_open = True
+            self._auction(market)
+            self._set_open(market, True)
             for order in self.orders.values():
                 if order.working and not self._is_dormant(order) and order.status == "PreSubmitted":
                     order.status = "Submitted"
                     self._report(order)
             for symbol in list(self.prices):
-                self._match(symbol)
+                if self._trading(symbol):
+                    self._match(symbol)
             self.send_marks()
+
+    def _auction(self, market: str) -> None:
+        """Fill or cancel what is only for the opening of *market*."""
+        waiting = [o for o in self.orders.values() if o.working and o.is_opening and self.market_of(o.symbol) == market]
+        for order in waiting:
+            if self.faults.auction_ignores:
+                continue
+            if self.faults.auction_cancels:
+                self._cancel(order)
+                continue
+            price = self.prices[order.symbol]
+            if order.order.orderType == "MKT" or self._limit_ok(order, price):
+                self._fill(order, order.remaining, price)
+            else:
+                self._cancel(order)
 
     def trade(self, symbol: str, price: float) -> None:
         """Move *symbol* to *price*, filling whatever that triggers."""
         with self._lock:
             self.prices[symbol] = price
-            if self.market_open:
+            if self._trading(symbol):
                 self._match(symbol)
             self.send_marks()
 
-    def close_market(self) -> None:
-        """End the session. Day orders expire."""
+    def close_market(self, market: str = "US") -> None:
+        """End the session of *market*. Its day orders expire."""
         with self._lock:
-            self.market_open = False
+            self._set_open(market, False)
             for order in list(self.orders.values()):
-                if order.working and order.order.tif == "DAY" and not order.order.parentId:
+                day_order = order.order.tif == "DAY" and not order.order.parentId
+                if order.working and day_order and self.market_of(order.symbol) == market:
                     self._cancel(order)
 
     def fill(self, order_id: int, shares: float, price: float) -> SimFill:
@@ -544,15 +736,18 @@ class SimBroker:
             if order.symbol != symbol or not order.working or self._is_dormant(order):
                 continue
             kind = order.order.orderType
+            shares = order.remaining
             if kind == "STP":
                 stop = float(order.order.auxPrice)
                 triggered = price >= stop if order.sign > 0 else price <= stop
             elif kind == "LMT":
                 triggered = self._limit_ok(order, price)
             else:
-                triggered = True
+                if self.faults.market_order_fills is not None:
+                    shares = min(shares, self.faults.market_order_fills - order.filled)
+                triggered = shares > 0
             if triggered:
-                self._fill(order, order.remaining, price)
+                self._fill(order, shares, price)
 
     def _fill(self, order: SimOrder, shares: float, price: float) -> SimFill:
         assert 0 < shares <= order.remaining, f"cannot fill {shares} of {order.remaining}"
@@ -583,7 +778,8 @@ class SimBroker:
         for other in list(self.orders.values()):
             if other is order or not other.working:
                 continue
-            if other.order.parentId == order.order_id and other.status == "PreSubmitted" and self.market_open:
+            child = other.order.parentId == order.order_id and other.status == "PreSubmitted"
+            if child and self._trading(other.symbol):
                 other.status = "Submitted"
                 self._report(other)
             same_bracket = bool(order.order.parentId) and other.order.parentId == order.order.parentId
@@ -638,7 +834,7 @@ class SimBroker:
         execution.execId = fill.exec_id
         execution.time = fill.when.astimezone(ET).strftime("%Y%m%d %H:%M:%S US/Eastern")
         execution.acctNumber = ACCOUNT
-        execution.exchange = "ISLAND"
+        execution.exchange = _LSE if fill.order.contract.primaryExchange == _LSE else "ISLAND"
         execution.side = "BOT" if fill.order.sign > 0 else "SLD"
         execution.shares = Decimal(str(fill.shares))
         execution.price = fill.price
@@ -654,7 +850,7 @@ class SimBroker:
         report = CommissionAndFeesReport()
         report.execId = fill.exec_id
         report.commissionAndFees = fill.commission
-        report.currency = "USD"
+        report.currency = fill.order.contract.currency
         report.realizedPNL = UNSET_DOUBLE
         return report
 
@@ -662,35 +858,37 @@ class SimBroker:
 
     def contract(self, symbol: str) -> Contract:
         """The broker's full contract for *symbol*."""
+        currency = self.listed_currency(symbol)
         contract = Contract()
         contract.symbol = symbol
         contract.secType = "STK"
         contract.exchange = "SMART"
-        contract.primaryExchange = "NASDAQ"
-        contract.currency = "USD"
+        contract.primaryExchange = "NASDAQ" if currency is None else _LSE
+        contract.currency = currency or "USD"
         contract.conId = self._con_ids.setdefault(symbol, 1000 + len(self._con_ids))
         return contract
 
-    def liquid_hours(self, days: int = 7) -> str:
+    def liquid_hours(self, days: int = 7, market: str = "US") -> str:
         """Regular hours from today, in the format TWS uses."""
         parts: list[str] = []
-        today = datetime.now(ET).date()
+        today = datetime.now(ZoneInfo(_ZONES[market])).date()
+        opens, closes, half = _HOURS[market]
+        half_days = self.half_days if market == "US" else self.london_half_days
         for offset in range(days):
             day = today + timedelta(days=offset)
             stamp = day.strftime("%Y%m%d")
-            if not self.trades_on(day):
+            if not self.trades_on(day, market):
                 parts.append(f"{stamp}:CLOSED")
             else:
-                closes = time(13, 0) if day in self.half_days else time(16, 0)
-                parts.append(f"{stamp}:0930-{stamp}:{closes:%H%M}")
+                parts.append(f"{stamp}:{opens}-{stamp}:{half if day in half_days else closes}")
         return ";".join(parts)
 
     def add_history(self, symbol: str, closes: list[float], last: date) -> None:
-        """Give *symbol* one daily bar per close, ending on *last*, skipping weekends and holidays."""
+        """Give *symbol* one daily bar per close, ending on *last*, skipping weekends and holidays of its market."""
         rows = []
         day = last
         for close in reversed(closes):
-            while not self.trades_on(day):
+            while not self.trades_on(day, self.market_of(symbol)):
                 day -= timedelta(days=1)
             rows.append((day, close, close * 1.01, close * 0.99, close, 1_000_000.0))
             day -= timedelta(days=1)

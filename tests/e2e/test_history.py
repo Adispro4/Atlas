@@ -113,8 +113,8 @@ def test_a_rebalance_records_every_order(harness: Harness) -> None:
     weights = {"AAA": 0.5, "BBB": 0.5}
     harness.config["risk"] |= {
         "per_strategy_max_contracts": 5_000,
-        "per_strategy_max_notional_usd": 100_000,
-        "max_position_size_usd": 100_000,
+        "per_strategy_max_notional": 100_000,
+        "max_position_size": 100_000,
         "concentration_limit_pct": 100.0,
     }
     symbols = ["AAA", "BBB", "CCC"]
@@ -175,13 +175,15 @@ def test_equity_of_each_day_and_strategy(harness: Harness) -> None:
     harness.set_time("2026-12-30T10:00:00")
     assert harness.run(second_day) == 0
 
-    portfolio = harness.rows("audit", "SELECT session_date, equity, initial_equity, exposure FROM portfolio_equity")
+    portfolio = harness.rows(
+        "audit", "SELECT session_date, equity, initial_equity, exposure FROM portfolio_equity WHERE currency = 'GBP'"
+    )
     assert portfolio[0] == ("2026-12-29", 100_499.0, 100_000.0, 10_500.0)
     assert [row[0] for row in portfolio] == ["2026-12-29", "2026-12-30"]
     strategies = harness.rows(
         "audit",
         "SELECT strategy_name, realized_pnl, unrealized_pnl, commission, market_value, open_positions, allocated "
-        "FROM strategy_equity WHERE session_date = '2026-12-29' ORDER BY strategy_name",
+        "FROM strategy_equity WHERE session_date = '2026-12-29' AND currency = 'GBP' ORDER BY strategy_name",
     )
     assert strategies[0][:-1] == ("idle", 0.0, 0.0, 0.0, 0.0, 0)
     assert strategies[1][:-1] == ("trend", 0.0, 500.0, 1.0, 10_500.0, 1)
@@ -189,9 +191,9 @@ def test_equity_of_each_day_and_strategy(harness: Harness) -> None:
     parts = harness.rows(
         "audit",
         "SELECT p.initial_equity + SUM(s.realized_pnl + s.unrealized_pnl - s.commission) - p.equity "
-        "FROM portfolio_equity p JOIN strategy_equity s USING (session_date) GROUP BY session_date",
+        "FROM portfolio_equity p JOIN strategy_equity s USING (session_date, currency) GROUP BY session_date, currency",
     )
-    assert [row[0] for row in parts] == pytest.approx([0.0, 0.0])
+    assert [row[0] for row in parts] == pytest.approx([0.0] * 4)
 
 
 def test_nothing_is_recorded_at_the_weekend(harness: Harness) -> None:

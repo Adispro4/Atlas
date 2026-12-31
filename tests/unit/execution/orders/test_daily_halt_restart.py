@@ -34,7 +34,7 @@ class _Store:
 
 
 def _breaker(store: _Store) -> DailyCircuitBreaker:
-    config = SystemConfig(risk={"daily_loss_limit_usd": 1000})
+    config = SystemConfig(risk={"daily_loss_limit": 1000})
     breaker = DailyCircuitBreaker(config=config, gateway=MagicMock(cancel_order=AsyncMock()), state_persistence=store)  # type: ignore[arg-type]
     breaker.restore()
     return breaker

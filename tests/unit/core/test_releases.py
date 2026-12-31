@@ -225,6 +225,18 @@ def test_the_settings_are_those_that_apply_to_the_strategy() -> None:
     assert {"execution.weekly_rebalance_day", "execution.min_fresh_data_pct"} < set(weekly)
 
 
+def test_another_listing_of_a_symbol_is_a_changed_setting(store: ReleaseStore) -> None:
+    """In both directions: a listing that was added, and one that was removed."""
+    listed = config(execution={"listings": {"KO": {"primary_exchange": "NYSE"}, "PEP": {}}})
+    mine = release()
+    store.add(mine)
+    assert "execution.listings" in str(why_no_entries(store, mine, listed))
+    with_listing = replace(mine, form=replace(mine.form, settings=settings_today(mine.form, listed)))
+    assert set(with_listing.form.settings["execution.listings"]) == {"KO"}
+    assert why_no_entries(store, with_listing, listed) is None
+    assert "execution.listings is null and was" in str(why_no_entries(store, with_listing, config()))
+
+
 def test_a_changed_setting_blocks_entries_until_the_test_was_repeated(store: ReleaseStore) -> None:
     mine = release()
     store.add(mine)
