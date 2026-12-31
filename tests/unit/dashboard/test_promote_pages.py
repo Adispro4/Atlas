@@ -17,6 +17,7 @@ from src.dashboard.preview_routes import _lines
 from src.dashboard.research_routes import _next_page
 from src.dashboard.settings import load_settings
 from tests.unit.dashboard.step_helpers import DATABASE, check_result, finished, post, save, text_of, use_config
+from tests.unit.dashboard.workspace import account_config, write_yaml
 
 
 if TYPE_CHECKING:
@@ -540,3 +541,129 @@ def test_every_line_of_a_command_is_read() -> None:
     assert _lines(output, 1) is None  # an error that no line says
     failed = json.dumps({"status": "failed", "name": "a", "text": "no"}).encode()
     assert _lines(failed, 1) is not None
+
+
+# ── The releases of the live account ─────────────────────────────────────
+
+
+def live_release(workspace: Path, name: str = "dip", **sections: object) -> Path:
+    """Put the release *name* into use in the live account, which reads the same database. Returns its config."""
+    config = account_config("live", 8422, strategy_registry_db=str(workspace / DATABASE)) | sections
+    path = write_yaml(workspace / "config" / "config_live.yaml", config)
+    add_release(name)
+    ReleaseStore(DATABASE, "live").go_live(ReleaseStore(DATABASE).get(name), [], None)
+    return path
+
+
+@pytest.fixture
+def live_path(workspace: Path) -> Path:
+    """The live account reads the releases of research. Named before ``client``, so the settings see it."""
+    config = account_config("live", 8422, strategy_registry_db=str(workspace / DATABASE))
+    return write_yaml(workspace / "config" / "config_live.yaml", config)
+
+
+def test_both_accounts_are_listed_with_a_badge(live_path: Path, client: TestClient, workspace: Path) -> None:
+    live_release(workspace)
+    add_release("new")
+
+    text = client.get("/strategies").text
+
+    for expected in ('class="badge badge-paper">Paper', 'class="badge badge-live">Live', 'id="retire-live-dip"'):
+        assert expected in text
+    assert 'href="/releases/new/go-live"' in text
+    assert 'href="/releases/dip/go-live"' not in text  # this release is live already
+
+
+def test_retiring_a_live_release_uses_the_config_of_the_live_account(
+    live_path: Path, client: TestClient, dashboard: Dashboard, monkeypatch: pytest.MonkeyPatch, workspace: Path
+) -> None:
+    fake = FakeCommand(monkeypatch, retired())
+    configs: list[Path] = []
+
+    async def command(config: Path, arguments: list[str], what: str, **options: bool) -> tuple[int, dict[str, Any]]:
+        configs.append(config)
+        return await fake(config, arguments, what, **options)
+
+    monkeypatch.setattr(promote_routes, "short_research", command)
+    # The paper portfolio lists it, which says nothing about the live account.
+    paper = workspace / "config" / "config.yaml"
+    paper.write_text(paper.read_text() + "execution:\n  strategies: [dip]\n")
+
+    dialog = client.get("/releases/dip/confirm-retire?level=live")
+    assert "real money" in dialog.text
+    assert 'name="level" value="live"' in dialog.text
+    assert retire(client, dashboard, level="live").status_code == 204
+    assert configs == [live_path.resolve()]
+
+
+def test_a_live_release_in_the_live_portfolio_is_not_retired(
+    client: TestClient, dashboard: Dashboard, monkeypatch: pytest.MonkeyPatch, workspace: Path
+) -> None:
+    fake = FakeCommand(monkeypatch, retired())
+    config = account_config("live", 8422, strategy_registry_db=str(workspace / DATABASE))
+    write_yaml(workspace / "config" / "config_live.yaml", config | {"execution": {"strategies": ["dip"]}})
+    dashboard.settings = load_settings(workspace / "config" / "dashboard.yaml")
+
+    response = retire(client, dashboard, level="live")
+
+    assert "Take it out on /trading/live first." in response.text
+    assert fake.calls == []
+    # The paper release of the same name is free.
+    assert retire(client, dashboard, level="paper").status_code == 204
+
+
+@pytest.mark.parametrize("level", ["dry_run", "", "LIVE"])
+def test_only_two_levels_are_known(
+    client: TestClient, dashboard: Dashboard, monkeypatch: pytest.MonkeyPatch, level: str
+) -> None:
+    fake = FakeCommand(monkeypatch, retired())
+
+    assert client.get(f"/releases/dip/confirm-retire?level={level}").status_code == 400
+    if level:  # an empty field of a form is the default
+        assert retire(client, dashboard, level=level).status_code == 400
+    assert fake.calls == []
+
+
+def test_blocked_releases_of_the_live_account(
+    live_path: Path, client: TestClient, monkeypatch: pytest.MonkeyPatch, workspace: Path
+) -> None:
+    live_release(workspace)
+    lines = [{"status": "blocked", "name": "dip", "text": "the code changed"}]
+    configs: list[Path] = []
+
+    async def command(config: Path, arguments: list[str], what: str, **options: bool) -> tuple[int, dict[str, Any]]:
+        configs.append(config)
+        return 200, {"ok": True, "lines": lines}
+
+    monkeypatch.setattr(promote_routes, "short_research", command)
+
+    text = client.get("/parts/releases/blocked").text
+
+    assert [config.name for config in configs] == ["config.yaml", "config_live.yaml"]
+    assert 'id="recheck-dip"' in text
+    assert 'id="recheck-live-dip"' in text
+    assert '"level": "live"' in text
+
+
+def test_without_a_live_release_nothing_more_is_run(
+    live_path: Path, client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    add_release()
+    fake = FakeCommand(monkeypatch, (200, {"ok": True, "lines": []}))
+
+    client.get("/parts/releases/blocked")
+
+    assert len(fake.calls) == 1
+
+
+def test_recheck_of_a_live_release(
+    live_path: Path, client: TestClient, dashboard: Dashboard, app: FastAPI, workspace: Path
+) -> None:
+    live_release(workspace)
+
+    response = post(client, dashboard, "/releases/recheck", {"name": ["dip"], "level": "live"})
+
+    assert response.status_code == 204
+    [job] = queued(app, RELEASE_RECHECK.name)
+    assert job.arguments == (f"--config={live_path.resolve()}", "recheck", "dip", "--json")
+    assert job.title == "Recheck live releases"

@@ -31,6 +31,7 @@
           <div class="field">
             <label for="weight-{{ row.name }}">Weight in %</label>
             <input id="weight-{{ row.name }}" type="text" inputmode="decimal" name="weight-{{ row.name }}" value="{{ row.weight }}" autocomplete="off" data-lock="{{ row.name }}"{% if row.locked %} disabled{% endif %}>
+            {% if row.traded %}<small>{{ row.traded }}</small>{% endif %}
           </div>
           <fieldset class="field drift-choice">
             <legend>Drift check</legend>

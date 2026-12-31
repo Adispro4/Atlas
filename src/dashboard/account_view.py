@@ -8,6 +8,7 @@ that cannot be read gives a sentence about it, and the others are still shown.
 from __future__ import annotations
 
 import logging
+import sqlite3
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
@@ -19,14 +20,19 @@ from src.core.markets import MARKETS, US
 from src.core.releases import ReleaseError, ReleaseStore
 from src.dashboard import formatting
 from src.dashboard.figures import strategy_figures
+from src.dashboard.live_start import live_start
 from src.dashboard.performance import read_equity
+from src.dashboard.settings import check_account
 from src.dashboard.store import file_facts, read_drift, read_holdings
 from src.dashboard.trading_process import ProcessState
 
 
 if TYPE_CHECKING:
+    from pathlib import Path
+
     from markupsafe import Markup
 
+    from src.core.config import SystemConfig
     from src.core.live_api import LiveState, PositionCheck, StrategyStatus
     from src.core.portfolio import PortfolioEntry
     from src.core.releases import Release
@@ -49,6 +55,7 @@ __all__: list[str] = [
     "number",
     "portfolio_of",
     "release_of",
+    "start_sentence",
     "stored_entry",
     "title_of",
 ]
@@ -110,6 +117,7 @@ class ReleaseFacts:
     strategy: str
     symbols: tuple[str, ...]
     level: str
+    kind: str
 
 
 @dataclass
@@ -136,6 +144,10 @@ class Entry:
     drift_rule: str | None = None
     """What follows if it falls further than its backtest makes likely. Only for one in the portfolio."""
     half_size: bool = False
+    start_size: str | None = None
+    """In the live account: what it trades while it has not its full weight (R81)."""
+    full_offered: bool = False
+    """Enough live trades match, so the operator may confirm the full weight."""
     figures: list[tuple[str, str, str | None]] = field(default_factory=list)
 
     @property
@@ -197,6 +209,9 @@ class AccountPage:
     offers: list[Offer]
     offers_note: str | None
     problems: tuple[str, ...]
+    start_share: str | None = None
+    """In percent, what the live account starts a new release with. ``None`` in another account."""
+    matching_trades: str | None = None
 
 
 def blocked_reason(view: ProcessView) -> str | None:
@@ -241,6 +256,70 @@ def default_weight(weights: list[float]) -> str | None:
     return number(min(left, _MOST_DEFAULT) * 100)
 
 
+_SHARE_WORDS = {
+    Decimal("0.1"): "a tenth of its weight",
+    Decimal("0.25"): "a quarter of its weight",
+    Decimal("0.5"): "half of its weight",
+    Decimal("0.75"): "three quarters of its weight",
+}
+
+
+def start_sentence(weight: float, share: float, needed: int, kind: str) -> str:
+    """With what a release with this *weight* starts in the live account, in amounts (R81)."""
+    if share >= 1:
+        return f"It trades its full weight of {formatting.percent(weight)} from the start."
+    exact = Decimal(str(share))
+    part = _SHARE_WORDS.get(exact, f"{formatting.percent(exact)} of its weight")
+    what = "rebalance" if kind == "universe" else "trade"
+    until = f"{needed} live {what} matches" if needed == 1 else f"{needed} live {what}s match"
+    return f"It starts with {formatting.percent(Decimal(str(weight)) * exact)}, {part}, until {until} its backtest."
+
+
+def _live_config(account: Account) -> tuple[SystemConfig | None, str | None]:
+    """The config of the live account, which says how large a strategy starts, or why it cannot be read."""
+    if account.mode != "live":
+        return None, None
+    try:
+        return check_account(account.config_path), None
+    except ConfigurationError as exc:
+        return None, f"With which size live strategies start cannot be shown, because the config cannot be read. {exc}"
+
+
+def _add_start_sizes(
+    account: Account, config: SystemConfig, store: ReleaseStore, entries: list[Entry], dashboard_db: Path
+) -> None:
+    """Say beside each live strategy what it trades before its full weight, and whether that one is offered."""
+    for entry in entries:
+        if not entry.in_portfolio or entry.release is None:
+            continue
+        try:
+            release = store.get(entry.name)
+            state = live_start(account, config, release, dashboard_db)
+        except (ReleaseError, OSError, sqlite3.Error) as exc:
+            logger.warning("The start size of %s is not known: %s", entry.name, exc, extra=_DOMAIN)
+            entry.notes.append(f"With which size it trades cannot be told: {exc}")
+            continue
+        if state.full or state.traded >= state.weight:
+            continue
+        what = "rebalances" if release.form.kind == "universe" else "trades"
+        words = (
+            f"Trades {formatting.percent(state.traded)} of its {formatting.percent(state.weight)} weight at the "
+            f"start: {state.trades} of {state.trades_needed} matching {what}."
+        )
+        count = f"{state.trades} of {state.trades_needed} live {what} match the backtest"
+        if state.missing is not None and state.missing != count:
+            reason = state.missing[:1].upper() + state.missing[1:]
+            words += f" {reason.removesuffix('.')}."
+            if "explanation" in state.missing:
+                words += f" {SOLVE_WORDS}"
+        entry.start_size, entry.full_offered = words, state.missing is None
+
+
+SOLVE_WORDS = (
+    "To end the block, write a note on the incident of the difference on the Incidents page and mark it as solved."
+)
+
+
 def account_page(dashboard: Dashboard, mode: str) -> AccountPage:
     """The trading page of the account of *mode*, which must be one of the dashboard."""
     process = dashboard.trading[mode]
@@ -280,6 +359,13 @@ def account_page(dashboard: Dashboard, mode: str) -> AccountPage:
 
     drift = read_drift(account)
     entries = _entries(portfolio, live, holdings, store, drift.halved)
+    config, config_problem = _live_config(account)
+    if config is not None:
+        _add_start_sizes(account, config, store, entries, dashboard.settings.own_database)
+    start_share = matching = None
+    if config is not None:
+        start_share = number(Decimal(str(config.promotion.live_start_share)) * 100)
+        matching = str(config.promotion.live_matching_trades)
     currency = dashboard.setting("currency", "GBP")
     book = read_equity(account, currency)
     for entry in entries:
@@ -320,7 +406,11 @@ def account_page(dashboard: Dashboard, mode: str) -> AccountPage:
         entries=entries,
         offers=offers,
         offers_note=offers_note,
-        problems=tuple(dict.fromkeys([*holdings.problems, *filter(None, [drift.problem]), *book.problems])),
+        problems=tuple(
+            dict.fromkeys([*holdings.problems, *filter(None, [drift.problem, config_problem]), *book.problems])
+        ),
+        start_share=start_share,
+        matching_trades=matching,
     )
 
 
@@ -344,6 +434,7 @@ def _facts(release: Release) -> ReleaseFacts:
         strategy=release.form.strategy,
         symbols=tuple(release.form.symbols),
         level=release.level,
+        kind=release.form.kind,
     )
 
 
@@ -550,19 +641,21 @@ def _offers(account: Account, portfolio: PortfolioView | None, store: ReleaseSto
     """Releases that could be added, and why not if they cannot."""
     if portfolio is None:
         return [], None
-    if account.mode == "live":
-        return [], "Promotion from paper to live trading is not built yet, so nothing can be added here."
     try:
         names = store.names()
     except (ReleaseError, OSError) as exc:
         logger.warning("The releases cannot be read: %s", exc, extra=_DOMAIN)
         return [], f"The releases cannot be read. {exc}."
+    if account.mode == "live" and not names:
+        return [], (
+            "No release is promoted to live trading yet. A release is promoted to live on its page under Strategies."
+        )
     offers = []
     for name in names:
         if name in portfolio.portfolio.strategies:
             continue
         release, problem = release_of(store, name)
-        if release is None or release.level == "paper":
+        if release is None or release.level == store.level:
             offers.append(Offer(name, release, problem))
     return offers, None
 

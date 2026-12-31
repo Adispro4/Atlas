@@ -24,11 +24,11 @@ from src.dashboard.app import create_app
 from src.dashboard.comparer import LOOK_SECONDS, Comparer
 from src.dashboard.comparison_view import comparison_card, open_differences
 from src.dashboard.jobs import REPLAY, JobStatus
-from src.dashboard.own_db import OwnDatabase
+from src.dashboard.own_db import NewFinding, OwnDatabase
 from src.dashboard.settings import load_settings
 from tests.unit.dashboard.conftest import BASE_URL
 from tests.unit.dashboard.step_helpers import text_of
-from tests.unit.dashboard.trading_helpers import release, write_accounts
+from tests.unit.dashboard.trading_helpers import live_comparison, release, write_accounts, write_live
 from tests.unit.dashboard.workspace import make_databases
 
 
@@ -457,3 +457,102 @@ def test_the_button_of_the_page_is_recorded(web: TestClient, board: Dashboard, a
     refused = web.post("/trading/paper/strategy/trend/compare", headers={"X-Atlas-Token": board.token})
     assert refused.status_code == 400
     assert "waiting or running" in refused.text
+
+
+def _solve_first_incident(board: Dashboard, strategy: str) -> None:
+    """A solved incident of the one difference that ``live_comparison`` keeps."""
+    found = NewFinding(
+        key=f"backtest|2026-03-10|{strategy}|AAPL|fill-another price",
+        check="backtest",
+        strategy=strategy,
+        symbol="AAPL",
+        serious=False,
+        expected="The same.",
+        happened="Another price.",
+        why="no cause found",
+        action="Look.",
+        evidence=[],
+    )
+    board.database.add_incidents("paper", [("2026-03-10", found)])
+    [item] = board.database.incidents("paper")
+    assert board.database.solve_incident(item.id)
+
+
+def test_a_solved_difference_is_no_longer_open_in_the_paper_step(
+    web: TestClient, board: Dashboard, account: Account
+) -> None:
+    backtest_behind_the_release(account.releases_db)
+    board.database.save_comparison(
+        account="paper",
+        strategy="trend",
+        release_id="trend-1",
+        first_day="2026-03-02",
+        last_day="2026-03-20",
+        bars_day="2026-03-20",
+        run_id="replay",
+        counts={
+            "days": 15,
+            "trades": 2,
+            "differences": 1,
+            "same": 0,
+            "compared": 1,
+            "following": 0,
+            "explained": 0,
+            "trades_different": 0,
+            "trades_left_out": 0,
+            "universe": False,
+        },
+        differences=[
+            {
+                "day": "2026-03-10",
+                "symbol": "AAPL",
+                "kind": "fill",
+                "title": "another price",
+                "text": ".",
+                "explained": False,
+                "follows": None,
+            }
+        ],
+    )
+    before = comparison_card(board, account, "trend")
+    listed = open_differences(board, account)
+    _solve_first_incident(board, "trend")
+    after = comparison_card(board, account, "trend")
+
+    assert ("Open differences", "1") in before.paper
+    assert before.step_note is not None
+    assert "mark it as solved" in before.step_note
+    assert ("Open differences", "0") in after.paper
+    assert after.step_note is None
+    assert ("Differences without a known reason", "1") in before.facts
+    assert ("Differences without a known reason", "1 (1 marked as solved)") in after.facts
+    assert listed == ["trend: 1 difference from its backtest"]
+    assert open_differences(board, account) == []
+
+
+@pytest.mark.parametrize(
+    ("entry", "trades", "differences", "count", "words"),
+    [
+        ("{weight: 0.1}", 3, 0, "3 of 10", "Not confirmed. It trades 2.50% of its 10.00% weight."),
+        ("{weight: 0.1}", 12, 1, "12 of 10", "Not confirmed. It trades 2.50% of its 10.00% weight."),
+        ("{weight: 0.1}", 10, 0, "10 of 10", "You can confirm it on the trading page."),
+        ("{weight: 0.1, full_weight_release: real-1}", 4, 0, "4 of 10", "Confirmed. It trades its full weight."),
+        (None, 0, 0, "0 of 10", "Not confirmed. It is not in the portfolio."),
+    ],
+)
+def test_the_card_of_a_live_strategy_shows_the_start_size(
+    workspace: Path, entry: str | None, trades: int, differences: int, count: str, words: str
+) -> None:
+    write_live(workspace, entry)
+    web = TestClient(create_app(load_settings(workspace / "config" / "dashboard.yaml")), base_url=BASE_URL)
+    board: Dashboard = web.app.state.dashboard  # type: ignore[attr-defined]
+    live_comparison(board.database, trades, differences)
+
+    card = comparison_card(board, board.trading["live"].account, "real")
+
+    figures = dict(card.paper)
+    assert card.step_title == "Size at the start"
+    assert figures["Matching live trades"] == count
+    assert figures["Open differences"] == str(differences)
+    assert words in figures["Full weight"]
+    assert (card.step_note is not None) == bool(differences)

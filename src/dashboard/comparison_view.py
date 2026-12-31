@@ -14,18 +14,21 @@ from typing import TYPE_CHECKING, Any
 
 from src.core.errors import ConfigurationError
 from src.core.live_compare import Kind
-from src.core.paper_evidence import backtest_of, rules_of
+from src.core.paper_evidence import backtest_of, compared, rules_of
 from src.core.paper_step import PaperProgress, progress
 from src.core.releases import ReleaseError, ReleaseStore
+from src.dashboard.account_view import SOLVE_WORDS
 from src.dashboard.backtest_shared import day_words
 from src.dashboard.comparer import COMPARED_MODES, release_names
-from src.dashboard.formatting import money
+from src.dashboard.formatting import money, percent
+from src.dashboard.live_start import live_start
 from src.dashboard.settings import check_account
 from src.dashboard.signal_words import cause_words, reason_words
 
 
 if TYPE_CHECKING:
     from collections.abc import Mapping, Sequence
+    from pathlib import Path
 
     from src.core.releases import Release
     from src.dashboard.own_db import StoredComparison
@@ -38,7 +41,7 @@ __all__: list[str] = ["ComparisonCard", "comparison_card", "open_differences"]
 logger = logging.getLogger(__name__)
 _DOMAIN: dict[str, str] = {"domain": "[SYSTEM.CORE]"}
 
-_UNREADABLE = (sqlite3.Error, OSError, ValueError, KeyError, ReleaseError, ConfigurationError)
+_UNREADABLE = (sqlite3.Error, OSError, ValueError, KeyError, TypeError, ReleaseError, ConfigurationError)
 _SHOWN = 5
 """Differences on the card, the newest first."""
 _ADVICE: dict[str, str] = {
@@ -77,6 +80,9 @@ class ComparisonCard:
     facts: list[tuple[str, str]] = field(default_factory=list)
     paper: list[tuple[str, str]] = field(default_factory=list)
     paper_problem: str | None = None
+    step_title: str = "Paper step"
+    step_note: str | None = None
+    """How the block of an open difference ends."""
     differences: list[Difference] = field(default_factory=list)
     more: int = 0
     explained: list[Difference] = field(default_factory=list)
@@ -97,7 +103,11 @@ def comparison_card(dashboard: Dashboard, account: Account, name: str) -> Compar
         return ComparisonCard(message=f"The stored comparisons cannot be read: {exc}")
     good = _newest_good(stored)
     problem = stored[0].problem if stored else None
-    paper, paper_problem = _paper(account, release, good)
+    dashboard_db = dashboard.settings.own_database
+    step = _start_size if account.mode == "live" else _paper
+    paper, paper_problem, open_count = step(account, release, dashboard_db)
+    step_title = "Size at the start" if account.mode == "live" else "Paper step"
+    step_note = SOLVE_WORDS if open_count else None
     if good is None:
         message = "Not compared yet. Atlas compares by itself once the stored daily prices reach a day it traded."
         return ComparisonCard(
@@ -105,6 +115,8 @@ def comparison_card(dashboard: Dashboard, account: Account, name: str) -> Compar
             problem=problem,
             paper=paper,
             paper_problem=paper_problem,
+            step_title=step_title,
+            step_note=step_note,
             notes=[_PRICES],
             button=True,
         )
@@ -113,9 +125,11 @@ def comparison_card(dashboard: Dashboard, account: Account, name: str) -> Compar
     return ComparisonCard(
         problem=problem,
         period=f"From {day_words(good.first_day)} to {day_words(good.last_day)}.",
-        facts=_facts(good.counts, currency),
+        facts=_facts(good.counts, currency, open_count),
         paper=paper,
         paper_problem=paper_problem,
+        step_title=step_title,
+        step_note=step_note,
         differences=differences,
         more=more,
         explained=explained,
@@ -131,12 +145,15 @@ def _newest_good(stored: Sequence[StoredComparison]) -> StoredComparison | None:
     return good[-1] if good else None
 
 
-def _facts(counts: Mapping[str, Any], currency: str) -> list[tuple[str, str]]:
+def _facts(counts: Mapping[str, Any], currency: str, still_open: int | None) -> list[tuple[str, str]]:
     trades = "Rebalances" if counts["universe"] else "Complete trades"
+    without = str(counts["differences"])
+    if still_open is not None and (solved := counts["differences"] - still_open) > 0:
+        without += f" ({solved} marked as solved)"
     facts = [
         ("Days compared", str(counts["days"])),
         ("The same", f"{counts['same']} of {counts['compared']} days of a symbol with something to compare"),
-        ("Differences without a known reason", str(counts["differences"])),
+        ("Differences without a known reason", without),
         ("Later ones that follow from them", str(counts["following"])),
         ("Explained", str(counts["explained"])),
         (f"{trades} that match", str(counts["trades"])),
@@ -203,37 +220,69 @@ def _cause(item: Mapping[str, Any]) -> str | None:
 
 
 def _paper(
-    account: Account, release: Release, good: StoredComparison | None
-) -> tuple[list[tuple[str, str]], str | None]:
-    """The paper step (R93), for the paper account only."""
-    if account.mode != "paper":
-        return [], None
+    account: Account, release: Release, dashboard_db: Path
+) -> tuple[list[tuple[str, str]], str | None, int | None]:
+    """The paper step (R93): its figures, why there are none, and the open differences (``None``: not known)."""
     try:
         config = check_account(account.config_path)
         rules = rules_of(config.promotion)
         needed, backtest_trades, first, last = backtest_of(account.releases_db, release, rules)
+        matched = compared(dashboard_db, account.mode, release)
     except _UNREADABLE as exc:
         logger.warning("The paper step of %s cannot be worked out", release.name, exc_info=True, extra=_DOMAIN)
-        return [], f"How many trades paper needs cannot be worked out: {exc}"
-    counts: Mapping[str, Any] = {} if good is None else good.counts
+        return [], f"How many trades paper needs cannot be worked out: {exc}", None
     found = progress(
         rules,
         needed=needed,
         backtest_trades=backtest_trades,
         first_day=first,
         last_day=last,
-        days=counts.get("days", 0),
-        trades=counts.get("trades", 0),
-        open_differences=counts.get("differences", 0),
+        days=matched.days,
+        trades=matched.trades,
+        open_differences=matched.open_differences,
         today=datetime.now(UTC).date(),
     )
     what = "Matching rebalances" if release.form.kind == "universe" else "Matching trades"
-    return [
+    figures = [
         ("Trading days", f"{found.days} of {found.days_needed}"),
         (what, f"{found.trades} of {found.trades_needed}"),
         ("Open differences", str(found.open_differences)),
         ("Progress", _ready(found)),
-    ], None
+    ]
+    return figures, None, found.open_differences
+
+
+def _start_size(
+    account: Account, release: Release, dashboard_db: Path
+) -> tuple[list[tuple[str, str]], str | None, int | None]:
+    """Where a live release stands before its full weight (R81), like ``_paper``."""
+    name = release.name
+    try:
+        config = check_account(account.config_path)
+        matched = compared(dashboard_db, account.mode, release)
+        state = live_start(account, config, release, dashboard_db)
+    except _UNREADABLE as exc:
+        logger.warning("The start size of %s cannot be worked out", name, exc_info=True, extra=_DOMAIN)
+        return [], f"Where the start size stands cannot be worked out: {exc}", None
+    confirmed = config.promotion.full_weight(name, release.release_id)
+    if confirmed:
+        words = "Confirmed. It trades its full weight."
+    elif name not in config.capital.strategy_weights:
+        words = "Not confirmed. It is not in the portfolio."
+    else:
+        words = f"Not confirmed. It trades {percent(state.traded)} of its {percent(state.weight)} weight."
+        if state.missing is None and state.traded < state.weight:
+            words += " You can confirm it on the trading page."
+    what = "Matching live rebalances" if release.form.kind == "universe" else "Matching live trades"
+    figures = [
+        (what, f"{matched.trades} of {config.promotion.matching_trades(name)}"),
+        ("Open differences", str(matched.open_differences)),
+        ("Full weight", words),
+    ]
+    problem = None
+    if matched.problem is not None:
+        problem = f"The last comparison with the backtest is missing: {matched.problem}"
+    return figures, problem, matched.open_differences
 
 
 def _ready(found: PaperProgress) -> str:
@@ -247,7 +296,10 @@ def _ready(found: PaperProgress) -> str:
 
 
 def open_differences(dashboard: Dashboard, account: Account) -> list[str]:
-    """The strategies of an account that differ from their backtest, a sentence each, for the Overview."""
+    """The strategies of an account that differ from their backtest, a sentence each, for the Overview.
+
+    A difference whose incident was marked as solved is not counted.
+    """
     if account.mode not in COMPARED_MODES:
         return []
     try:
@@ -258,11 +310,10 @@ def open_differences(dashboard: Dashboard, account: Account) -> list[str]:
     for name in names:
         try:
             release = ReleaseStore.for_mode(account.releases_db, account.mode).get(name)
-            good = _newest_good(dashboard.database.comparisons(account.mode, release.release_id))
+            count = compared(dashboard.settings.own_database, account.mode, release).open_differences
         except _UNREADABLE as exc:
             logger.debug("No comparison of %s: %s", name, exc, extra=_DOMAIN)
             continue
-        count = 0 if good is None else good.counts.get("differences", 0)
         if count:
             lines.append(f"{name}: {count} difference{'' if count == 1 else 's'} from its backtest")
     return lines

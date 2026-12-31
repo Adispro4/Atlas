@@ -16,6 +16,7 @@ from typing import TYPE_CHECKING, Any
 
 from starlette.concurrency import run_in_threadpool
 
+from src.core.const import NAME_PATTERN
 from src.dashboard.backtest_shared import day_words
 from src.dashboard.formatting import NONE
 from src.dashboard.preview_routes import short_research
@@ -173,10 +174,11 @@ class StrategyPath:
     def newest_version(self) -> str:
         """Whether the newest version is untested, tested, or what a release trades (R17)."""
         in_use = [item for item in self.releases if item.retired is None]
-        if same := [item.name for item in in_use if item.same_form]:
+        # A release that is on paper and live has one name.
+        if same := list(dict.fromkeys(item.name for item in in_use if item.same_form)):
             return f"The same as release {', '.join(same)}"
         tested = "Tested" if self.state in ("tested", "ready") else "Untested"
-        if changed := [item.name for item in in_use if not item.same_form]:
+        if changed := list(dict.fromkeys(item.name for item in in_use if not item.same_form)):
             return f"{tested}, changed since release {', '.join(changed)}"
         return tested
 
@@ -342,6 +344,22 @@ def _check_run(steps: Sequence[Step]) -> str | None:
     )  # fmt: skip
 
 
+def _with_go_live(steps: tuple[Step, ...], releases: Sequence[ReleaseView]) -> tuple[Step, ...]:
+    """The step to live leads to the page of the release that is on paper, of this version if there is one."""
+    on_paper = sorted(
+        (
+            item
+            for item in releases
+            if item.level == _LEVELS["paper"] and item.retired is None and NAME_PATTERN.fullmatch(item.name)
+        ),
+        key=lambda item: not item.same_form,
+    )
+    if not on_paper:
+        return steps
+    link = Link(f"/releases/{on_paper[0].name}/go-live", "Open Promote to live")
+    return tuple(replace(step, link=link) if step.key == "promote_live" else step for step in steps)
+
+
 def _strategy(found: Mapping[str, Any]) -> StrategyPath:
     name = str(found["strategy"])
     if found.get("problem"):
@@ -356,6 +374,7 @@ def _strategy(found: Mapping[str, Any]) -> StrategyPath:
         command = f"research.py promote --run {run or 'ID'} --strategy {name}"
         if run is not None:
             following = replace(following, url=f"/promote?run={run}&strategy={name}", button="Promote\u2026")
+    releases = tuple(_release(item) for item in found["releases"])
     return StrategyPath(
         name=name,
         problem=None,
@@ -365,8 +384,8 @@ def _strategy(found: Mapping[str, Any]) -> StrategyPath:
         word=word,
         shape=shape,
         reason=_reason(found["reason"]),
-        releases=tuple(_release(item) for item in found["releases"]),
-        steps=steps,
+        releases=releases,
+        steps=_with_go_live(steps, releases),
         next=following,
         promote_command=command,
     )

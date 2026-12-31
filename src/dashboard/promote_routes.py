@@ -45,12 +45,24 @@ if TYPE_CHECKING:
 
     from starlette.responses import HTMLResponse
 
+    from src.core.releases import Level
     from src.dashboard.jobs import JobQueue
     from src.dashboard.navigation import Page
     from src.dashboard.rendering import Dashboard
+    from src.dashboard.settings import Account
 
 
-__all__: list[str] = ["PAGES", "accounts_listing", "released", "router"]
+__all__: list[str] = [
+    "PAGES",
+    "account_of",
+    "accounts_listing",
+    "not_twice",
+    "one_line",
+    "queue_job",
+    "refuse",
+    "released",
+    "router",
+]
 
 logger = logging.getLogger(__name__)
 _DOMAIN: dict[str, str] = {"domain": "[SYSTEM.CORE]"}
@@ -78,11 +90,28 @@ def _config_option(dashboard: Dashboard) -> str:
     return f"--config={dashboard.settings.research_config_path}"
 
 
-def _releases(dashboard: Dashboard) -> ReleaseStore:
-    return ReleaseStore(database_of(dashboard))
+def account_of(dashboard: Dashboard, mode: str) -> Account | None:
+    """The account of ``dashboard.yaml`` with this mode. ``None`` if there is none."""
+    return next((account for account in dashboard.settings.accounts if account.mode == mode), None)
 
 
-def _one_line(text: str, what: str, most: int) -> str:
+def _releases(dashboard: Dashboard, level: Level = "paper") -> ReleaseStore:
+    """The releases of the paper account, or those of the live one."""
+    live = account_of(dashboard, "live") if level == "live" else None
+    return ReleaseStore.for_mode(database_of(dashboard) if live is None else live.releases_db, level)
+
+
+def _level(text: str) -> Level:
+    """The level that a page named. Raises ``ActionRefused``."""
+    if text == "paper":
+        return "paper"
+    if text == "live":
+        return "live"
+    msg = "A release is for paper trading or for live trading."
+    raise ActionRefused(msg)
+
+
+def one_line(text: str, what: str, most: int) -> str:
     """*text* from a page as one line that can be an argument. Raises ``ActionRefused``."""
     found = " ".join(text.split())
     if not found.isprintable() or INPUT_PLACEHOLDER in found:
@@ -94,23 +123,27 @@ def _one_line(text: str, what: str, most: int) -> str:
     return found
 
 
-def _refuse(dashboard: Dashboard, request: Request, message: str, status_code: int = 400) -> Response:
+def refuse(dashboard: Dashboard, request: Request, message: str, status_code: int = 400) -> Response:
     return error_response(dashboard, request.headers, status_code, "Not done", message)
 
 
 # ── What the accounts have ───────────────────────────────────────────────
 
 
-def accounts_listing(dashboard: Dashboard, name: str) -> list[str]:
-    """The modes of the accounts whose portfolio lists *name*, of those that read the releases of research.
+def accounts_listing(dashboard: Dashboard, name: str, level: Level = "paper") -> list[str]:
+    """The modes of the accounts of *level* whose portfolio lists *name*, of those that read these releases.
 
+    For "paper" these are the accounts that are not live, so a dry run counts too.
     Raises ``ConfigurationError`` if a config cannot be read.
     """
-    database = database_of(dashboard)
+    live = account_of(dashboard, "live") if level == "live" else None
+    database = database_of(dashboard) if live is None else live.releases_db
     return [
         account.mode
         for account in dashboard.settings.accounts
-        if account.releases_db == database and name in check_account(account.config_path).execution.strategies
+        if (account.mode == "live") == (level == "live")
+        and account.releases_db == database
+        and name in check_account(account.config_path).execution.strategies
     ]
 
 
@@ -135,34 +168,47 @@ class Released:
     run_id: str
     level: str
     problem: str
+    can_go_live: bool = False
+    """A release on paper that is not the one in use in the live account, while there is one."""
 
 
 def released(dashboard: Dashboard) -> tuple[list[Released], str | None]:
-    """Every release in use, and why they cannot be read."""
+    """Every release in use on paper and in the live account, and why they cannot be read.
+
+    Those of the live account are only looked for if ``dashboard.yaml`` has one.
+    """
     found: list[Released] = []
     try:
-        store = _releases(dashboard)
-        for name in store.names():
-            try:
-                item = store.get(name)
-            except ReleaseError as exc:
-                found.append(Released(name, "", "", "", "", "", str(exc)))
-                continue
-            found.append(
-                Released(
-                    name,
-                    item.form.strategy,
-                    day_words(item.created_at),
-                    item.note or "",
-                    item.run_id,
-                    item.level,
-                    "",
+        live = account_of(dashboard, "live")
+        stores = [_releases(dashboard), *([] if live is None else [_releases(dashboard, "live")])]
+        in_live = {}
+        if live is not None:
+            in_live = {name: stores[1].get_id(name) for name in stores[1].names()}
+        for store in stores:
+            for name in store.names():
+                try:
+                    item = store.get(name)
+                except ReleaseError as exc:
+                    found.append(Released(name, "", "", "", "", store.level, str(exc)))
+                    continue
+                found.append(
+                    Released(
+                        name,
+                        item.form.strategy,
+                        day_words(item.created_at),
+                        item.note or "",
+                        item.run_id,
+                        store.level,
+                        "",
+                        can_go_live=store.level == "paper"
+                        and live is not None
+                        and in_live.get(name) != item.release_id,
+                    )
                 )
-            )
     except (ReleaseError, *READ_ERRORS) as exc:
         logger.warning("The releases cannot be read: %s", exc, extra=_DOMAIN)
         return [], "The releases cannot be read. The research database may be in use or damaged."
-    return found, None
+    return sorted(found, key=lambda one: (one.name, one.level)), None
 
 
 # ── The Promote page ─────────────────────────────────────────────────────
@@ -209,7 +255,7 @@ async def _preview(dashboard: Dashboard, run_id: str, strategy: str, name: str) 
     if not _RUN_ID.fullmatch(run_id) or not NAME_PATTERN.fullmatch(strategy):
         return {"problem": "Open the run of a finished check on unseen data and press Promote there."}
     try:
-        name = _one_line(name, "name", _MAX_NAME)
+        name = one_line(name, "name", _MAX_NAME)
     except ActionRefused as exc:
         return {"problem": str(exc)}
     arguments = [
@@ -348,7 +394,7 @@ async def confirm_promote(
     found = context["preview"]
     if reason := found["problem"] or context["blocker"]:
         problems = " ".join(found.get("problems", []))
-        return _refuse(dashboard, request, f"{reason} {problems}".strip())
+        return refuse(dashboard, request, f"{reason} {problems}".strip())
     duration = (context["facts"] or {}).get("duration")
     sentence = (
         f"The backtest of {strategy} is repeated first, which takes about as long as the backtest did"
@@ -369,7 +415,7 @@ async def confirm_promote(
     )
 
 
-def _queue(
+def queue_job(
     request: Request, action: str, target: str, details: dict[str, object], add: Callable[[int], int]
 ) -> Response:
     """Record the action, queue the job and go to its page."""
@@ -383,10 +429,10 @@ def _queue(
     outcome = dashboard.actions.run_numbered(request_info(request), action, target, details, work, confirmed=True)
     if outcome.status == "done":
         return Response(status_code=204, headers={"HX-Redirect": f"/runs/{numbers[0]}"})
-    return _refuse(dashboard, request, outcome.result, 400 if outcome.status == "refused" else 500)
+    return refuse(dashboard, request, outcome.result, 400 if outcome.status == "refused" else 500)
 
 
-def _not_twice(queue: JobQueue, kind: str, argument: str) -> None:
+def not_twice(queue: JobQueue, kind: str, argument: str) -> None:
     if any(job.kind == kind and argument in job.arguments for job in (*queue.active(), *queue.queued())):
         msg = "This is already waiting or running. See Runs."
         raise ActionRefused(msg)
@@ -413,7 +459,7 @@ def promote(
         if not _RUN_ID.fullmatch(run) or not NAME_PATTERN.fullmatch(strategy) or not NAME_PATTERN.fullmatch(name):
             msg = "Not a run, a strategy or a name. Use small letters, digits and underscores for the name."
             raise ActionRefused(msg)
-        text = _one_line(note, "note", _MAX_TEXT)
+        text = one_line(note, "note", _MAX_TEXT)
         try:
             positions = _held(dashboard, name)
         except ReleaseError as exc:
@@ -421,7 +467,7 @@ def promote(
         if positions and choice != "keep":
             msg = f"{name} holds a position. Close it on the page of paper trading first."
             raise ActionRefused(msg)
-        _not_twice(queue, RELEASE_PROMOTE.name, f"--as={name}")
+        not_twice(queue, RELEASE_PROMOTE.name, f"--as={name}")
         arguments = [
             _config_option(dashboard),
             "promote",
@@ -433,28 +479,28 @@ def promote(
         ]
         return queue.add(RELEASE_PROMOTE.name, RELEASE_PROMOTE.title, arguments, action_id)
 
-    return _queue(request, "releases.promote", name, {"run": run, "strategy": strategy, "choice": choice}, add)
+    return queue_job(request, "releases.promote", name, {"run": run, "strategy": strategy, "choice": choice}, add)
 
 
 # ── Releases that would open nothing (R18) ───────────────────────────────
 
 
 class _Blocked:
-    """Runs ``research.py recheck --dry-run``, one call at a time, and remembers its good answer."""
+    """Runs ``research.py recheck --dry-run`` of one account, one call at a time, and remembers its good answer."""
 
     def __init__(self) -> None:
         self._lock = asyncio.Lock()
         self._kept: tuple[tuple[object, ...], list[dict[str, str]]] | None = None
 
-    async def get(self, dashboard: Dashboard) -> tuple[list[dict[str, str]], str | None]:
+    async def get(
+        self, database: Path, config: Path, portfolio: str | Path | None
+    ) -> tuple[list[dict[str, str]], str | None]:
         """Name and reason of each, or why that is not known."""
-        config = dashboard.settings.research_config_path
-        portfolio = dashboard.settings.research.storage.portfolio_file
         configs = [config, *([Path(portfolio).resolve()] if portfolio else [])]
         async with self._lock:
             try:
                 # Taken before the command runs: what changes meanwhile is worked out again next time.
-                files = await run_in_threadpool(state_of_files, database_of(dashboard), *configs)
+                files = await run_in_threadpool(state_of_files, database, *configs)
             except OSError as exc:
                 logger.warning("Cannot look at the files of the releases: %s", exc, extra=_DOMAIN)
                 return [], "The research database or the config cannot be read."
@@ -485,49 +531,90 @@ async def _wait_for_turn(config: Path) -> tuple[int, dict[str, Any]]:
         await asyncio.sleep(_RETRY_SECONDS)
 
 
+async def _live_blocked(dashboard: Dashboard, kept: _Blocked) -> tuple[list[dict[str, str]], str | None]:
+    """The same for the live account. Nothing is run without a live account or without a live release."""
+    live = account_of(dashboard, "live")
+    if live is None:
+        return [], None
+    try:
+        names = await run_in_threadpool(_releases(dashboard, "live").names)
+    except ReleaseError as exc:
+        logger.warning("The live releases cannot be read: %s", exc, extra=_DOMAIN)
+        return [], "The releases cannot be read."
+    if not names:
+        return [], None
+    return await kept.get(live.releases_db, live.config_path, live.portfolio_file)
+
+
 @router.get("/parts/releases/blocked")
 async def blocked_part(request: Request) -> HTMLResponse:
     """The releases that would open no new positions. Loaded after the page that includes it."""
     dashboard = _dashboard(request)
     if not hasattr(request.app.state, "blocked_releases"):
-        request.app.state.blocked_releases = _Blocked()
-    blocked, problem = await request.app.state.blocked_releases.get(dashboard)
-    return dashboard.render("parts/blocked_releases.html", blocked=blocked, blocked_problem=problem)
+        request.app.state.blocked_releases = {"paper": _Blocked(), "live": _Blocked()}
+    kept: dict[str, _Blocked] = request.app.state.blocked_releases
+    blocked, problem = await kept["paper"].get(
+        database_of(dashboard),
+        dashboard.settings.research_config_path,
+        dashboard.settings.research.storage.portfolio_file,
+    )
+    live_blocked, live_problem = await _live_blocked(dashboard, kept["live"])
+    groups = [
+        {"level": "paper", "blocked": blocked, "problem": problem},
+        {"level": "live", "blocked": live_blocked, "problem": live_problem},
+    ]
+    return dashboard.render("parts/blocked_releases.html", groups=groups)
 
 
 @router.post("/releases/recheck")
-def recheck(request: Request, name: Annotated[list[str] | None, Form()] = None) -> Response:
-    """Queue ``research.py recheck`` of the releases that were named."""
+def recheck(
+    request: Request, name: Annotated[list[str] | None, Form()] = None, level: Annotated[str, Form()] = "paper"
+) -> Response:
+    """Queue ``research.py recheck`` of the releases that were named, with the config of their account."""
     dashboard = _dashboard(request)
     queue: JobQueue = request.app.state.jobs
     names = name or []
 
     def add(action_id: int) -> int:
+        wanted = _level(level)
+        config = _config_of(dashboard, wanted)
         try:
-            known = _releases(dashboard).names()
+            known = _releases(dashboard, wanted).names()
         except ReleaseError as exc:
             raise ActionRefused(str(exc)) from exc
         if not names or any(item not in known for item in names):
             msg = "There is no such release in use."
             raise ActionRefused(msg)
-        arguments = [_config_option(dashboard), "recheck", *names, "--json"]
+        arguments = [f"--config={config}", "recheck", *names, "--json"]
         if any(
             job.kind == RELEASE_RECHECK.name and list(job.arguments) == arguments
             for job in (*queue.active(), *queue.queued())
         ):
             msg = "This is already waiting or running. See Runs."
             raise ActionRefused(msg)
-        return queue.add(RELEASE_RECHECK.name, RELEASE_RECHECK.title, arguments, action_id)
+        title = "Recheck live releases" if wanted == "live" else RELEASE_RECHECK.title
+        return queue.add(RELEASE_RECHECK.name, title, arguments, action_id)
 
-    return _queue(request, "releases.recheck", ", ".join(names), {"names": names}, add)
+    return queue_job(request, "releases.recheck", ", ".join(names), {"names": names, "level": level}, add)
 
 
 # ── Retiring ─────────────────────────────────────────────────────────────
 
 
-def _must_not_be_listed(dashboard: Dashboard, name: str) -> None:
+def _config_of(dashboard: Dashboard, level: Level) -> Path:
+    """The config with which the releases of *level* are changed. Raises ``ActionRefused``."""
+    if level == "paper":
+        return dashboard.settings.research_config_path
+    live = account_of(dashboard, "live")
+    if live is None:
+        msg = "There is no live account in config/dashboard.yaml."
+        raise ActionRefused(msg)
+    return live.config_path
+
+
+def _must_not_be_listed(dashboard: Dashboard, name: str, level: Level) -> None:
     try:
-        modes = accounts_listing(dashboard, name)
+        modes = accounts_listing(dashboard, name, level)
     except ConfigurationError as exc:
         msg = f"Not retired, because a config cannot be read: {exc}"
         raise ActionRefused(msg) from exc
@@ -538,21 +625,27 @@ def _must_not_be_listed(dashboard: Dashboard, name: str) -> None:
 
 
 @router.get("/releases/{name}/confirm-retire")
-def confirm_retire(request: Request, name: str) -> Response:
+def confirm_retire(request: Request, name: str, level: str = "paper") -> Response:
     """The dialog that asks for the reason."""
     if not NAME_PATTERN.fullmatch(name):
         raise HTTPException(404)
     dashboard = _dashboard(request)
     try:
-        _must_not_be_listed(dashboard, name)
+        wanted = _level(level)
+        _config_of(dashboard, wanted)
+        _must_not_be_listed(dashboard, name, wanted)
     except ActionRefused as exc:
-        return _refuse(dashboard, request, str(exc))
-    return dashboard.render("parts/retire.html", name=name, most=_MAX_TEXT)
+        return refuse(dashboard, request, str(exc))
+    return dashboard.render("parts/retire.html", name=name, level=wanted, most=_MAX_TEXT)
 
 
 @router.post("/releases/{name}/retire")
 def retire(
-    request: Request, name: str, reason: Annotated[str, Form()] = "", confirmed: Annotated[str, Form()] = ""
+    request: Request,
+    name: str,
+    reason: Annotated[str, Form()] = "",
+    level: Annotated[str, Form()] = "paper",
+    confirmed: Annotated[str, Form()] = "",
 ) -> Response:
     """Run ``research.py retire``, which refuses while the account holds something."""
     if not NAME_PATTERN.fullmatch(name):
@@ -560,31 +653,30 @@ def retire(
     dashboard = _dashboard(request)
 
     def work() -> str:
-        text = _one_line(reason, "reason", _MAX_TEXT)
+        text = one_line(reason, "reason", _MAX_TEXT)
         if not text:
             msg = "Say why it is retired."
             raise ActionRefused(msg)
-        _must_not_be_listed(dashboard, name)
+        wanted = _level(level)
+        config = _config_of(dashboard, wanted)
+        _must_not_be_listed(dashboard, name, wanted)
         arguments = ["retire", name, f"--reason={text}", "--json"]
-        status_code, answer = from_thread.run(
-            partial(
-                short_research,
-                dashboard.settings.research_config_path,
-                arguments,
-                "retirement",
-                every_line=True,
-            )
-        )
+        status_code, answer = from_thread.run(partial(short_research, config, arguments, "retirement", every_line=True))
         if status_code != 200 or not answer["ok"]:  # noqa: PLR2004
             raise ActionRefused(" ".join(str(item["text"]) for item in answer["problems"]))
         last = answer["lines"][-1] if answer["lines"] else None
         if last is None or last["status"] != "retired":
             raise ActionRefused(f"{name}: {last['text']}" if last else "The command said nothing.")
-        return f"Retired the release {name}."
+        return f"Retired the {'live ' if wanted == 'live' else ''}release {name}."
 
     outcome = dashboard.actions.run(
-        request_info(request), "releases.retire", name, {"reason": reason}, work, confirmed=confirmed == "yes"
+        request_info(request),
+        "releases.retire",
+        name,
+        {"reason": reason, "level": level},
+        work,
+        confirmed=confirmed == "yes",
     )
     if outcome.status == "done":
         return Response(status_code=204, headers={"HX-Refresh": "true"})
-    return _refuse(dashboard, request, outcome.result, 400 if outcome.status == "refused" else 500)
+    return refuse(dashboard, request, outcome.result, 400 if outcome.status == "refused" else 500)

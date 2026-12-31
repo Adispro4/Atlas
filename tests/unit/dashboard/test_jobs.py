@@ -15,7 +15,7 @@ import pytest
 
 from src.core.file_lock import is_locked
 from src.dashboard.actions import ActionRefused
-from src.dashboard.jobs import RELEASE_RECHECK, UPDATE_PRICES, JobStatus
+from src.dashboard.jobs import RELEASE_GO_LIVE, RELEASE_RECHECK, UPDATE_PRICES, JobStatus
 from src.dashboard.own_db import OwnDatabase
 from src.dashboard.store import backtest_run_status
 from tests.unit.dashboard.job_helpers import add, end_processes, job, make_queue, until, until_ended, until_said
@@ -481,3 +481,17 @@ def test_such_lines_of_other_work_are_a_result_as_before(queue: JobQueue) -> Non
     done = until_ended(queue, number)
 
     assert (done.status, done.error, done.result) == (JobStatus.FINISHED, None, _answer("failed", "x", "y"))
+
+
+def test_a_release_that_went_live_is_the_text_of_the_job(queue: JobQueue) -> None:
+    number = queue.add(
+        RELEASE_GO_LIVE.name, "Promote to live", ["lines", "0", _answer("live", "dip", "may trade")], None
+    )
+    done = until_ended(queue, number)
+
+    assert (done.status, done.progress_text, done.error, done.result) == (
+        JobStatus.FINISHED,
+        "dip: may trade",
+        None,
+        None,
+    )

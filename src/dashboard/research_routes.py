@@ -24,6 +24,7 @@ from src.dashboard.actions import ActionRefused, request_info
 from src.dashboard.jobs import (
     ENDED,
     REFERENCE_CHECK,
+    RELEASE_GO_LIVE,
     RELEASE_PROMOTE,
     RELEASE_RECHECK,
     RESEARCH_CYCLE,
@@ -46,6 +47,7 @@ if TYPE_CHECKING:
 
     from starlette.responses import HTMLResponse
 
+    from src.core.releases import Level
     from src.dashboard.jobs import JobQueue
     from src.dashboard.rendering import Dashboard
 
@@ -211,21 +213,24 @@ def _next_page(dashboard: Dashboard, job: Job) -> tuple[str, str] | None:
 
 def _release_page(dashboard: Dashboard, job: Job) -> tuple[str, str] | None:
     if job.kind == RELEASE_PROMOTE.name and job.status is JobStatus.FINISHED:
-        return "/trading/paper", _paper_words(dashboard, job)
+        name = next((a.removeprefix("--as=") for a in job.arguments if a.startswith("--as=")), "")
+        return "/trading/paper", _portfolio_words(dashboard, name, "paper")
+    if job.kind == RELEASE_GO_LIVE.name and job.status is JobStatus.FINISHED:
+        name = next(iter(command_of(job.arguments)[1:2]), "")
+        return "/trading/live", _portfolio_words(dashboard, name, "live")
     if job.kind == RELEASE_RECHECK.name and job.status not in (JobStatus.QUEUED, JobStatus.RUNNING):
         return "/strategies", "Releases"
     return None
 
 
-def _paper_words(dashboard: Dashboard, job: Job) -> str:
+def _portfolio_words(dashboard: Dashboard, name: str, level: Level) -> str:
     """A release that replaced one in the portfolio needs only the restart."""
-    name = next((a.removeprefix("--as=") for a in job.arguments if a.startswith("--as=")), "")
     try:
-        listed = "paper" in accounts_listing(dashboard, name)
+        listed = level in accounts_listing(dashboard, name, level)
     except ConfigurationError as exc:
         logger.warning("The portfolio cannot be read: %s", exc, extra=_DOMAIN)
-        return "Open paper trading"
-    return "Restart trading so that it counts" if listed else "Add it to paper trading"
+        return f"Open {level} trading"
+    return "Restart trading so that it counts" if listed else f"Add it to {level} trading"
 
 
 def _detail_context(dashboard: Dashboard, queue: JobQueue, job: Job) -> dict[str, object]:

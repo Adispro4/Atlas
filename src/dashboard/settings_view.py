@@ -20,7 +20,7 @@ from src.core.portfolio import LIMITS, PortfolioEntry, parse_portfolio
 from src.core.releases import ReleaseError, ReleaseStore, why_no_entries
 from src.dashboard.account_view import Entry, account_page, blocked_reason, number, stored_entry
 from src.dashboard.actions import ActionRefused
-from src.dashboard.formatting import money
+from src.dashboard.formatting import money, percent
 from src.dashboard.money_view import read_positions, read_rate
 from src.dashboard.overview_view import loss_distances
 from src.dashboard.performance import read_equity, read_session
@@ -205,6 +205,24 @@ def _titles(events: Iterable[str]) -> str:
     return _listed([title for event, title in TITLES.items() if event in set(events)])
 
 
+def _start_changes(old: PortfolioEntry, new: PortfolioEntry) -> list[str]:
+    """What changed in how a live strategy starts, so that no change of it goes unsaid."""
+    words = []
+    if old.full_weight_release != new.full_weight_release:
+        if new.full_weight_release is None:
+            words.append("it trades its full weight now, and would start with a smaller size again")
+        else:
+            words.append(f"the full weight is confirmed for release {new.full_weight_release}")
+    for what, before, after in (
+        ("share of the weight at the start", old.start_share, new.start_share),
+        ("matching trades until the full weight", old.matching_trades, new.matching_trades),
+    ):
+        if before != after:
+            shown = ["as in the config" if value is None else f"{value:g}" for value in (before, after)]
+            words.append(f"{what} {shown[0]} before, {shown[1]} after")
+    return words
+
+
 # ── Reading ──────────────────────────────────────────────────────────────
 
 
@@ -262,6 +280,8 @@ class WeightRow:
     state_words: str
     note: str | None
     locked: bool
+    traded: str | None = None
+    """In the live account: what it trades while it has not its full weight (R81)."""
 
 
 @dataclass(frozen=True)
@@ -336,6 +356,7 @@ def settings_form(dashboard: Dashboard, mode: str) -> SettingsForm:
                 Entry(name, states[name]).state_words,
                 note,
                 name in locked,
+                _start_words(process.account, config, name),
             )
         )
     total = sum((Decimal(str(entry.weight)) for entry in portfolio.strategies.values()), Decimal(0))
@@ -358,6 +379,22 @@ def settings_form(dashboard: Dashboard, mode: str) -> SettingsForm:
         alerts_note=alerts_note,
         locked=tuple(locked),
     )
+
+
+def _start_words(account: Account, config: SystemConfig, name: str) -> str | None:
+    """What a live release trades now, if that is less than its weight."""
+    if account.mode != "live":
+        return None
+    try:
+        release = ReleaseStore.for_mode(account.releases_db, account.mode).get(name)
+    except (ReleaseError, OSError, sqlite3.Error) as exc:
+        logger.warning("The release %s cannot be read: %s", name, exc, extra=_DOMAIN)
+        return None
+    traded = config.traded_weight(name, release.release_id)
+    weight = config.capital.strategy_weights.get(name)
+    if traded is None or weight is None or traded >= weight:
+        return None
+    return f"At its start size it trades {percent(traded)} now."
 
 
 def _limit_groups(
@@ -655,6 +692,7 @@ def _change_lines(change: PortfolioChange, asked: Proposal) -> list[str]:
             lines.append(f"Weight of {name}: {_percent_text(old.weight)}% before, {_percent_text(new.weight)}% after.")
         if _rule_words(old) != _rule_words(new):
             lines.append(f"Drift check of {name}: {_rule_words(old)} before, {_rule_words(new)} after.")
+        lines += [f"Size at the start of {name}: {words}." for words in _start_changes(old, new)]
     if change.entries:
         total = sum((Decimal(str(e.weight)) for e in asked.after.strategies.values()), Decimal(0))
         lines.append(f"The weights then add up to {number(total * 100)}%, which leaves {number((1 - total) * 100)}%.")
@@ -843,6 +881,7 @@ def _what(change: ConfigChange, path: Path) -> list[str]:
             lines.append(f"Weight of {name}: from {_percent_text(old.weight)}% to {_percent_text(new.weight)}%.")
         if _rule_words(old) != _rule_words(new):
             lines.append(f"Drift check of {name}: from {_rule_words(old)} to {_rule_words(new)}.")
+        lines += [f"Size at the start of {name}: {words}." for words in _start_changes(old, new)]
     for name, (old_value, new_value) in found.limits.items():
         spec = _BY_NAME[name]
         words = [

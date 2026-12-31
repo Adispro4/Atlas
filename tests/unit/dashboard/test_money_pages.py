@@ -17,11 +17,19 @@ from src.core.live_api import AccountValues, HeldPosition
 from src.core.releases import ReleaseStore
 from src.core.run_window import trading_lock
 from src.dashboard.app import create_app
+from src.dashboard.currency_view import currency_page
 from src.dashboard.performance import today
 from src.dashboard.settings import load_settings
 from tests.unit.dashboard.conftest import BASE_URL
 from tests.unit.dashboard.performance_helpers import add_portfolio_day, add_position, add_trade, weekdays
-from tests.unit.dashboard.trading_helpers import live_state, release, sql, strategy, write_accounts
+from tests.unit.dashboard.trading_helpers import (
+    live_state,
+    release,
+    sql,
+    strategy,
+    write_accounts,
+    write_live,
+)
 from tests.unit.dashboard.workspace import account_config, make_databases, write_yaml
 
 
@@ -522,3 +530,24 @@ def test_names_are_text(web: TestClient, stored: Account) -> None:
 )
 def test_unknown_addresses_are_not_found(web: TestClient, path: str) -> None:
     assert web.get(path).status_code == 404
+
+
+@pytest.mark.parametrize(
+    ("entry", "release_readable", "share"),
+    [
+        ("{weight: 0.1}", True, "2.50%"),
+        ("{weight: 0.1, full_weight_release: real-1}", True, "10.00%"),
+        ("{weight: 0.1}", False, "10.00%"),
+    ],
+)
+def test_the_live_currency_page_counts_the_weight_that_is_traded(
+    workspace: Path, entry: str, release_readable: bool, share: str
+) -> None:
+    write_live(workspace, entry)
+    if not release_readable:
+        ReleaseStore(workspace / "research" / "strategy_registry.sqlite", "live").retire("real", "test")
+    web = TestClient(create_app(load_settings(workspace / "config" / "dashboard.yaml")), base_url=BASE_URL)
+
+    page = currency_page(web.app.state.dashboard, "live")  # type: ignore[attr-defined]
+
+    assert [row.share for row in page.strategies if row.name == "real"] == [share]

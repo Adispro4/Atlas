@@ -16,15 +16,24 @@ from src.core.releases import ReleaseError, ReleaseStore
 from src.dashboard.backtest_shared import day_words
 from src.dashboard.comparer import release_names
 from src.dashboard.incidents import scrub
+from src.dashboard.own_db import StoredReport
 from src.dashboard.settings import check_account
 
 
 if TYPE_CHECKING:
-    from src.dashboard.own_db import OwnDatabase, StoredIncident, StoredReport
+    from src.dashboard.own_db import OwnDatabase, StoredIncident
     from src.dashboard.settings import Account
 
 
-__all__: list[str] = ["STATUS_WORDS", "DayLine", "IncidentList", "incident_list", "open_words", "report_text"]
+__all__: list[str] = [
+    "STATUS_WORDS",
+    "DayLine",
+    "IncidentList",
+    "incident_list",
+    "open_words",
+    "report_of",
+    "report_text",
+]
 
 logger = logging.getLogger(__name__)
 _DOMAIN: dict[str, str] = {"domain": "[SYSTEM.CORE]"}
@@ -33,6 +42,7 @@ _ROOT = Path(__file__).resolve().parents[2]
 _WINDOWS_PATH = re.compile(r"""(?:[A-Za-z]:|\\\\[^\\/\s"']+)[\\/](?:[^\\/\n:*?"<>|']+[\\/])*""")
 _UNIX_PATH = re.compile(r"""(?<![\w.:/-])/(?:[^/\s"':]+/)+""")
 STATUS_WORDS = {"open": "Open", "solved": "Solved", "closed": "Closed by itself"}
+_NO_REPORT = "Atlas made no report of this day. It found these differences later, in a comparison with the backtest."
 
 
 @dataclass(frozen=True)
@@ -64,8 +74,26 @@ def _result(found: list[StoredIncident]) -> str:
     return f"{count_words(len(found), 'finding')}, {still} open"
 
 
+def report_of(database: OwnDatabase, mode: str, day: str) -> StoredReport | None:
+    """The report of *day*. A day can have findings without one, and then this says so. ``None``: it has neither."""
+    stored = database.report(mode, day)
+    if stored is not None:
+        return stored
+    found = database.incidents(mode, day=day)
+    if not found:
+        return None
+    return StoredReport(mode, day, max(item.first_seen for item in found), [_NO_REPORT], complete=True)
+
+
 def incident_list(database: OwnDatabase, account: Account) -> IncidentList:
     found = database.incidents(account.mode)
+    reports = database.reports(account.mode)
+    listed = {report.day for report in reports}
+    without = [
+        report
+        for day in {item.day for item in found} - listed
+        if (report := report_of(database, account.mode, day)) is not None and report.notes == [_NO_REPORT]
+    ]
     days = [
         DayLine(
             report.day,
@@ -74,7 +102,7 @@ def incident_list(database: OwnDatabase, account: Account) -> IncidentList:
             report.notes,
             sum(item.status == "open" for item in mine),
         )
-        for report in database.reports(account.mode)
+        for report in sorted([*reports, *without], key=lambda report: report.day, reverse=True)
     ]
     still = [(item, day_words(date.fromisoformat(item.day))) for item in found if item.status == "open"]
     return IncidentList(still, days)

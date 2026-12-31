@@ -11,6 +11,8 @@ from zoneinfo import ZoneInfo
 import pytest
 from fastapi.testclient import TestClient
 
+from src.core.paper_evidence import compared
+from src.core.releases import ReleaseStore
 from src.dashboard.actions import ActionRefused
 from src.dashboard.app import create_app
 from src.dashboard.incident_view import incident_list, open_words, report_text
@@ -459,3 +461,81 @@ def test_incidents_that_cannot_be_read_are_said(
     monkeypatch.setattr(board.database, "incidents", broken)
     assert "cannot be read" in text_of(web.get("/trading/paper/incidents").text)
     assert open_words(board.database, "paper") == "The incidents cannot be read."
+
+
+# ── Differences of days that are not looked at any more ──────────────────
+
+
+def _late_difference(board: Dashboard, **values: Any) -> None:
+    """A comparison up to today that found something on a day of long ago."""
+    difference = {
+        "day": "2026-03-02",
+        "kind": "signal",
+        "title": "another signal",
+        "symbol": "AAPL",
+        "text": "It sold.",
+        "explained": False,
+        "follows": None,
+    }
+    board.database.save_comparison(
+        account="paper",
+        strategy="trend",
+        release_id="trend-1",
+        first_day="2026-03-02",
+        last_day=DAY,
+        bars_day=DAY,
+        run_id="0123456789ab",
+        counts={"days": 13, "trades": 1},
+        differences=[
+            difference | values,
+            difference | {"day": "2026-03-03", "explained": True},
+            difference | {"day": "2026-03-04", "follows": "2026-03-02"},
+        ],
+    )
+
+
+def test_an_old_difference_gets_one_incident_that_keeps_its_state(
+    web: TestClient, board: Dashboard, account: Account, records: Records, keeper: IncidentKeeper
+) -> None:
+    records.signal("no_signal", signal=None, at=datetime(2026, 2, 27, 14, 5, tzinfo=UTC))
+    board.database.save_report("paper", "2026-03-02", [], judged=[], notes=["An old note."], complete=True)
+    _late_difference(board)
+
+    keeper.make("paper")
+
+    [item] = [found for found in board.database.incidents("paper") if found.check == "backtest"]
+    assert (item.day, item.status, item.strategy) == ("2026-03-02", "open", "trend")
+    old = board.database.report("paper", "2026-03-02")
+    assert old is not None
+    assert old.notes == ["An old note."]
+    release = ReleaseStore.for_mode(account.releases_db, "paper").get("trend")
+    assert compared(board.database.path, "paper", release).open_differences == 1
+
+    assert board.database.solve_incident(item.id)
+    keeper.make("paper")
+
+    [again] = [found for found in board.database.incidents("paper") if found.check == "backtest"]
+    assert (again.id, again.status) == (item.id, "solved")
+    assert compared(board.database.path, "paper", release).open_differences == 0
+
+
+def test_an_old_difference_is_visible_without_a_report_of_its_day_and_told_once(
+    web: TestClient, board: Dashboard, records: Records, keeper: IncidentKeeper
+) -> None:
+    records.signal("no_signal", signal=None, at=datetime(2026, 2, 27, 14, 5, tzinfo=UTC))
+    _late_difference(board)
+    notifier = Notifier()
+    keeper._notifier = notifier  # the looks of the test run without the thread
+
+    keeper.tick()
+    keeper.tick()
+
+    assert board.database.report("paper", "2026-03-02") is None
+    assert len([message for _, _, message in notifier.sent if "2 March 2026" in message]) == 1
+    listing = text_of(web.get("/trading/paper/incidents").text)
+    assert "2 Mar 2026 1 finding, 1 open" in listing
+    page = web.get("/trading/paper/incidents/2026-03-02")
+    assert page.status_code == 200
+    assert "Atlas made no report of this day." in page.text
+    assert "Another signal. It sold." in page.text
+    assert web.get("/trading/paper/incidents/2026-03-02/text").status_code == 200

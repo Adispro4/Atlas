@@ -1,10 +1,11 @@
 <dialog class="dialog" aria-labelledby="dialog-title" aria-describedby="dialog-text">
-  <h2 id="dialog-title">Retire {{ name }}</h2>
-  <p id="dialog-text">It can no longer trade. Its runs and records stay. It is refused while the account holds a position or a working order under this name.</p>
+  <h2 id="dialog-title">Retire {{ "the live release " if level == "live" }}{{ name }}</h2>
+  <p id="dialog-text">{% if level == "live" %}This concerns the live account, which trades real money. {% endif %}It can no longer trade. Its runs and records stay. It is refused while the account holds a position or a working order under this name.</p>
   <form id="retire-form" hx-post="/releases/{{ name }}/retire" hx-swap="none" hx-request='{"timeout": 70000}'>
     <div class="field">
       <label for="retire-reason">Why?</label>
       <textarea id="retire-reason" name="reason" rows="3" maxlength="{{ most }}" required autofocus></textarea>
+      <input type="hidden" name="level" value="{{ level }}">
       <input type="hidden" name="confirmed" value="yes">
     </div>
   </form>

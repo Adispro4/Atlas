@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import logging
 import math
+import sqlite3
 from dataclasses import dataclass, replace
 from decimal import Decimal, InvalidOperation
 from functools import partial
@@ -24,7 +25,7 @@ from starlette.responses import JSONResponse, Response
 from src.core.const import NAME_MAX_LENGTH, NAME_PATTERN, ORPHAN_STRATEGY_NAME, SYMBOL_PATTERN
 from src.core.definitions import DefinitionStore
 from src.core.errors import ConfigurationError
-from src.core.releases import ReleaseStore
+from src.core.releases import ReleaseError, ReleaseStore
 from src.dashboard import formatting
 from src.dashboard.account_view import (
     account_page,
@@ -33,9 +34,11 @@ from src.dashboard.account_view import (
     number,
     portfolio_of,
     release_of,
+    start_sentence,
     title_of,
 )
 from src.dashboard.actions import ActionRefused, request_info
+from src.dashboard.live_start import live_start
 from src.dashboard.settings import check_account
 from src.dashboard.step_words import READ_ERRORS, database_of
 from src.dashboard.store import read_drift, read_holdings
@@ -46,6 +49,7 @@ if TYPE_CHECKING:
 
     from starlette.responses import HTMLResponse
 
+    from src.core.config import SystemConfig
     from src.core.drift import DriftAnswer
     from src.core.live_api import LiveState, StrategyStatus
     from src.dashboard.navigation import Page
@@ -250,6 +254,49 @@ def _trade(text: str) -> int:
     return int(text)
 
 
+def _start_share(text: str) -> float:
+    """The share of the weight at the start, from a number of percent."""
+    percent = _decimal(text.strip().removesuffix("%"), "The share at the start")
+    if not 0 < percent <= 100:  # noqa: PLR2004 - percent
+        msg = "The share at the start must be more than 0% and at most 100%."
+        raise _problem(msg)
+    return float(percent / 100)
+
+
+def _matching(text: str) -> int:
+    text = text.strip()
+    if not (text.isascii() and text.isdigit() and len(text) < 7) or int(text) < 1:  # noqa: PLR2004 - digits
+        msg = "Matching trades until the full weight is offered must be a whole number of at least 1."
+        raise _problem(msg)
+    return int(text)
+
+
+def _account_config(dashboard: Dashboard, mode: str) -> SystemConfig:
+    try:
+        return check_account(dashboard.trading[mode].account.config_path)
+    except ConfigurationError as exc:
+        msg = f"The config of this account cannot be read. {exc}"
+        raise _problem(msg) from exc
+
+
+def _own_start(
+    dashboard: Dashboard, mode: str, start_share: str, matching_trades: str
+) -> tuple[float | None, int | None]:
+    """What was chosen for this release alone. ``None`` where it is as in the config, so that a later change counts."""
+    if not start_share.strip() and not matching_trades.strip():
+        return None, None
+    if mode != "live":
+        msg = "Only the live account starts a strategy with a smaller size."
+        raise _problem(msg)
+    share = _start_share(start_share) if start_share.strip() else None
+    trades = _matching(matching_trades) if matching_trades.strip() else None
+    settings = _account_config(dashboard, mode).promotion
+    return (
+        None if share == settings.live_start_share else share,
+        None if trades == settings.live_matching_trades else trades,
+    )
+
+
 def _live(process: TradingProcess) -> LiveState:
     view = process.look(fresh=True)
     if (reason := blocked_reason(view)) is not None or view.live is None:
@@ -287,7 +334,7 @@ def _orders_words(dashboard: Dashboard, mode: str) -> str:
     return "Stops and targets stay at IBKR. Orders that would open a position and have not filled are cancelled."
 
 
-def _ask(dashboard: Dashboard, mode: str, command: str, fields: dict[str, str]) -> _Ask:  # noqa: PLR0911 - one dialog for each command
+def _ask(dashboard: Dashboard, mode: str, command: str, fields: dict[str, str]) -> _Ask:  # noqa: PLR0911, PLR0912 - one dialog for each command
     """The dialog of *command*. Raises ``ActionRefused`` if it cannot be asked."""
     process = dashboard.trading[mode]
     label = process.account.label
@@ -395,7 +442,45 @@ def _ask(dashboard: Dashboard, mode: str, command: str, fields: dict[str, str]) 
         return ask("Save the price", lines, "Save price", {"trade": str(trade), "price": str(price)}, "result-prices")
     if command == "add":
         return _ask_add(dashboard, mode, fields, ask)
+    if command == "full-weight":
+        return _ask_full_weight(dashboard, mode, fields, ask)
     raise HTTPException(404)
+
+
+def _ask_full_weight(dashboard: Dashboard, mode: str, fields: dict[str, str], ask: Callable[..., _Ask]) -> _Ask:
+    """The dialog before a live release trades its full weight (R81)."""
+    if mode != "live":
+        msg = "Only the live account starts a strategy with a smaller size."
+        raise _problem(msg)
+    account = dashboard.trading[mode].account
+    name = _name(fields.get("name", ""))
+    try:
+        release = ReleaseStore.for_mode(account.releases_db, account.mode).get(name)
+        if release.release_id != fields.get("release_id", ""):
+            msg = f"{name} has another release than the one that this page showed. Load the page again."
+            raise _problem(msg)
+        config = _account_config(dashboard, mode)
+        start = live_start(account, config, release, dashboard.settings.own_database)
+    except (ReleaseError, OSError, sqlite3.Error) as exc:
+        msg = f"The release of {name} cannot be read: {exc}"
+        raise _problem(msg) from exc
+    if name not in config.capital.strategy_weights:
+        msg = f"{name} is not in the portfolio."
+        raise _problem(msg)
+    if start.full:
+        msg = f"{name} trades its full weight already."
+        raise _problem(msg)
+    if start.missing is not None:
+        msg = f"{name} keeps its smaller size: {start.missing.removesuffix('.')}."
+        raise _problem(msg)
+    lines = [
+        f"{name} now trades {formatting.percent(start.traded)} of the equity, a part of its weight. With the full "
+        f"weight it trades {formatting.percent(start.weight)}.",
+        f"{name} must be paused for this.",
+        "It counts from the next start of Atlas. The strategy stays paused until you resume it.",
+    ]
+    values = {"name": name, "stamp": fields.get("stamp", ""), "release_id": release.release_id}
+    return ask(f"Use the full weight of {name}", lines, "Use the full weight", values, f"result-s-{name}")
 
 
 def _ask_drift(dashboard: Dashboard, mode: str, command: str, fields: dict[str, str]) -> _Ask:
@@ -459,6 +544,20 @@ def _ask_add(dashboard: Dashboard, mode: str, fields: dict[str, str], ask: Calla
         else "It trades after the next restart. Press Apply afterwards.",
     ]
     values = {"name": name, "weight": fields.get("weight", ""), "stamp": fields.get("stamp", "")}
+    if mode == "live":
+        settings = _account_config(dashboard, mode).promotion
+        share = fields.get("start_share", "")
+        trades = fields.get("matching_trades", "")
+        lines.insert(
+            1,
+            start_sentence(
+                weight,
+                _start_share(share) if share.strip() else settings.live_start_share,
+                _matching(trades) if trades.strip() else settings.live_matching_trades,
+                release.kind,
+            ),
+        )
+        values |= {"start_share": share, "matching_trades": trades}
     return replace(ask(f"Add {name}", lines, "Add", values, "result-releases"), drift=True)
 
 
@@ -620,7 +719,7 @@ def enter_price(
 
 
 @router.post("/trading/{mode}/add")
-def add(
+def add(  # noqa: PLR0913 - one argument for each field
     request: Request,
     mode: str,
     name: Annotated[str, Form()] = "",
@@ -628,11 +727,14 @@ def add(
     stamp: Annotated[str, Form()] = "",
     drift_action: Annotated[str, Form()] = "alert",
     pause_at_fall_pct: Annotated[str, Form()] = "",
+    start_share: Annotated[str, Form()] = "",
+    matching_trades: Annotated[str, Form()] = "",
     confirmed: Annotated[str, Form()] = "",
 ) -> Response:
     dashboard = _dashboard(request, mode)
 
     def run(who: str) -> str:
+        share, trades = _own_start(dashboard, mode, start_share, matching_trades)
         return _file(dashboard, mode).add(
             _name(name),
             _weight(weight),
@@ -640,6 +742,8 @@ def add(
             who,
             drift_action=drift_action,
             pause_at_fall_pct=_pause_fall(pause_at_fall_pct),
+            start_share=share,
+            matching_trades=trades,
         )
 
     details: dict[str, object] = {
@@ -647,6 +751,8 @@ def add(
         "drift_action": drift_action,
         "pause_at_fall_pct": pause_at_fall_pct,
     }
+    if start_share or matching_trades:
+        details |= {"start_share": start_share, "matching_trades": matching_trades}
     return _answer(
         request,
         dashboard,
@@ -656,6 +762,37 @@ def add(
         partial(run, request_info(request).who),
         confirmed=confirmed,
     )
+
+
+@router.post("/trading/{mode}/full-weight")
+def full_weight(
+    request: Request,
+    mode: str,
+    name: Annotated[str, Form()] = "",
+    release_id: Annotated[str, Form()] = "",
+    stamp: Annotated[str, Form()] = "",
+    confirmed: Annotated[str, Form()] = "",
+) -> Response:
+    """Let a live release trade its full weight (R81). ``PortfolioFile`` decides whether it may."""
+    dashboard = _dashboard(request, mode)
+    process = dashboard.trading[mode]
+    who = request_info(request).who
+
+    def run() -> str:
+        if mode != "live":
+            msg = "Only the live account starts a strategy with a smaller size."
+            raise _problem(msg)
+        return _file(dashboard, mode).use_full_weight(
+            _name(name),
+            release_id,
+            stamp,
+            who,
+            dashboard_db=dashboard.settings.own_database,
+            not_paused=process.not_paused,
+        )
+
+    details: dict[str, object] = {"release_id": release_id}
+    return _answer(request, dashboard, "portfolio.full_weight", f"{mode} {name}", details, run, confirmed=confirmed)
 
 
 @router.post("/trading/{mode}/drift-answer")

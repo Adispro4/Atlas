@@ -274,7 +274,33 @@ class IncidentKeeper:
                 complete=complete,
             )
             made += 1
+        self._older_differences(data, days[0] if days else today)
         return made
+
+    def _older_differences(self, data: _Account, first_looked_at: date) -> None:
+        """Incidents for unexplained differences of days that are not looked at any more.
+
+        A comparison can find one late, and only a solved incident ends its block of the step to live.
+        """
+        mode = data.account.mode
+        known = {item.key for item in self._database.incidents(mode)}
+        new: list[tuple[str, NewFinding]] = []
+        for strategy in data.strategies:
+            stored = self._database.comparisons(mode, strategy.release.release_id)
+            good = [item for item in stored if item.first_day is not None]
+            newest = max(good, key=lambda item: item.last_day, default=None)
+            if newest is None:
+                continue
+            older = {
+                day for item in newest.differences if (day := date.fromisoformat(str(item["day"]))) < first_looked_at
+            }
+            for day in sorted(older):
+                for found in checks.backtest_findings(day, strategy.name, newest.differences):
+                    kept = _kept(found, day)
+                    if kept.key not in known:
+                        new.append((day.isoformat(), kept))
+        if new:
+            self._database.add_incidents(mode, new)
 
     def _days(self, markets: list[Market], today: date) -> tuple[list[date], dict[date, date], bool]:
         """The last sessions until today, the session after each, and whether the calendar of the exchange told it."""

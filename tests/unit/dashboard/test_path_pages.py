@@ -767,3 +767,33 @@ def test_the_next_thing_of_a_ready_strategy_is_the_promote_page(
     )
 
     assert 'href="/promote?run=run42&amp;strategy=dip">Promote it</a>' in part(client, LIST_PART)
+
+
+@pytest.mark.parametrize("levels", [["paper"], ["paper", "live"]])
+def test_the_step_to_live_leads_to_the_release_on_paper(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch, levels: list[str]
+) -> None:
+    one(monkeypatch, state="on_paper", releases=[made.release("dip_uk", level) for level in levels])
+
+    text = part(client)
+
+    assert 'href="/releases/dip_uk/go-live"' in text
+    words = text_of(text)
+    assert all(f"dip_uk: {level.capitalize()} since" in words for level in levels)
+    assert "release dip_uk, dip_uk" not in words
+
+
+@pytest.mark.parametrize(
+    "releases",
+    [
+        [],
+        [made.release("dip_uk", "live")],
+        [made.release("dip_uk", retired_at="2026-04-01T09:00:00+00:00", retired_reason="x")],
+    ],
+)
+def test_no_link_to_live_without_a_release_on_paper(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch, releases: list[dict[str, Any]]
+) -> None:
+    one(monkeypatch, releases=releases)
+
+    assert "/go-live" not in part(client)

@@ -15,6 +15,8 @@ from tests.unit.dashboard.workspace import account_config, write_workspace, writ
 if TYPE_CHECKING:
     from pathlib import Path
 
+    from src.dashboard.own_db import OwnDatabase
+
 
 PORTFOLIO = """\
 strategies:
@@ -113,4 +115,45 @@ def live_state(*strategies: StrategyStatus, **values: Any) -> LiveState:
         next_runs=values.pop("next_runs", []),
         strategies=list(strategies),
         **values,
+    )
+
+
+def write_live(root: Path, entry: str | None = None) -> None:
+    """A live account with a portfolio file, in which the release ``real`` is in use. Call before the app is made.
+
+    *entry* is its line in the portfolio, such as ``{weight: 0.1}``. Without it the portfolio is empty.
+    """
+    portfolio = "strategies: {}\n" if entry is None else f"strategies:\n  real: {entry}\n"
+    (root / "config" / "portfolio_live.yaml").write_text(
+        f"{portfolio}risk:\n  initial_equity: 100000\n", encoding="utf-8"
+    )
+    storage = {
+        "portfolio_file": "config/portfolio_live.yaml",
+        "strategy_registry_db": "research/strategy_registry.sqlite",
+    }
+    write_yaml(root / "config" / "config_live.yaml", account_config("live", 8422, **storage))
+    paper = ReleaseStore(root / "research" / "strategy_registry.sqlite")
+    paper.add(release("real"))
+    ReleaseStore(root / "research" / "strategy_registry.sqlite", "live").go_live(paper.get("real"), [], None)
+
+
+COUNTS = dict.fromkeys(
+    ("same", "compared", "differences", "following", "explained", "trades_different", "trades_left_out"), 0
+) | {"universe": False}
+"""The other figures of a comparison, which the card shows."""
+
+
+def live_comparison(database: OwnDatabase, trades: int, differences: int = 0, account: str = "live") -> None:
+    """A stored comparison of ``real`` with *trades* that match and *differences* without an explanation."""
+    found = {"day": "2026-03-10", "symbol": "AAPL", "kind": "fill", "title": "another price", "text": "."}
+    database.save_comparison(
+        account=account,
+        strategy="real",
+        release_id="real-1",
+        first_day="2026-03-02",
+        last_day="2026-03-20",
+        bars_day="2026-03-20",
+        run_id="replay",
+        counts=COUNTS | {"days": 15, "trades": trades},
+        differences=[found | {"explained": False, "follows": None}] * differences,
     )

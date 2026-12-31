@@ -533,6 +533,39 @@ class OwnDatabase:
                 [(CLOSED_REASON, number) for number, key, check in rows if check in judged and key not in keys],
             )
 
+    def add_incidents(self, account: str, findings: Collection[tuple[str, NewFinding]]) -> None:
+        """Keep findings, each with its day, without a look at those days.
+
+        No report is written or changed, nothing is closed, and an incident that exists stays as it is.
+        """
+        now = _now()
+        with self.connect() as connection:
+            connection.executemany(
+                "INSERT INTO incidents (account, day, key, check_name, strategy, symbol, serious, expected, "
+                "happened, why, action, evidence, status, first_seen, last_seen) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'open', ?, ?) "
+                "ON CONFLICT (account, key) DO NOTHING",
+                [
+                    (
+                        account,
+                        day,
+                        found.key,
+                        found.check,
+                        found.strategy,
+                        found.symbol,
+                        int(found.serious),
+                        found.expected,
+                        found.happened,
+                        found.why,
+                        found.action,
+                        json.dumps(found.evidence),
+                        now,
+                        now,
+                    )
+                    for day, found in findings
+                ],
+            )
+
     def reports(self, account: str, limit: int = 100) -> list[StoredReport]:
         """The newest days first."""
         with closing(self._connect()) as connection:

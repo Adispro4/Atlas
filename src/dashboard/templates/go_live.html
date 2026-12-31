@@ -1,0 +1,8 @@
+{% extends "layout.html" %}
+{% block title %}Promote to live{% endblock %}
+{% block head %}<link rel="stylesheet" href="/static/steps.css?v={{ asset_version }}">{% endblock %}
+{% block content %}
+<p class="crumb"><a href="/strategies">Strategies</a></p>
+<h1>Promote to live <span class="muted">{{ name }}</span></h1>
+{% include "parts/go_live.html" %}
+{% endblock %}

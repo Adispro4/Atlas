@@ -106,6 +106,11 @@
       {{ ui.badge(entry.state_words, "neutral") }}
       {% if entry.weight %}<span class="muted">Weight {{ entry.weight }}</span>{% endif %}
     </div>
+    {% if entry.start_size %}<p>{{ entry.start_size }}</p>{% endif %}
+    {% if entry.full_offered %}
+    <p><strong>It may trade its full weight now.</strong></p>
+    <div class="form-actions">{{ ask("full-weight", "Use the full weight…", entry.name, {"name": entry.name, "stamp": page.portfolio_stamp, "release_id": entry.release.release_id}) }}</div>
+    {% endif %}
     {% if entry.reason and entry.state != "active" %}<p class="muted">{{ entry.reason }}{% if entry.since %}, {{ entry.since | local_time }}{% endif %}</p>{% endif %}
     {% if entry.times_stopped %}<p class="muted">Stopped after errors: {{ entry.times_stopped }} so far.</p>{% endif %}
     {% if entry.drift_rule %}<p class="muted">{{ entry.drift_rule }}</p>{% endif %}
@@ -173,6 +178,12 @@
       <input type="hidden" name="stamp" value="{{ page.portfolio_stamp }}">
       <label for="weight-{{ offer.name }}">Weight in %</label>
       <input id="weight-{{ offer.name }}" class="inline-input" type="text" inputmode="decimal" name="weight" value="{{ page.default_weight }}" required autocomplete="off">
+      {% if page.start_share %}
+      <label for="start-share-{{ offer.name }}">Share at the start in %</label>
+      <input id="start-share-{{ offer.name }}" class="inline-input" type="text" inputmode="decimal" name="start_share" value="{{ page.start_share }}" autocomplete="off">
+      <label for="matching-{{ offer.name }}">Matching trades until the full weight is offered</label>
+      <input id="matching-{{ offer.name }}" class="inline-input" type="text" inputmode="numeric" name="matching_trades" value="{{ page.matching_trades }}" autocomplete="off">
+      {% endif %}
       <button type="submit" id="ask-add-{{ offer.name }}" class="button">Add to {{ "paper trading" if account.mode == "paper" else "the portfolio" }}</button>
     </form>
     {% else %}

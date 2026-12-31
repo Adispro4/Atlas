@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import html
 import os
 import time
 from datetime import UTC, datetime, timedelta
@@ -19,7 +20,16 @@ from src.dashboard.actions import ActionFailed, ActionRefused
 from src.dashboard.app import create_app
 from src.dashboard.settings import load_settings
 from tests.unit.dashboard.conftest import BASE_URL
-from tests.unit.dashboard.trading_helpers import held, live_state, release, sql, strategy, write_accounts
+from tests.unit.dashboard.trading_helpers import (
+    held,
+    live_comparison,
+    live_state,
+    release,
+    sql,
+    strategy,
+    write_accounts,
+    write_live,
+)
 from tests.unit.dashboard.workspace import make_databases
 
 
@@ -28,6 +38,7 @@ if TYPE_CHECKING:
     from pathlib import Path
 
     from src.core.live_api import LiveState
+    from src.core.portfolio import PortfolioEntry
     from src.dashboard.rendering import Dashboard
     from src.dashboard.settings import Account
 
@@ -525,3 +536,262 @@ def test_a_dialog_for_a_stopped_account_says_why_not(web: TestClient, board: Das
 
     assert "Atlas is not running." in dialog
     assert "hx-post" not in dialog
+
+
+# ── The live account: the smaller size at the start (R81) ────────────────
+
+
+def _live_web(root: Path, entry: str | None = None) -> tuple[TestClient, Dashboard]:
+    write_live(root, entry)
+    web = TestClient(create_app(load_settings(root / "config" / "dashboard.yaml")), base_url=BASE_URL)
+    board: Dashboard = web.app.state.dashboard  # type: ignore[attr-defined]
+    return web, board
+
+
+def _live_page(web: TestClient, board: Dashboard) -> str:
+    board.trading["live"]._last = None
+    return _page(web, board, "/trading/live")
+
+
+def _live_post(web: TestClient, board: Dashboard, command: str, confirmed: str = "yes", **data: str) -> tuple[int, str]:
+    board.trading["live"]._last = None
+    response = web.post(
+        f"/trading/live/{command}", data={"confirmed": confirmed, **data}, headers={"X-Atlas-Token": board.token}
+    )
+    return response.status_code, html.unescape(response.text)
+
+
+def _live_ask(web: TestClient, board: Dashboard, command: str, **params: str) -> str:
+    board.trading["live"]._last = None
+    response = web.get(f"/trading/live/confirm/{command}", params=params)
+    assert response.status_code == 200, response.text
+    return html.unescape(response.text)
+
+
+def _live_entry(board: Dashboard) -> PortfolioEntry:
+    return board.portfolios["live"].read().portfolio.strategies["real"]
+
+
+def _live_stamp(board: Dashboard) -> str:
+    return board.portfolios["live"].read().stamp
+
+
+def test_the_live_account_offers_only_live_releases(workspace: Path) -> None:
+    web, board = _live_web(workspace)
+
+    text = _live_page(web, board)
+
+    assert "ask-add-real" in text
+    assert "ask-add-trend" not in text
+    assert "ask-add-other" not in text
+    assert 'name="start_share" value="25"' in text
+    assert 'name="matching_trades" value="10"' in text
+    assert 'name="start_share"' not in _page(web, board)
+
+
+def test_a_live_account_without_a_live_release(workspace: Path) -> None:
+    web, board = _live_web(workspace)
+    ReleaseStore(workspace / "research" / "strategy_registry.sqlite", "live").retire("real", "test")
+
+    text = _live_page(web, board)
+
+    assert "A release is promoted to live on its page under Strategies." in text
+    assert "ask-add-" not in text
+
+
+@pytest.mark.parametrize(
+    ("own", "sentence", "stored"),
+    [
+        ({}, "It starts with 2.50%, a quarter of its weight, until 10 live trades match", (None, None)),
+        (
+            {"start_share": "25", "matching_trades": "10"},
+            "It starts with 2.50%, a quarter of its weight, until 10 live trades match",
+            (None, None),
+        ),
+        (
+            {"start_share": "50", "matching_trades": "1"},
+            "It starts with 5.00%, half of its weight, until 1 live trade matches",
+            (0.5, 1),
+        ),
+        (
+            {"start_share": "40%"},
+            "It starts with 4.00%, 40.00% of its weight, until 10 live trades match",
+            (0.4, None),
+        ),
+        ({"start_share": "100"}, "It trades its full weight of 10.00% from the start.", (1.0, None)),
+    ],
+)
+def test_adding_to_the_live_account(
+    workspace: Path, own: dict[str, str], sentence: str, stored: tuple[float | None, int | None]
+) -> None:
+    web, board = _live_web(workspace)
+
+    dialog = _live_ask(web, board, "add", name="real", weight="10", stamp=_live_stamp(board), **own)
+    status, text = _live_post(web, board, "add", name="real", weight="10", stamp=_live_stamp(board), **own)
+
+    assert sentence in dialog
+    assert status == 200, text
+    assert (_live_entry(board).start_share, _live_entry(board).matching_trades) == stored
+
+
+@pytest.mark.parametrize(
+    ("own", "words"),
+    [
+        ({"start_share": "0"}, "more than 0% and at most 100%"),
+        ({"start_share": "101"}, "more than 0% and at most 100%"),
+        ({"start_share": "a quarter"}, "The share at the start must be a number"),
+        ({"matching_trades": "0"}, "a whole number of at least 1"),
+        ({"matching_trades": "1.5"}, "a whole number of at least 1"),
+        ({"matching_trades": "-1"}, "a whole number of at least 1"),
+    ],
+)
+def test_bad_numbers_of_the_start_are_refused(workspace: Path, own: dict[str, str], words: str) -> None:
+    web, board = _live_web(workspace)
+
+    dialog = _live_ask(web, board, "add", name="real", weight="10", stamp=_live_stamp(board), **own)
+    status, text = _live_post(web, board, "add", name="real", weight="10", stamp=_live_stamp(board), **own)
+
+    assert words in dialog
+    assert "hx-post" not in dialog
+    assert (status, words in text) == (400, True), text
+    assert board.portfolios["live"].read().portfolio.strategies == {}
+
+
+def test_the_paper_account_has_no_start_size(web: TestClient, board: Dashboard) -> None:
+    status, text = _post(web, board, "add", name="other", weight="10", stamp=_stamp(board), start_share="50")
+
+    assert status == 400
+    assert "Only the live account" in text
+
+
+@pytest.mark.parametrize(
+    ("trades", "differences", "words"),
+    [
+        (3, 0, "3 of 10 matching trades."),
+        (12, 1, "12 of 10 matching trades. 1 difference from the backtest has no explanation yet."),
+    ],
+)
+def test_the_start_size_stands_under_the_weight(workspace: Path, trades: int, differences: int, words: str) -> None:
+    web, board = _live_web(workspace, "{weight: 0.1}")
+    live_comparison(board.database, trades, differences)
+
+    text = html.unescape(_live_page(web, board))
+
+    assert f"Trades 2.50% of its 10.00% weight at the start: {words}" in text
+    assert ("mark it as solved" in text) == bool(differences)
+    assert "ask-full-weight" not in text
+    assert "It may trade its full weight now" not in text
+
+
+def test_without_a_comparison_the_reason_is_said(workspace: Path) -> None:
+    web, board = _live_web(workspace, "{weight: 0.1}")
+
+    text = _live_page(web, board)
+
+    assert "it was not compared with its backtest yet" in text.lower()
+    assert "ask-full-weight" not in text
+
+
+def test_the_full_weight_is_offered_confirmed_and_used(workspace: Path) -> None:
+    web, board = _live_web(workspace, "{weight: 0.1}")
+    live_comparison(board.database, 10)
+
+    text = _live_page(web, board)
+    dialog = _live_ask(web, board, "full-weight", name="real", release_id="real-1", stamp=_live_stamp(board))
+
+    assert "It may trade its full weight now" in text
+    assert "Use the full weight…" in _button(text, "full-weight-real")
+    assert "LIVE account. It trades real money." in dialog
+    assert "now trades 2.50% of the equity" in dialog
+    assert "it trades 10.00%" in dialog
+    assert "must be paused" in dialog
+    assert "next start" in dialog
+    assert "stays paused until you resume it" in dialog
+    assert 'hx-post="/trading/live/full-weight"' in dialog
+
+    status, said = _live_post(web, board, "full-weight", name="real", release_id="real-1", stamp=_live_stamp(board))
+
+    assert status == 200, said
+    assert _live_entry(board).full_weight_release == "real-1"
+    record = board.database.recent_actions()[0]
+    assert (record.action, record.status) == ("portfolio.full_weight", "done")
+    after = _live_page(web, board)
+    assert "weight at the start" not in after
+    assert "ask-full-weight" not in after
+
+
+@pytest.mark.parametrize(
+    ("data", "words"),
+    [
+        ({"stamp": "old"}, "has changed since this page was loaded"),
+        ({"release_id": "real-0"}, "another release than the one that this page showed"),
+        ({"confirmed": ""}, "needs to be confirmed"),
+    ],
+)
+def test_the_full_weight_is_refused(workspace: Path, data: dict[str, str], words: str) -> None:
+    web, board = _live_web(workspace, "{weight: 0.1}")
+    live_comparison(board.database, 10)
+    sent = {"name": "real", "release_id": "real-1", "stamp": _live_stamp(board), **data}
+
+    status, text = _live_post(web, board, "full-weight", **sent)
+
+    assert (status, words in text) == (400, True), text
+    assert _live_entry(board).full_weight_release is None
+
+
+def test_the_full_weight_needs_a_paused_strategy(workspace: Path) -> None:
+    web, board = _live_web(workspace, "{weight: 0.1}")
+    live_comparison(board.database, 10)
+    client = _Client()
+    client.answer = live_state(strategy("real"))
+    board.trading["live"].client = client  # type: ignore[assignment]
+
+    with trading_lock("live"):
+        status, text = _live_post(web, board, "full-weight", name="real", release_id="real-1", stamp=_live_stamp(board))
+
+    assert (status, "it is not paused" in text.lower()) == (400, True), text
+    assert _live_entry(board).full_weight_release is None
+
+
+def test_the_dialog_of_the_full_weight_says_why_not(workspace: Path) -> None:
+    web, board = _live_web(workspace, "{weight: 0.1}")
+    live_comparison(board.database, 2)
+
+    dialog = _live_ask(web, board, "full-weight", name="real", release_id="real-1", stamp=_live_stamp(board))
+    other = _live_ask(web, board, "full-weight", name="real", release_id="real-0", stamp=_live_stamp(board))
+
+    assert "2 of 10 live trades match" in dialog
+    assert "hx-post" not in dialog
+    assert "another release" in other
+    assert "Only the live account" in html.unescape(_ask(web, board, "full-weight", name="trend"))
+
+
+def test_the_paper_account_has_no_full_weight_to_confirm(web: TestClient, board: Dashboard) -> None:
+    status, text = _post(web, board, "full-weight", name="trend", release_id="trend-1", stamp=_stamp(board))
+
+    assert status == 400
+    assert "Only the live account" in text
+
+
+@pytest.mark.parametrize("broken", ["config", "dashboard", "releases"])
+def test_the_live_page_stays_up_when_the_start_size_cannot_be_read(workspace: Path, broken: str) -> None:
+    web, board = _live_web(workspace, "{weight: 0.1}")
+    live_comparison(board.database, 10)
+    garbage = b"not a database " * 500
+    if broken == "config":
+        board.trading["live"].account.config_path.write_text("risk: [", encoding="utf-8")
+    elif broken == "dashboard":
+        board.database.path.write_bytes(garbage)
+    else:
+        board.trading["live"].account.releases_db.write_bytes(garbage)
+
+    text = _live_page(web, board)
+
+    words = {
+        "config": "the config cannot be read",
+        "dashboard": "comparison with the backtest cannot be read",
+        "releases": "cannot be read",
+    }
+    assert words[broken] in text.lower()
+    assert "ask-full-weight" not in text
+    assert web.get("/parts/trading/live").status_code == 200

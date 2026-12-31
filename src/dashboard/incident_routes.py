@@ -14,7 +14,7 @@ from starlette.responses import PlainTextResponse, Response
 from src.dashboard.actions import ActionRefused, request_info
 from src.dashboard.backtest_shared import day_words
 from src.dashboard.comparer import COMPARED_MODES
-from src.dashboard.incident_view import STATUS_WORDS, incident_list, report_text
+from src.dashboard.incident_view import STATUS_WORDS, incident_list, report_of, report_text
 from src.dashboard.incidents import scrub
 from src.dashboard.security import error_response
 
@@ -56,7 +56,7 @@ def _report(dashboard: Dashboard, mode: str, day: str) -> StoredReport:
         date.fromisoformat(day)
     except ValueError:
         raise HTTPException(404) from None
-    found = dashboard.database.report(mode, day)
+    found = report_of(dashboard.database, mode, day)
     if found is None:
         raise HTTPException(404)
     return found

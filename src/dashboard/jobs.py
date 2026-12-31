@@ -43,6 +43,7 @@ __all__: list[str] = [
     "JOB_DAYS_SETTING",
     "JOB_KINDS",
     "REFERENCE_CHECK",
+    "RELEASE_GO_LIVE",
     "RELEASE_PROMOTE",
     "RELEASE_RECHECK",
     "REPLAY",
@@ -82,8 +83,9 @@ _RESULT_CHARS = 100_000
 _ERROR_LINES = 15
 _EVENTS = frozenset({"started", "notice", "progress", "finished", "failed", "stopped"})
 """The ``kind`` of the lines that ``strategy-backtest --json`` writes."""
-_ANSWERS = {"promoted": True, "identical": True, "failed": False, "different": False}
-"""The ``status`` of the lines that ``promote --json`` and ``recheck --json`` write, and whether it is good news."""
+_ANSWERS = {"promoted": True, "live": True, "identical": True, "failed": False, "different": False}
+"""The ``status`` of the lines that ``promote``, ``go-live`` and ``recheck`` write with ``--json``, and whether it is
+good news."""
 _LOST = "The process ended without a result, for example because the PC restarted or it was closed."
 
 
@@ -168,6 +170,15 @@ def _describe_promote(arguments: Sequence[str]) -> str:
     )
 
 
+def _describe_go_live(arguments: Sequence[str]) -> str:
+    words = command_of(arguments)
+    name = words[1] if len(words) > 1 else "a release"
+    return (
+        f"Promote release {_option(words, '--release')} of {name} to live, with real money. Its backtest is repeated "
+        "first with the settings of the live account. Nothing is started."
+    )
+
+
 def _describe_recheck(arguments: Sequence[str]) -> str:
     words = command_of(arguments)
     names = [word for word in words[1:] if not word.startswith("-")]
@@ -228,9 +239,10 @@ RESEARCH_STEP = JobKind("research_step", "Research step", _describe_step)
 RESEARCH_CYCLE = JobKind("research_cycle", "Full cycle", _describe_cycle)
 
 RELEASE_PROMOTE = JobKind("release_promote", "Promote to paper", _describe_promote)
+RELEASE_GO_LIVE = JobKind("release_go_live", "Promote to live", _describe_go_live)
 RELEASE_RECHECK = JobKind("release_recheck", "Recheck releases", _describe_recheck)
 REPLAY = JobKind("replay_release", "Compare with backtest", _describe_replay)
-_RELEASE_KINDS = frozenset({RELEASE_PROMOTE.name, RELEASE_RECHECK.name})
+_RELEASE_KINDS = frozenset({RELEASE_PROMOTE.name, RELEASE_GO_LIVE.name, RELEASE_RECHECK.name})
 
 JOB_KINDS: dict[str, JobKind] = {
     kind.name: kind
@@ -243,6 +255,7 @@ JOB_KINDS: dict[str, JobKind] = {
         RESEARCH_STEP,
         RESEARCH_CYCLE,
         RELEASE_PROMOTE,
+        RELEASE_GO_LIVE,
         RELEASE_RECHECK,
         REPLAY,
     )

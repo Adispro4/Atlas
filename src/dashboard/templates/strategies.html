@@ -47,15 +47,17 @@
     {% elif releases %}
     <ul class="release-list">
       {% for release in releases %}
+      {% set live = release.level == "live" %}
       <li>
-        <p><strong>{{ release.name }}</strong>
+        <p><strong>{{ release.name }}</strong> {{ ui.badge("Live" if live else "Paper", release.level) }}
           {% if release.problem %}{% else %}<span class="muted">{{ release.strategy }}, {{ release.level }} since {{ release.since }}</span>{% endif %}</p>
         {% if release.problem %}<p class="cell-problem">{{ release.problem }}</p>{% endif %}
         {% if release.note %}<p class="pre muted">Note: {{ release.note }}</p>{% endif %}
         <p class="form-actions">
-          {% if release.run_id %}<a class="button" href="/backtests/{{ release.run_id }}" aria-label="Backtest of release {{ release.name }}">Its backtest</a>{% endif %}
-          <button type="button" class="button button-bad" id="retire-{{ release.name }}" aria-label="Retire {{ release.name }}"
-                  hx-get="/releases/{{ release.name }}/confirm-retire" hx-target="#dialog-area">Retire…</button>
+          {% if release.run_id %}<a class="button" href="/backtests/{{ release.run_id }}" aria-label="Backtest of {{ 'live ' if live }}release {{ release.name }}">Its backtest</a>{% endif %}
+          {% if release.can_go_live %}<a class="button" href="/releases/{{ release.name }}/go-live" aria-label="Promote to live: {{ release.name }}">Promote to live</a>{% endif %}
+          <button type="button" class="button button-bad" id="retire-{{ 'live-' if live }}{{ release.name }}" aria-label="Retire {{ 'the live release ' if live }}{{ release.name }}"
+                  hx-get="/releases/{{ release.name }}/confirm-retire?level={{ release.level }}" hx-target="#dialog-area">Retire…</button>
         </p>
       </li>
       {% endfor %}

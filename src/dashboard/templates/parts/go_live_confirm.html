@@ -1,0 +1,15 @@
+{# The last question before a release may trade real money. #}
+<dialog class="dialog" aria-labelledby="dialog-title" aria-describedby="dialog-text">
+  <h2 id="dialog-title">Promote {{ name }} to live?</h2>
+  <p id="dialog-text">This is real money. Release {{ release }} starts with {{ "%.4g%%" | format(start_share * 100) }} of its weight. Nothing is started by this. The backtest is repeated first with the settings of the live account.</p>
+  <form id="go-live-confirm" hx-post="/releases/{{ name }}/go-live" hx-swap="none">
+    <input type="hidden" name="release" value="{{ release }}">
+    <input type="hidden" name="note" value="{{ note }}">
+    <input type="hidden" name="confirmed" value="yes">
+    <label class="check"><input type="checkbox" name="real_money" value="yes" required> I want to trade this release with real money</label>
+  </form>
+  <div class="dialog-actions">
+    <form method="dialog"><button type="submit" class="button" autofocus>Cancel</button></form>
+    <button type="submit" class="button button-primary" form="go-live-confirm">Promote to live</button>
+  </div>
+</dialog>

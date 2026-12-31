@@ -1,0 +1,109 @@
+{# What is missing before a release may trade real money, and the button (R23, R72, R81). #}
+<div id="go-live" class="stack">
+  <div class="notice notice-bad"><p><strong>This is real money.</strong> A release that is promoted to live may place orders in your live account once it is in its portfolio and you have started that account.</p></div>
+
+  {% if no_account %}
+  <section class="card">
+    <header class="card-head"><h2>There is no live account yet</h2></header>
+    <p>To add one:</p>
+    <ol>
+      <li>Copy <span class="path">config/config_live.yaml.example</span> to <span class="path">config/config_live.yaml</span>, and check every limit in it.</li>
+      <li>Copy <span class="path">config/portfolio_live.yaml.example</span> to <span class="path">config/portfolio_live.yaml</span>.</li>
+      <li>Add <span class="path">config/config_live.yaml</span> to <span class="path">accounts</span> in <span class="path">config/dashboard.yaml</span>.</li>
+      <li>Start the dashboard again.</li>
+    </ol>
+  </section>
+  {% elif problem %}
+  <div class="notice notice-bad" role="alert"><p>{{ problem | day_names }}</p></div>
+  {% elif promoted %}
+  <section class="card">
+    <header class="card-head"><h2>It is promoted to live</h2></header>
+    <p>Release {{ promoted }} of {{ name }} is the one in use in the live account.</p>
+    <p>Add it to the portfolio on <a href="/trading/live">Live trading</a>, unless it is there already. It trades from the next start of the live account.</p>
+  </section>
+  {% elif preview %}
+  <section class="card">
+    <header class="card-head"><h2>Criteria</h2></header>
+    <p class="muted">{{ preview.strategy }}, release {{ preview.release_id }}, on paper since {{ preview.since | local_time }}.
+      {% if preview.run_id %}<a href="/backtests/{{ preview.run_id }}">Its backtest</a>{% endif %}</p>
+    <ul class="path-criteria">
+      {% for one in preview.criteria %}
+      <li>
+        <span class="criterion-met"><span aria-hidden="true">{{ "\u2713" if one.passed else "\u2715" }}</span> {{ "Passed" if one.passed else "Missing" }}</span>
+        <span><strong>{{ one.name | capitalize }}</strong>: {{ one.text | day_names }}</span>
+      </li>
+      {% endfor %}
+    </ul>
+    {% if likely %}<p>The days and trades are likely reached by {{ likely }}.</p>{% endif %}
+  </section>
+
+  {% for text in preview.problems %}
+  <div class="notice notice-bad" role="alert"><p>{{ text[:1] | upper }}{{ text[1:] | day_names }}</p></div>
+  {% endfor %}
+  {% if preview.blocked_on_paper %}
+  <div class="notice"><p>On paper it opens no new positions now: {{ preview.blocked_on_paper | day_names }}</p></div>
+  {% endif %}
+
+  <section class="card">
+    <header class="card-head"><h2>What is different in the live account</h2></header>
+    {% if preview.changed %}
+    <ul class="plain">{% for line in preview.changed %}<li>{{ line | day_names }}</li>{% endfor %}</ul>
+    <p class="muted">The backtest is repeated with the settings of the live account when you promote, and must give the same result.</p>
+    {% else %}
+    <p>Nothing that decides its trades is different. The backtest is still repeated with the settings of the live account when you promote.</p>
+    {% endif %}
+  </section>
+
+  <section class="card">
+    <header class="card-head"><h2>What it replaces in the live account</h2></header>
+    {% if preview.replaces %}
+    <p>It replaces release {{ preview.replaces }} of {{ name }}, which is in use in the live account now.</p>
+    {% else %}
+    <p>No release called {{ name }} is in use in the live account.</p>
+    {% endif %}
+  </section>
+
+  <section class="card">
+    <header class="card-head"><h2>How it starts</h2></header>
+    <p>It starts with {{ "%.4g%%" | format(preview.start_share * 100) }} of its weight until {{ preview.matching_trades }} live trades match its backtest. Then you can confirm the full weight on the page of the live account.</p>
+    {% if preview.in_portfolio is not none %}
+    <p class="muted">The portfolio of the live account gives it {{ "%.4g%%" | format(preview.in_portfolio * 100) }} of the equity, so at first it works with {{ "%.4g%%" | format(preview.in_portfolio * preview.start_share * 100) }}.</p>
+    {% endif %}
+  </section>
+  {% endif %}
+
+  {% if known_name %}
+  <section class="card">
+    <header class="card-head"><h2>The two switches</h2></header>
+    <dl class="facts">
+      {% if not no_account %}
+      <dt>Going live (<span class="path">promotion.allow_live</span> in <span class="path">{{ live_config }}</span>)</dt>
+      <dd>{% if allow_live is none %}Not known, because that file cannot be read.{% else %}{{ "On" if allow_live else "Off" }}. It is needed to promote.{% endif %}</dd>
+      {% endif %}
+      <dt>Starting the live account (<span class="path">allow_live_start</span> in <span class="path">config/dashboard.yaml</span>)</dt>
+      <dd>{{ "On" if allow_live_start else "Off" }}. It is needed to start the live account from the dashboard, not to promote.</dd>
+    </dl>
+    <p class="muted">Atlas never changes them. Only you do, by hand.</p>
+  </section>
+  {% endif %}
+
+  {% if preview %}
+  <section class="card">
+    <header class="card-head"><h2>Promote</h2></header>
+    <form id="go-live-form" method="get" action="/releases/{{ name }}/go-live">
+      <input type="hidden" name="release" value="{{ preview.release_id }}">
+      <div class="field">
+        <label for="go-live-note">Note (optional)</label>
+        <input id="go-live-note" name="note" value="{{ note }}" maxlength="{{ most }}" autocomplete="off">
+        <small>Kept with the release.</small>
+      </div>
+      <div class="form-actions">
+        <button type="submit" class="button">Look again</button>
+        <button type="button" class="button button-primary" id="go-live-button" hx-get="/releases/{{ name }}/go-live/confirm"
+                hx-include="#go-live-form" hx-target="#dialog-area" hx-swap="innerHTML" hx-request='{"timeout": 70000}'{% if blocker %} disabled aria-describedby="go-live-blocker"{% endif %}>Promote to live…</button>
+      </div>
+      {% if blocker %}<p class="muted" id="go-live-blocker">{{ blocker }}</p>{% endif %}
+    </form>
+  </section>
+  {% endif %}
+</div>

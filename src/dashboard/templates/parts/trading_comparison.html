@@ -7,9 +7,10 @@
   {% endif %}
   {% for note in comparison.notes %}<p class="muted">{{ note }}</p>{% endfor %}
   {% if comparison.paper or comparison.paper_problem %}
-  <h3>Paper step</h3>
+  <h3>{{ comparison.step_title }}</h3>
   {% if comparison.paper_problem %}<p>{{ comparison.paper_problem }}</p>{% endif %}
   <dl class="facts">{% for label, value in comparison.paper %}<dt>{{ label }}</dt><dd>{{ value }}</dd>{% endfor %}</dl>
+  {% if comparison.step_note %}<p>{{ comparison.step_note }}</p>{% endif %}
   {% endif %}
   {% if comparison.differences %}
   <h3>Newest differences</h3>

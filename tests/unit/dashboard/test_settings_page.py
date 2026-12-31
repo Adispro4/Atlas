@@ -19,7 +19,15 @@ from src.dashboard.portfolio_file import to_text
 from src.dashboard.settings import check_account, load_settings
 from src.dashboard.settings_routes import _review_dialog
 from tests.unit.dashboard.conftest import BASE_URL
-from tests.unit.dashboard.trading_helpers import held, live_state, sql, strategy, write_accounts
+from tests.unit.dashboard.trading_helpers import (
+    held,
+    live_comparison,
+    live_state,
+    sql,
+    strategy,
+    write_accounts,
+    write_live,
+)
 from tests.unit.dashboard.workspace import make_databases
 
 
@@ -628,3 +636,66 @@ def test_nothing_is_saved_without_the_token_of_the_page(web: TestClient, board: 
 def test_an_unknown_account_or_dialog_is_not_found(web: TestClient) -> None:
     assert web.get("/trading/nobody/settings").status_code == 404
     assert web.get("/trading/paper/settings/confirm/nothing").status_code == 404
+
+
+# ── The live account: the smaller size at the start (R81) ────────────────
+
+_STARTS = "{weight: 0.1, start_share: 0.5, matching_trades: 3}"
+_CONFIRMED = "{weight: 0.1, start_share: 0.5, matching_trades: 3, full_weight_release: real-1}"
+
+
+def _live_web(root: Path, entry: str) -> tuple[TestClient, Dashboard]:
+    write_live(root, entry)
+    web = TestClient(create_app(load_settings(root / "config" / "dashboard.yaml")), base_url=BASE_URL)
+    board: Dashboard = web.app.state.dashboard  # type: ignore[attr-defined]
+    return web, board
+
+
+@pytest.mark.parametrize(
+    ("entry", "small"), [(_STARTS, True), (_CONFIRMED, False), ("{weight: 0.1, start_share: 1}", False)]
+)
+def test_the_live_settings_say_what_a_small_start_trades(workspace: Path, entry: str, small: bool) -> None:
+    web, _board = _live_web(workspace, entry)
+
+    text = web.get("/trading/live/settings").text
+
+    assert 'name="weight-real" value="10"' in text
+    assert ("At its start size it trades 5.00% now." in text) == small
+
+
+def test_saving_another_weight_keeps_how_a_strategy_starts(workspace: Path) -> None:
+    web, board = _live_web(workspace, _CONFIRMED)
+    stamp = board.portfolios["live"].read().stamp
+
+    response = web.post(
+        "/trading/live/settings/save",
+        data={"stamp": stamp, "weight-real": "8", "confirmed": "yes"},
+        headers={"X-Atlas-Token": board.token},
+    )
+
+    assert response.status_code == 200, response.text
+    assert board.portfolios["live"].read().portfolio.strategies["real"] == PortfolioEntry(
+        weight=0.08, start_share=0.5, matching_trades=3, full_weight_release="real-1"
+    )
+
+
+def test_taking_back_the_full_weight_is_said_in_the_review_and_the_history(workspace: Path) -> None:
+    web, board = _live_web(workspace, _STARTS)
+    file = board.portfolios["live"]
+    live_comparison(board.database, 3)
+    file.use_full_weight(
+        "real",
+        "real-1",
+        file.read().stamp,
+        "operator",
+        dashboard_db=board.database.path,
+        not_paused=lambda _: {},
+    )
+
+    history = settings_view.history(board, "live")
+    review = settings_view.review(board, "live", settings_view.undone(board, "live"))
+
+    assert history is not None
+    assert history.entries[0].lines == ["Size at the start of real: the full weight is confirmed for release real-1."]
+    assert any("would start with a smaller size again" in line for line in review.lines)
+    assert web.get("/trading/live/settings").status_code == 200

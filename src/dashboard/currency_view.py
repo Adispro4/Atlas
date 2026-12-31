@@ -206,13 +206,25 @@ def _weights(
     if account.portfolio_file is None:
         if config is None:
             return {}, "The shares of the strategies are not known, because the settings cannot be read."
-        found = config.capital.strategy_weights
-        return {name: to_execution_decimal(weight) for name, weight in found.items()}, None
-    portfolio, note = portfolio_of(dashboard, account.mode)
-    if portfolio is None:
-        return {}, f"The shares of the strategies are not known. {note}"
-    entries = portfolio.portfolio.strategies
-    return {name: to_execution_decimal(entry.weight) for name, entry in entries.items()}, None
+        found = dict(config.capital.strategy_weights)
+    else:
+        portfolio, note = portfolio_of(dashboard, account.mode)
+        if portfolio is None:
+            return {}, f"The shares of the strategies are not known. {note}"
+        found = {name: entry.weight for name, entry in portfolio.portfolio.strategies.items()}
+    if account.mode == "live" and config is not None:
+        found = {name: _traded(account, config, name, weight) for name, weight in found.items()}
+    return {name: to_execution_decimal(weight) for name, weight in found.items()}, None
+
+
+def _traded(account: Account, config: SystemConfig, name: str, weight: float) -> float:
+    """What a live release really trades (R81). The full *weight* if its release cannot be read."""
+    try:
+        release = ReleaseStore.for_mode(account.releases_db, account.mode).get(name)
+    except (ReleaseError, OSError):
+        return weight  # ``_symbols`` says why the release cannot be read
+    traded = config.traded_weight(name, release.release_id)
+    return weight if traded is None else traded
 
 
 def _symbols(
