@@ -67,6 +67,10 @@ async def _sessions_held(entry_day: date) -> int:
     return (TODAY - entry_day).days
 
 
+def _execution(ledger: VirtualLedger) -> Any:
+    return MagicMock(ledger=ledger, **{"waiting_dry_run_entries.return_value": []})
+
+
 def _run(
     requests: _Requests, *strategies: Any, tries: int = 3, notifier: Any = None, ledger: VirtualLedger | None = None
 ) -> tuple[list[Any], MagicMock]:
@@ -83,7 +87,7 @@ def _run(
         finder=MagicMock(),
         prices=MagicMock(),
         state_persistence=state,
-        ledger=ledger or VirtualLedger(),
+        execution_manager=_execution(ledger or VirtualLedger()),
         checker=BarChecker(DataConfig(), frozenset),
         notifier=notifier,
     )
@@ -247,7 +251,7 @@ def test_find_instrument(answers: list[Any], found: bool) -> None:
         finder=InstrumentFinder(execution, requests, hours, PriceRules(execution.listing)),  # type: ignore[arg-type]
         prices=MagicMock(),
         state_persistence=MagicMock(),
-        ledger=VirtualLedger(),
+        execution_manager=_execution(VirtualLedger()),
         checker=MagicMock(),
     )
     with time_machine.travel("2026-12-29T14:00:00Z", tick=False):

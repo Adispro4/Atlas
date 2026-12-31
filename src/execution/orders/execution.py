@@ -31,11 +31,12 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from pydantic import ValidationError as _PydanticValidationError
 
-from src.core.const import ORPHAN_STRATEGY_NAME, WORKING_ORDER_STATUSES
+from src.core.const import ORPHAN_STRATEGY_NAME, STOP_ENTRY_TYPES, WORKING_ORDER_STATUSES
 from src.core.currency import NO_PROFIT, VIEW_CURRENCIES, FillInViews, MissingRateError, Profit, Valuation, split_profit
+from src.core.entry_fills import stop_entry_fill
 from src.core.errors import PrecisionError, StateTransitionError
 from src.core.events import ErrorEvent, ExecDetailsEvent, OrderStatusEvent
-from src.core.order_rules import US_STEPS, brackets_fit, derived_entry_price, to_tick, whole_shares
+from src.core.order_rules import US_STEPS, brackets_fit_entry, derived_entry_price, to_tick, whole_shares
 from src.core.precision import to_execution_decimal
 
 
@@ -752,6 +753,10 @@ _UNSET_AMOUNT: float = 1e100
 _ERROR_CANCEL_NOT_FOUND: int = 10147
 _PROTECTION_REASONS: dict[str, str] = {"STP": "stop_loss", "LMT": "take_profit"}
 """Why a position closes when one of these orders fills, by order type."""
+NOT_TRIGGERED: str = "not_triggered"
+"""Why a stop entry ended without a fill, if its day is over."""
+_DRY_RUN_WAITING: str = "DRY_RUN_WAITING"
+"""Status of a stop entry in a dry run, until the bar of its day says whether it filled."""
 
 _OCA_REDUCE_WITH_BLOCK: int = 2
 """IBKR's one-cancels-all type in which a partial fill of one order reduces the others."""
@@ -903,6 +908,13 @@ class ExecutionManager:
         self._is_dry_run: bool = context.config.ibkr.trading_mode == "dry_run"
         self._dry_run_perm_id_counter: int = 0
         self._dry_run_slippage_bps: int = context.config.backtest.default_slippage_bps
+        self._stop_entries = context.config.risk.stop_entries
+        if self._stop_entries.limit_pct is None:
+            logger.warning(
+                "risk.entry_stop_limit_pct is off: a stop entry without a limit of its own buys at any price "
+                "after a gap, which can be more than the risk gate set aside",
+                extra=_DOMAIN,
+            )
 
         # Cached audit DB connection (B-031) — lazy-initialized on first call
         self._audit_conn: sqlite3.Connection | None = None
@@ -1283,6 +1295,9 @@ class ExecutionManager:
             timeframe=timeframe,
             bracket_policy=bracket_policy,
             limit_price=to_execution_decimal(metadata.limit_price) if metadata.limit_price is not None else None,
+            entry_stop=self.round_price(symbol, to_execution_decimal(metadata.entry_stop_price))
+            if metadata.entry_stop_price is not None
+            else None,
             stop_price=to_execution_decimal(metadata.stop_loss_price) if metadata.stop_loss_price else None,
             target_price=to_execution_decimal(metadata.take_profit_price) if metadata.take_profit_price else None,
             allow_outside_rth=allow_outside_rth,
@@ -1446,6 +1461,7 @@ class ExecutionManager:
             strategy_type=change.strategy_type,
             working_orders=self.working_orders(),
             for_todays_open=change.before_open,
+            entry_stop=None if is_exit else change.entry_stop,
         )
         if gate_result.outcome == "rejected":
             logger.warning(
@@ -1472,7 +1488,7 @@ class ExecutionManager:
             return None
         return OrderResult(status="rejected", rejection_reason=gate_result.rejection_reason, gate_result=gate_result)
 
-    def _market_of(self, symbol: str) -> Market:
+    def market_of(self, symbol: str) -> Market:
         return self._config.execution.market_of(symbol)
 
     def round_price(self, symbol: str, price: Decimal) -> Decimal:
@@ -1482,12 +1498,16 @@ class ExecutionManager:
     def _steps(self, symbol: str, price: Decimal) -> PriceSteps:
         return self._price_rules.steps(symbol, price) if self._price_rules is not None else US_STEPS
 
-    def entry_price(self, change: PositionChange, action: str) -> Decimal:
+    def entry_price(self, change: PositionChange, action: str) -> Decimal | None:
         """Limit of an entry: the strategy's own price, else one derived from the latest price.
 
         An entry decided before the open may pay up to ``entry_collar_pct``
-        more than the last close (docs/design-notes.md #30).
+        more than the last close (docs/design-notes.md #30). One that waits
+        for a level has its limit measured from there, or none.
         """
+        if change.entry_stop is not None:
+            steps = self._steps(change.symbol, change.entry_stop)
+            return self._stop_entries.limit(action, change.entry_stop, change.limit_price, steps)
         if change.limit_price is not None:
             return self.round_price(change.symbol, change.limit_price)
         if not change.before_open:
@@ -1495,15 +1515,29 @@ class ExecutionManager:
         collar_pct = to_execution_decimal(self._config.risk.entry_collar_pct)
         return derived_entry_price(action, change.last_price, collar_pct, self._steps(change.symbol, change.last_price))
 
+    def entry_cost(self, symbol: str, action: str, level: float, limit: float | None) -> Decimal:
+        """The most that a share can count for if the entry waits for *level*."""
+        stop = self.round_price(symbol, to_execution_decimal(level))
+        own = to_execution_decimal(limit) if limit is not None else None
+        rule = self._stop_entries
+        return rule.cost(action, stop, rule.limit(action, stop, own, self._steps(symbol, stop)))
+
     def _entry_tif(self, change: PositionChange) -> str:
         """How long an entry stays good. Without a strategy price it is only for the opening auction, where that exists."""
+        if change.entry_stop is not None:
+            return "DAY"
         in_auction = change.limit_price is None and self.next_open(change.symbol) is not None
-        if in_auction and self._market_of(change.symbol).has_opening_limits:
+        if in_auction and self.market_of(change.symbol).has_opening_limits:
             return "OPG"
         return "DAY" if change.timeframe == "1 day" else self._get_tif_for_parent()
 
     async def submit_entry(
-        self, change: PositionChange, action: str, quantity: Decimal, limit_price: Decimal, gate_result: GateResult
+        self,
+        change: PositionChange,
+        action: str,
+        quantity: Decimal,
+        limit_price: Decimal | None,
+        gate_result: GateResult,
     ) -> OrderResult:
         """Send an opening order, with its stop and target unless the strategy is exempt."""
         if self.is_killed:
@@ -1516,11 +1550,11 @@ class ExecutionManager:
                 limit_price=limit_price,
                 stop_loss_price=float(change.stop_price or 0),
                 take_profit_price=float(change.target_price or 0),
-                last_price=limit_price,
+                entry_stop=change.entry_stop,
             )
         else:
             orders, construction_error = self._construct_single_order(
-                action=action, quantity=quantity, limit_price=limit_price
+                action=action, quantity=quantity, limit_price=limit_price, entry_stop=change.entry_stop
             )
         if construction_error is not None:
             return construction_error
@@ -1529,6 +1563,7 @@ class ExecutionManager:
         if (
             self._config.execution.lifecycle_policy == "time_bound"
             and change.timeframe != "1 day"
+            and change.entry_stop is None
             and result.status == "submitted"
             and result.order_id is not None
             and not self._is_dry_run
@@ -1550,7 +1585,7 @@ class ExecutionManager:
         orders, _ = self._construct_single_order(action=action, quantity=quantity, limit_price=limit_price)
         order = orders[0][2]
         if limit_price is None:
-            order.orderType, order.tif = self._market_of(change.symbol).opening_exit
+            order.orderType, order.tif = self.market_of(change.symbol).opening_exit
         else:
             order.tif = "DAY"
         opens_other_side = change.target > _ZERO if action == "BUY" else change.target < _ZERO
@@ -1597,6 +1632,10 @@ class ExecutionManager:
 
     async def cancel_orders(self, order_ids: list[int]) -> bool:
         """Ask the broker to cancel orders. ``False`` if a request could not be sent."""
+        if self._is_dry_run:
+            for order_id in order_ids:
+                self._set_audit_status(order_id, "DRY_RUN_CANCELLED", from_statuses=(_DRY_RUN_WAITING,))
+            return True
         for order_id in order_ids:
             try:
                 await self._gateway.cancel_order(order_id)
@@ -1695,8 +1734,8 @@ class ExecutionManager:
                         order_obj.action,
                         order_obj.orderType,
                         order_obj.totalQuantity,
-                        order_obj.lmtPrice if order_obj.orderType == "LMT" else None,
-                        getattr(order_obj, "auxPrice", None),
+                        order_obj.lmtPrice if order_obj.orderType in ("LMT", "STP LMT") else None,
+                        order_obj.auxPrice if order_obj.orderType in STOP_ENTRY_TYPES else None,
                         "PENDING_SUBMIT",
                         order_obj.totalQuantity,
                         entry_order_id if entry_order_id is not None else getattr(order_obj, "parentId", None),
@@ -1720,6 +1759,18 @@ class ExecutionManager:
             return OrderResult(status="audit_write_failed", gate_result=gate_result)
 
         # ── DRY RUN GATE: simulate fill instead of gateway submission ─
+        if self._is_dry_run and entry_order_id is None and first.orderType in STOP_ENTRY_TYPES:
+            self._mark_orders([parent_id], _DRY_RUN_WAITING)
+            self._mark_orders([oid for oid, _, _ in orders[1:]], "DRY_RUN_CANCELLED")
+            logger.info(
+                "DRY RUN: stop entry waits for %s — strategy=%s symbol=%s",
+                first.auxPrice,
+                strategy_name,
+                symbol,
+                extra=_DOMAIN,
+            )
+            return OrderResult(status="submitted", order_id=parent_id, gate_result=gate_result)
+
         if self._is_dry_run:
             return await self._simulate_dry_run_fill(
                 orders=orders,
@@ -1963,10 +2014,10 @@ class ExecutionManager:
         symbol: str,
         action: str,
         quantity: Decimal,
-        limit_price: Decimal,
+        limit_price: Decimal | None,
         stop_loss_price: float,
         take_profit_price: float,
-        last_price: Decimal,
+        entry_stop: Decimal | None = None,
     ) -> tuple[list[tuple[int, Any, Any]], OrderResult | None]:
         """Construct a bracket order group (parent + TP + SL).
 
@@ -1991,11 +2042,12 @@ class ExecutionManager:
             return [], OrderResult(status="validation_error", rejection_reason=reason)
 
         # Validate bracket price relationships
-        if not brackets_fit(action, last_price, sl_decimal, tp_decimal):
+        if not brackets_fit_entry(action, limit_price, entry_stop, sl_decimal, tp_decimal):
             logger.warning(
-                "Bracket validation failed: %s at %s needs it between stop %s and target %s",
+                "Bracket validation failed: %s from %s to %s needs both between stop %s and target %s",
                 action,
-                last_price,
+                entry_stop if entry_stop is not None else limit_price,
+                limit_price if limit_price is not None else "any price",
                 sl_decimal,
                 tp_decimal,
                 extra=_DOMAIN,
@@ -2010,12 +2062,11 @@ class ExecutionManager:
 
         tif = self._get_tif_for_parent()
 
-        # Parent order: entry limit
+        # Parent order: the entry
         parent = Order()
         parent.action = action
         parent.totalQuantity = float(quantity)
-        parent.orderType = "LMT"
-        parent.lmtPrice = float(limit_price)
+        self._price_entry(parent, limit_price, entry_stop)
         parent.tif = tif
         parent.transmit = False
 
@@ -2052,6 +2103,7 @@ class ExecutionManager:
         action: str,
         quantity: Decimal,
         limit_price: Decimal | None,
+        entry_stop: Decimal | None = None,
     ) -> tuple[list[tuple[int, Any, Any]], OrderResult | None]:
         """Construct a single order (no bracket children).
 
@@ -2072,15 +2124,22 @@ class ExecutionManager:
         order = Order()
         order.action = action
         order.totalQuantity = float(quantity)
-        if limit_price is not None:
-            order.orderType = "LMT"
-            order.lmtPrice = float(limit_price)
-        else:
-            order.orderType = "MKT PRT"
+        self._price_entry(order, limit_price, entry_stop)
         order.tif = tif
         order.transmit = True
 
         return [(order_id, None, order)], None
+
+    @staticmethod
+    def _price_entry(order: Any, limit_price: Decimal | None, entry_stop: Decimal | None) -> None:
+        """Set the type and prices of an order that is not a stop-loss or target."""
+        if limit_price is not None:
+            order.lmtPrice = float(limit_price)
+        if entry_stop is not None:
+            order.orderType = "STP LMT" if limit_price is not None else "STP"
+            order.auxPrice = float(entry_stop)
+        else:
+            order.orderType = "LMT" if limit_price is not None else "MKT PRT"
 
     # ── Order status callback processing ─────────────────────────────────
 
@@ -2216,6 +2275,8 @@ class ExecutionManager:
                 },
             )
 
+        if audit_status == "CANCELLED":
+            self._note_if_untriggered(order_id)
         self._wake_order_waiters()
 
         # ── Step 5: Expiry monitor cleanup on full fill or cancellation ─
@@ -2341,13 +2402,12 @@ class ExecutionManager:
 
     def working_orders(self, strategy_name: str | None = None, symbol: str | None = None) -> list[AuditedOrder]:
         """Our orders that the broker may still fill, optionally of one strategy or symbol."""
-        if self._is_dry_run or self._audit_db_path is None:
-            return []  # nothing reaches the broker in a dry run
-        marks = ", ".join("?" * len(WORKING_ORDER_STATUSES))
-        rows = self._get_audit_conn().execute(
-            f"{_AUDITED_ORDER_QUERY} WHERE status IN ({marks}) ORDER BY id",
-            WORKING_ORDER_STATUSES,
-        )
+        if self._audit_db_path is None:
+            return []
+        # Nothing reaches the broker in a dry run. Only stop entries wait there.
+        statuses = (_DRY_RUN_WAITING,) if self._is_dry_run else WORKING_ORDER_STATUSES
+        marks = ", ".join("?" * len(statuses))
+        rows = self._get_audit_conn().execute(f"{_AUDITED_ORDER_QUERY} WHERE status IN ({marks}) ORDER BY id", statuses)
         return [
             order
             for order in (AuditedOrder(*row) for row in rows)
@@ -2421,6 +2481,7 @@ class ExecutionManager:
             exec_id,
             extra=_DOMAIN,
         )
+        self._warn_above_reserve(order, price)
         if remaining == 0 and order.order_id in self._expiry_tasks:
             self._expiry_tasks.pop(order.order_id).cancel()
         self._wake_order_waiters()
@@ -2712,6 +2773,37 @@ class ExecutionManager:
                 gate_result=gate_result,
             )
 
+        self._book_dry_run_fill(
+            order_ids=[order_id for order_id, _, _ in orders],
+            strategy_name=strategy_name,
+            symbol=symbol,
+            action=action,
+            quantity=final_qty,
+            fill_price=fill_price,
+            trade_time=datetime.now(UTC),
+            timeframe=timeframe,
+            sec_type=sec_type,
+            exit_reason=exit_reason,
+        )
+        return OrderResult(status="submitted", order_id=parent_id, gate_result=gate_result)
+
+    def _book_dry_run_fill(  # noqa: PLR0913
+        self,
+        *,
+        order_ids: list[int],
+        strategy_name: str,
+        symbol: str,
+        action: str,
+        quantity: Decimal,
+        fill_price: Decimal,
+        trade_time: datetime,
+        timeframe: str,
+        sec_type: str,
+        exit_reason: str | None = None,
+    ) -> None:
+        """Record a simulated fill of the first of *order_ids*. The others, its stop-loss and target, are cancelled."""
+        parent_id = order_ids[0]
+
         # ── Allocate synthetic perm_id ───────────────────────────────
         self._dry_run_perm_id_counter -= 1
         synthetic_perm_id = self._dry_run_perm_id_counter
@@ -2727,7 +2819,7 @@ class ExecutionManager:
                 "perm_id = ?, last_updated_at = ? WHERE order_id = ?",
                 (
                     "DRY_RUN_FILLED",
-                    float(final_qty),
+                    float(quantity),
                     float(fill_price),
                     float(fill_price),
                     synthetic_perm_id,
@@ -2736,7 +2828,7 @@ class ExecutionManager:
                 ),
             )
             # Cancel bracket children
-            for child_oid, _, _ in orders[1:]:
+            for child_oid in order_ids[1:]:
                 conn.execute(
                     "UPDATE order_audit SET status = ?, last_updated_at = ? WHERE order_id = ?",
                     ("DRY_RUN_CANCELLED", now_iso, child_oid),
@@ -2750,28 +2842,27 @@ class ExecutionManager:
                 extra=_DOMAIN,
             )
 
-        now_utc = datetime.now(UTC)
         self._record_fill(
             strategy_name=strategy_name,
             symbol=symbol,
             action=action,
-            fill_qty=final_qty if action == "BUY" else -final_qty,
+            fill_qty=quantity if action == "BUY" else -quantity,
             fill_price=fill_price,
             perm_id=synthetic_perm_id,
             sec_type=sec_type,
             exit_reason=exit_reason,
             release_id=self._release_ids.get(strategy_name),
-            trade_time=now_utc,
+            trade_time=trade_time,
             callback={
                 "order_id": parent_id,
-                "filled": float(final_qty),
+                "filled": float(quantity),
                 "remaining": 0,
                 "avg_fill_price": float(fill_price),
                 "last_fill_price": float(fill_price),
                 "status": "Filled",
                 "source": "dry_run_simulated",
                 "sec_type": sec_type,
-                "timestamp": now_utc.isoformat(),
+                "timestamp": trade_time.isoformat(),
             },
         )
 
@@ -2781,7 +2872,7 @@ class ExecutionManager:
             strategy_name,
             symbol,
             action,
-            final_qty,
+            quantity,
             fill_price,
             self._dry_run_slippage_bps,
             timeframe,
@@ -2795,11 +2886,118 @@ class ExecutionManager:
             extra=_DOMAIN,
         )
 
-        return OrderResult(
-            status="submitted",
-            order_id=parent_id,
-            gate_result=gate_result,
+    # ── Entries that wait for a level ────────────────────────────────────
+
+    def waiting_dry_run_entries(self) -> list[tuple[AuditedOrder, datetime]]:
+        """Stop entries of a dry run that no bar has decided yet, with the time at which they were made."""
+        if not self._is_dry_run:
+            return []
+        rows = self._get_audit_conn().execute(
+            "SELECT order_id, created_at FROM order_audit WHERE status = ?", (_DRY_RUN_WAITING,)
         )
+        made_at = dict(rows)
+        return [(order, datetime.fromisoformat(made_at[order.order_id])) for order in self.working_orders()]
+
+    def settle_dry_run_entry(
+        self, order: AuditedOrder, made_at: datetime, prices: tuple[Decimal, Decimal, Decimal] | None
+    ) -> None:
+        """Fill or end a stop entry of a dry run by the open, high and low of its day, ``None`` if there was no trading."""
+        fill = None
+        if prices is not None:
+            opens, high, low = prices
+            fill = stop_entry_fill(
+                order.action,
+                to_execution_decimal(order.aux_price or 0.0),
+                to_execution_decimal(order.limit_price) if order.limit_price else None,
+                opens=opens,
+                high=high,
+                low=low,
+                slippage=Decimal(self._dry_run_slippage_bps) / 10_000,
+            )
+        if fill is None:
+            self._set_audit_status(order.order_id, "DRY_RUN_EXPIRED", from_statuses=(_DRY_RUN_WAITING,))
+            self._report_untriggered(order)
+            return
+        self._book_dry_run_fill(
+            order_ids=[order.order_id],
+            strategy_name=order.strategy_name,
+            symbol=order.symbol,
+            action=order.action,
+            quantity=to_execution_decimal(order.quantity),
+            fill_price=fill.price,
+            trade_time=made_at,
+            timeframe=order.timeframe,
+            sec_type="STK",
+        )
+        self._warn_above_reserve(order, fill.price)
+
+    def is_unfilled_stop_entry(self, strategy_name: str, symbol: str, since: datetime) -> bool:
+        """Whether a strategy has sent a stop entry *since* then, and nothing of any has filled."""
+        rows = (
+            self._get_audit_conn()
+            .execute(
+                "SELECT filled_qty FROM order_audit WHERE strategy_name = ? AND symbol = ? AND created_at >= ? "
+                "AND COALESCE(parent_id, 0) = 0 AND order_type IN (?, ?)",
+                (strategy_name, symbol, since.astimezone(UTC).isoformat(), *STOP_ENTRY_TYPES),
+            )
+            .fetchall()
+        )
+        return bool(rows) and not any(filled for (filled,) in rows)
+
+    def _note_if_untriggered(self, order_id: int) -> None:
+        """Say so if a cancelled order is a stop entry whose day has ended. That is no failure."""
+        order = self.find_order(order_id=order_id)
+        if (
+            order is None
+            or order.parent_id
+            or order.order_type not in STOP_ENTRY_TYPES
+            or order.status != "CANCELLED"
+            or order.filled_qty > 0
+            or self._trading_hours is None
+            or self._trading_hours.next_open_today(order.symbol, now := datetime.now(UTC)) is not None
+            or self._trading_hours.is_within_rth(order.symbol, now)
+        ):
+            return
+        self._report_untriggered(order)
+
+    def _report_untriggered(self, order: AuditedOrder) -> None:
+        try:
+            conn = self._get_audit_conn()
+            changed = conn.execute(
+                "UPDATE order_audit SET rejection_reason = ? WHERE order_id = ? AND COALESCE(rejection_reason, '') != ?",
+                (NOT_TRIGGERED, order.order_id, NOT_TRIGGERED),
+            )
+            conn.commit()
+        except sqlite3.Error:
+            logger.exception("Failed to update audit for order_id=%d", order.order_id, extra=_DOMAIN)
+            return
+        if changed.rowcount:
+            logger.info(
+                "Not triggered: the entry of %s in %s at %s has expired (order_id=%d)",
+                order.strategy_name,
+                order.symbol,
+                order.aux_price,
+                order.order_id,
+                extra=_DOMAIN,
+            )
+
+    def _warn_above_reserve(self, order: AuditedOrder, price: Decimal) -> None:
+        """Say so if a stop entry without a limit cost more than the risk gate had set aside for it."""
+        if order.parent_id or order.order_type != "STP" or order.action != "BUY" or not order.aux_price:
+            return
+        level = to_execution_decimal(order.aux_price)
+        reserved = self._stop_entries.cost("BUY", level, None)
+        if price > reserved:
+            logger.warning(
+                "Entry of %s in %s at %s cost more than was set aside: level %s, set aside %s, %s more a share",
+                order.strategy_name,
+                order.symbol,
+                price,
+                level,
+                reserved,
+                price - reserved,
+                extra=_DOMAIN,
+            )
 
     # ── IBKR error handling ─────────────────────────────────────────────
 
@@ -2893,6 +3091,7 @@ class ExecutionManager:
                 extra=_DOMAIN,
             )
             self._update_audit_status_and_error(order_id, "CANCELLED", error_code, error_string, now_iso)
+            self._note_if_untriggered(order_id)
             # Cancel expiry monitor if active
             if order_id in self._expiry_tasks:
                 self._expiry_tasks.pop(order_id).cancel()
@@ -3149,6 +3348,9 @@ class ExecutionManager:
         from src.execution.orders.liquidation import Liquidation
 
         self._liquidation_in_progress = True
+        if self._is_dry_run:
+            with contextlib.suppress(sqlite3.Error):  # the log says so already, and the positions matter more
+                await self.cancel_orders([order.order_id for order in self.working_orders()])
         await Liquidation(self, self._gateway, self._config.risk.liquidation_limit_steps_pct).run()
 
 

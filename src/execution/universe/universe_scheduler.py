@@ -1441,7 +1441,7 @@ class UniverseRebalanceScheduler:
         free = self._capital_allocator.get_capital_summary(
             strategy_name
         ).available - self._execution_manager.reserved_capital(strategy_name, except_symbol=buy.symbol)
-        affordable = affordable_shares(free, buy.limit_price * self._rates.to_base(buy.symbol))
+        affordable = affordable_shares(free, buy.cost * self._rates.to_base(buy.symbol))
         if affordable >= buy.quantity:
             return buy
         logger.info(
@@ -1522,10 +1522,11 @@ class UniverseRebalanceScheduler:
         from src.strategy.models import SignalMetadata, SignalOutput
 
         stop = target = _NO_BRACKET
+        entry_stop = portfolio_target.entry_stop_prices.get(delta.symbol) if delta.action == "BUY" else None
         bracket_config = strategy.bracket_config
         if strategy.bracket_policy == "atr_bracket" and bracket_config is not None and delta.symbol in universe_data:
             stop, target = self._compute_bracket_prices(
-                delta.symbol, "BUY", float(delta.limit_price), universe_data[delta.symbol], bracket_config
+                delta.symbol, "BUY", entry_stop or float(delta.limit_price), universe_data[delta.symbol], bracket_config
             )
         return SignalOutput(
             signal=1,
@@ -1535,6 +1536,7 @@ class UniverseRebalanceScheduler:
                 stop_loss_price=stop,
                 take_profit_price=target,
                 limit_price=portfolio_target.limit_prices.get(delta.symbol) if delta.action == "BUY" else None,
+                entry_stop_price=entry_stop,
             ),
         )
 
@@ -1700,6 +1702,12 @@ class UniverseRebalanceScheduler:
             current_positions=current_positions,
             rebalance_id=rebalance_id,
             rates={symbol: self._rates.to_base(symbol) for symbol in closes},
+            entry_costs={
+                symbol: self._execution_manager.entry_cost(
+                    symbol, "BUY", level, portfolio_target.limit_prices.get(symbol)
+                )
+                for symbol, level in portfolio_target.entry_stop_prices.items()
+            },
         )
 
         if not delta_orders:

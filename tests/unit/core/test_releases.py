@@ -219,6 +219,8 @@ def test_the_settings_are_those_that_apply_to_the_strategy() -> None:
     today = config(data={"max_daily_move_pct": 20, "max_daily_move_pct_by_symbol": {"KO": 40, "PEP": 50}})
     assert trade_settings(today, kind="single", schedule="daily", symbols=["KO", "CSCO"]) == {
         "risk.entry_collar_pct": 2.0,
+        "risk.entry_stop_limit_pct": 2.0,
+        "risk.plain_stop_reserve_pct": 5.0,
         "data.max_daily_move_pct": {"CSCO": 20.0, "KO": 40.0},
     }
     weekly = trade_settings(today, kind="universe", schedule="weekly", symbols=[])

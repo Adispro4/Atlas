@@ -118,6 +118,17 @@ class MorningSchedule:
         """Whether strategies with this frequency run on *day*, which is a trading day."""
         return is_due(frequency, day, weekly_day=self._weekly_day, past_sessions=self._past_sessions)
 
+    def last_weekly_run(self, day: date) -> date | None:
+        """The newest session before *day* on which weekly strategies ran, if the calendar reaches back that far."""
+        return max(
+            (session for session in self._past_sessions if session < day and self.is_due("weekly", session)),
+            default=None,
+        )
+
+    def sessions_since(self, day: date) -> list[date]:
+        """Completed sessions from *day* on."""
+        return sorted(session for session in self._past_sessions if session >= day)
+
     def new_sessions(self, frequency: str, day: date) -> list[date]:
         """Sessions whose bars strategies with this frequency see for the first time on *day*."""
         return new_sessions(frequency, day, weekly_day=self._weekly_day, past_sessions=self._past_sessions)

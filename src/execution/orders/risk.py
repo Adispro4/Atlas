@@ -28,7 +28,7 @@ from decimal import Decimal
 from typing import TYPE_CHECKING, Any, Protocol
 from zoneinfo import ZoneInfo
 
-from src.core.const import KILL_SWITCH_DIR
+from src.core.const import KILL_SWITCH_DIR, STOP_ENTRY_TYPES
 from src.core.markets import US
 from src.core.order_rules import concentration_problem, currency_exposure_problem, largest_size, price_is_acceptable
 from src.core.precision import to_execution_decimal
@@ -41,6 +41,7 @@ if TYPE_CHECKING:
 
     from src.core.config import SystemConfig
     from src.core.markets import Market
+    from src.core.order_rules import StopEntryRule
     from src.core.types import NotifierProtocol, SymbolPriceProvider
     from src.execution.orders.execution import AuditedOrder, ExecutionManager, VirtualLedger
     from src.execution.orders.prices import PriceBook
@@ -1466,6 +1467,7 @@ def _pending_changes(
     ledger: VirtualLedger | None,
     prices: SymbolPriceProvider | None,
     rates: BaseRates | None,
+    stop_entries: StopEntryRule,
 ) -> dict[tuple[str, str], Decimal]:
     """The largest value that working orders could still add to each strategy's position in each symbol.
 
@@ -1485,8 +1487,11 @@ def _pending_changes(
         side = buys if order.action == "BUY" else sells
         side[key] = side.get(key, _ZERO) + remaining
         price = prices.get_last_price(order.symbol) if prices is not None else None
-        if price is None and order.limit_price:
-            price = to_execution_decimal(order.limit_price)
+        limit = to_execution_decimal(order.limit_price) if order.limit_price else None
+        if order.order_type in STOP_ENTRY_TYPES and order.aux_price:
+            price = stop_entries.cost(order.action, to_execution_decimal(order.aux_price), limit)
+        elif price is None:
+            price = limit
         price_of[key] = max(price or _ZERO, price_of.get(key, _ZERO))
     exposure: dict[tuple[str, str], Decimal] = {}
     for key, price in price_of.items():
@@ -1564,13 +1569,14 @@ class RiskGate:
         max_currency = config.risk.max_currency_exposure_pct
         self._max_currency_exposure_pct = to_execution_decimal(max_currency) if max_currency is not None else None
         self._price_cap_ratio: Decimal = to_execution_decimal(config.risk.price_cap_pct) / Decimal("100")
+        self._stop_entries = config.risk.stop_entries
         self._entry_collar_ratio: Decimal = to_execution_decimal(config.risk.entry_collar_pct) / Decimal("100")
 
     def pending_exposure(
         self, working_orders: Sequence[AuditedOrder], ledger: VirtualLedger | None
     ) -> dict[tuple[str, str], Decimal]:
         """What working orders could still add in the base currency, for each strategy and symbol."""
-        changes = _pending_changes(working_orders, ledger, self._price_provider, self._rates)
+        changes = _pending_changes(working_orders, ledger, self._price_provider, self._rates, self._stop_entries)
         return {key: abs(value) for key, value in changes.items()}
 
     def evaluate(  # noqa: PLR0911, PLR0912, PLR0913, PLR0915
@@ -1594,6 +1600,7 @@ class RiskGate:
         strategy_type: str = "single_symbol",
         working_orders: Sequence[AuditedOrder] = (),
         for_todays_open: bool = False,
+        entry_stop: Decimal | None = None,
     ) -> GateResult:
         """Evaluate a signal through the 10-gate sequential pipeline.
 
@@ -1642,6 +1649,10 @@ class RiskGate:
             ``True`` for an order sent before the open, to trade from the
             opening auction. Gate 2 allows it on a trading day, and Gate 8
             uses ``risk.entry_collar_pct``.
+        entry_stop
+            The level that the price must reach before an entry fills. Gates
+            5 to 7 then count the most that it can cost, and Gate 8 compares
+            the limit with this level by ``risk.entry_stop_limit_pct``.
 
         Returns
         -------
@@ -1785,11 +1796,15 @@ class RiskGate:
 
         # ── Gate 5: Static size cap ─────────────────────────────────
         # Limits, equity and capital are in the base currency. Gate 8 compares prices as they are quoted.
-        base_price = last_price * self._rates.to_base(symbol) if self._rates is not None else last_price
-        notional = current_qty * base_price
+        rate = self._rates.to_base(symbol) if self._rates is not None else _ONE
+        base_price = last_price * rate
+        order_price = base_price
+        if entry_stop is not None:
+            order_price = self._stop_entries.cost(action, entry_stop, limit_price) * rate
+        notional = current_qty * order_price
 
         ceiling = largest_size(
-            base_price,
+            order_price,
             max_shares=self._per_strategy_max_contracts,
             max_amounts=(self._per_strategy_max_notional, self._max_position_size),
         )
@@ -1834,7 +1849,7 @@ class RiskGate:
                     extra=_DOMAIN,
                 )
                 return GateResult(outcome="rejected", gate_number=6, rejection_reason="other_fund_of_the_group")
-        order_notional = current_qty * base_price
+        order_notional = current_qty * order_price
         if not is_exit_order and self._equity_provider is not None:
             equity = self._equity_provider()
             exposure = order_notional + sum((n for (_, sym), n in pending.items() if sym == symbol), _ZERO)
@@ -1875,7 +1890,7 @@ class RiskGate:
                     [
                         value
                         for (_, sym), value in _pending_changes(
-                            working_orders, virtual_ledger, self._price_provider, self._rates
+                            working_orders, virtual_ledger, self._price_provider, self._rates, self._stop_entries
                         ).items()
                         if exposure_of[sym] == currency
                     ],
@@ -1915,7 +1930,19 @@ class RiskGate:
                 )
 
         # ── Gate 8: Price cap ───────────────────────────────────────
-        if limit_price is not None and not is_exit_order:
+        if entry_stop is not None and not is_exit_order:
+            if not self._stop_entries.allows(action, entry_stop, limit_price):
+                logger.warning(
+                    "Gate 8 REJECT: the limit %s is too far from the entry stop %s — strategy=%s symbol=%s max=%s%%",
+                    limit_price,
+                    entry_stop,
+                    strategy_name,
+                    symbol,
+                    self._stop_entries.limit_pct,
+                    extra=_DOMAIN,
+                )
+                return GateResult(outcome="rejected", gate_number=8, rejection_reason="price_cap_exceeded")
+        elif limit_price is not None and not is_exit_order:
             max_ratio = self._entry_collar_ratio if for_todays_open else self._price_cap_ratio
             if not price_is_acceptable(action, limit_price, last_price, max_ratio, at_the_open=for_todays_open):
                 logger.warning(

@@ -22,8 +22,10 @@ if TYPE_CHECKING:
 __all__: list[str] = [
     "US_STEPS",
     "PriceSteps",
+    "StopEntryRule",
     "affordable_shares",
     "brackets_fit",
+    "brackets_fit_entry",
     "concentration_problem",
     "currency_exposure_problem",
     "derived_entry_price",
@@ -85,6 +87,34 @@ def derived_entry_price(action: str, last_close: Decimal, collar_pct: Decimal, s
     return to_tick(last_close - collar, ROUND_UP, steps)
 
 
+@dataclass(frozen=True)
+class StopEntryRule:
+    """Limit and cost of an entry that waits for the price to reach a level (docs/specs/stop-entries/spec.md)."""
+
+    limit_pct: Decimal | None
+    """How far beyond its level such an entry may pay. ``None``: only the strategy's own limit counts."""
+    reserve_pct: Decimal
+    """What is set aside for a gap if a buy has no limit."""
+
+    def limit(self, action: str, stop: Decimal, own: Decimal | None, steps: PriceSteps = US_STEPS) -> Decimal | None:
+        """The worst price of the entry: the strategy's *own*, else one derived from the level, else ``None``."""
+        if own is not None:
+            return to_tick(own, steps=steps)
+        return None if self.limit_pct is None else derived_entry_price(action, stop, self.limit_pct, steps)
+
+    def cost(self, action: str, stop: Decimal, limit: Decimal | None) -> Decimal:
+        """The most that one share counts for. A short sale brings at most its level."""
+        if action != "BUY":
+            return stop
+        return limit if limit is not None else stop * (1 + self.reserve_pct / 100)
+
+    def allows(self, action: str, stop: Decimal, limit: Decimal | None) -> bool:
+        """Gate 8: whether the limit is close enough to the level."""
+        if self.limit_pct is None:
+            return True
+        return limit is not None and price_is_acceptable(action, limit, stop, self.limit_pct / 100, at_the_open=True)
+
+
 def price_is_acceptable(
     action: str, limit_price: Decimal, last_price: Decimal, max_ratio: Decimal, *, at_the_open: bool
 ) -> bool:
@@ -104,6 +134,13 @@ def price_is_acceptable(
 def brackets_fit(action: str, entry_price: Decimal, stop: Decimal, target: Decimal) -> bool:
     """Whether the stop-loss and the target lie on the right sides of the entry."""
     return stop < entry_price < target if action == "BUY" else target < entry_price < stop
+
+
+def brackets_fit_entry(
+    action: str, limit: Decimal | None, entry_stop: Decimal | None, stop: Decimal, target: Decimal
+) -> bool:
+    """The same for every price at which the entry can fill: from its level, if it has one, to its limit."""
+    return all(brackets_fit(action, price, stop, target) for price in (entry_stop, limit) if price is not None)
 
 
 # ── Sizes ────────────────────────────────────────────────────────────────────

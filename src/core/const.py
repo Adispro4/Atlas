@@ -26,6 +26,7 @@ __all__: list[str] = [
     "RANKING_VALID_LOOKBACK_KEYS",
     "RANKING_VALID_WEIGHT_KEYS",
     "RTH_MINUTES_PER_DAY",
+    "STOP_ENTRY_TYPES",
     "SYMBOL_PATTERN",
     "VALID_BAR_SIZES",
     "WORKING_ORDER_STATUSES",
@@ -316,3 +317,6 @@ right one. IBKR's IDs are signed 32-bit, so there is room for a billion more.
 
 WORKING_ORDER_STATUSES: Final[tuple[str, ...]] = ("PENDING_SUBMIT", "SUBMITTED", "PARTIAL_FILL", "PENDING_CANCEL")
 """Order statuses in ``order_audit`` that can still lead to a fill."""
+
+STOP_ENTRY_TYPES: Final[tuple[str, ...]] = ("STP LMT", "STP")
+"""Types of an entry that waits for a level, with and without a price limit. A stop-loss is a ``STP`` with a parent."""
