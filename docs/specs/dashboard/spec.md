@@ -687,6 +687,33 @@ A step that is finished already for exactly this form, with today's costs and fr
 - Tested with the simulated broker over whole days: a prompt and its three answers, half size and its end, the pause, a restart in between, and days on which Atlas was off. Not yet run against paper TWS.
 - Left open, in `docs/backlog.md`: a crash between the pause and the saving of its prompt, and "Change" for a strategy that was edited since its release.
 
+**Design of the trading pages (tasks 21 and 22).**
+
+*What is measured* (`src/dashboard/performance.py`, arithmetic in `src/core/performance.py`). From `portfolio_equity` and `strategy_equity` in `audit.sqlite`, always in the currency of the switch, never converted.
+
+- The profit of a row is `price_pnl + currency_pnl - commission`. The profit of a day is that of its row less that of the row before, so a changed starting equity is no profit. The first row counts from zero.
+- Return of a day: for the account its profit divided by the equity of the row before, or by `initial_equity` for the first. For a strategy its profit divided by what was `allocated` to it in the row before, or in its own for the first. A strategy without `allocated` keeps the last one it had. If it never had one, its curve is shown in money only.
+- The curve strings the returns together. The drawdown is measured from the highest value so far, the start included.
+- Running Sharpe: mean divided by standard deviation (with n - 1) of the daily returns, times the root of 252, without interest, as in the backtest. Over the last 60 rows and over all of them. Below 20 rows: "not enough days".
+- If Atlas was off, there is no row for a day, and the next one covers both days. The page says how many weekdays have no row, which includes holidays.
+- The newest row belongs to today only if its day is today in New York. Otherwise the page names the day.
+
+*Overview.* The questions of the drift check stay first, then for each account:
+
+1. Figures: equity, profit of the day in money and percent, drawdown from the peak, running Sharpe, capital in use, and how far it is to the daily loss limit and to the kill switch. Both distances are in the base currency, from what `live.py` saved in `session_state` (`daily_session_start_equity`, `high_water_mark_equity`), because those are the numbers that it acts on.
+2. Today's signals: strategies that ran, signals that wanted a change, orders sent, orders filled. A step that lost some opens the list with the reasons.
+3. Equity curves, with the parts of the backtest page: the account at full strength, strategies that hold something lit, the others faded.
+4. Use of capital by strategy: allocated, in use, and cash. As bars with numbers.
+5. Positions with stop, target and profit.
+
+With one account the page has the full width. Two accounts stand side by side and are never added together (R38). The chart is outside of the part that is drawn again every 5 seconds, and asks for its data each minute.
+
+*Page of an account.* Each strategy gets its figures of the day, since the start, Sharpe, drawdown and exposure, and a link to its own page.
+
+*Strategy* (`/trading/{mode}/strategy/{name}`): state and rules, figures, its curve with the drawdown, positions with stop and target, the price chart with its trades, a table of trades (entry, exit, result, why it closed), its newest signals, and the last result of the drift check in words. It also exists for a strategy that is no longer in the portfolio, as long as the databases know it.
+
+*Signals and orders* (`/trading/{mode}/signals`): one row for each signal with its order, the fill or the reason why not. Filter by day, strategy, symbol and outcome. A row opens its orders with stop and target, and the lines of the log that belong to it: those that name the strategy or the symbol, from 1 minute before the signal until 5 minutes after, and those of the same kind around each fill. Text of the log is shown as plain text.
+
 **Design of the comparison with holding (R80).** For the days of a result: the traded symbol bought with everything at the first open and held, or the symbols of a list in equal parts, in the currency of the switch, without costs, beside cash at `backtest.cash_rate_pct`. It is worked out from the stored prices by `src/backtest/holding.py` when a run is saved, and stored with it, so that a later change of prices does not alter it.
 
 - For each strategy: its traded symbols, not those that it only reads. For the whole portfolio: each strategy's weight in the holding of that strategy, and the rest as money without interest.
