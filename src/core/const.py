@@ -27,6 +27,7 @@ __all__: list[str] = [
     "RANKING_VALID_LOOKBACK_KEYS",
     "RANKING_VALID_WEIGHT_KEYS",
     "RTH_MINUTES_PER_DAY",
+    "STOP_ENTRY_TYPES",
     "SYMBOL_PATTERN",
     "VALID_BAR_SIZES",
     "WORKING_ORDER_STATUSES",
@@ -320,3 +321,6 @@ WORKING_ORDER_STATUSES: Final[tuple[str, ...]] = ("PENDING_SUBMIT", "SUBMITTED",
 
 PAUSED_BY_OPERATOR = "paused by the operator"
 """Reason that is stored when the operator pauses a strategy. The incident reports know it."""
+
+STOP_ENTRY_TYPES: Final[tuple[str, ...]] = ("STP LMT", "STP")
+"""Types of an entry that waits for a level, with and without a price limit. A stop-loss is a ``STP`` with a parent."""

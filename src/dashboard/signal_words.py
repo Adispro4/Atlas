@@ -85,7 +85,14 @@ _CAUSES: dict[str, str] = {
     "target_weight": "The strategy, rebalancing",
     "outside": "A change outside Atlas",
 }
-_KINDS: dict[str, str] = {"LMT": "limit", "STP": "stop", "MKT": "market", "MTL": "market to limit", "MKT PRT": "market"}
+_KINDS: dict[str, str] = {
+    "LMT": "limit",
+    "STP": "stop",
+    "STP LMT": "stop limit",
+    "MKT": "market",
+    "MTL": "market to limit",
+    "MKT PRT": "market",
+}
 _UNSENT: dict[str, str] = {
     "submit_failed": "IBKR could not be reached",
     "audit_write_failed": "the order could not be written down first, so it was not sent",
@@ -173,6 +180,8 @@ def order_state(order: Order, currency: str, market: Market, now: datetime) -> t
 
 
 def _sent_words(order: Order, market: Market, now: datetime) -> str:
+    if order.waits_for_level:
+        return "Waits for its price level"
     opening = market.at(order.created.astimezone(market.zone).date(), market.opens)
     waits = order.created < opening and now < opening and not order.protects
     return "Waits for the open" if waits else "Sent to IBKR, not filled"

@@ -23,7 +23,9 @@ from src.core.const import RANKING_MAX_LOOKBACK, RANKING_VALID_LOOKBACK_KEYS, RA
 from src.core.contracts import EquityContract
 from src.core.errors import ConfigurationError
 from src.core.markets import LONDON, MARKETS, US, Market
+from src.core.order_rules import StopEntryRule
 from src.core.portfolio import DriftRule, with_portfolio
+from src.core.precision import to_execution_decimal
 
 
 __all__: list[str] = [
@@ -225,10 +227,23 @@ class RiskConfig(BaseModel):
     initial_equity: float = Field(default=100_000.0, gt=0)
     price_cap_pct: float = Field(default=0.5, ge=0.1, le=5.0)
     entry_collar_pct: float = Field(default=2.0, ge=0.1, le=20.0)
+    entry_stop_limit_pct: float | None = Field(default=2.0, ge=0.1, le=20.0)
+    """How far beyond its level a stop entry may pay. ``None``: only the strategy's own prices count."""
+    plain_stop_reserve_pct: float = Field(default=5.0, ge=0.0, le=50.0)
+    """What the risk gate sets aside for a gap if a stop entry has no price limit."""
     liquidation_limit_steps_pct: list[Annotated[float, Field(ge=0.1, le=20.0)]] = Field(
         default=[1.0, 3.0, 5.0], min_length=1, max_length=5
     )
     portfolio: PortfolioRiskConfig = Field(default_factory=PortfolioRiskConfig)
+
+    @property
+    def stop_entries(self) -> StopEntryRule:
+        """The rule for entries that wait for a level."""
+        limit = self.entry_stop_limit_pct
+        return StopEntryRule(
+            limit_pct=to_execution_decimal(limit) if limit is not None else None,
+            reserve_pct=to_execution_decimal(self.plain_stop_reserve_pct),
+        )
 
     @property
     def amounts_left_out(self) -> list[str]:
@@ -300,6 +315,10 @@ class BacktestConfig(BaseModel):
     model_config = {"frozen": True}
 
     default_slippage_bps: int = Field(default=2, ge=0)
+    end_of_data_haircut_pct: float = Field(default=0.0, ge=0.0, lt=100.0)
+    """Portfolio simulator: how far below its last close a position closes whose data ends before the run."""
+    short_borrow_pct: float = Field(default=1.0, ge=0.0, le=100.0)
+    """Portfolio simulator: what borrowing shares for a short position costs a year, on their value."""
     transaction_cost_model: str = "tiered"
     oos_split_ratio: float = Field(default=0.3, gt=0, lt=1)
     data_split_method: str = "temporal"

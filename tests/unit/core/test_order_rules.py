@@ -10,14 +10,18 @@ from hypothesis import given
 from hypothesis import strategies as st
 
 from src.core.order_rules import (
+    PriceSteps,
+    StopEntryRule,
     affordable_shares,
     brackets_fit,
+    brackets_fit_entry,
     concentration_problem,
     derived_entry_price,
     exit_goal,
     extends_position,
     is_due,
     largest_size,
+    last_weekly_run,
     new_sessions_of_other,
     price_is_acceptable,
     sessions_held,
@@ -154,3 +158,120 @@ def test_new_sessions_of_another_market(
         their_sessions={date(2026, 9, one) for one in theirs},
     )
     assert found == [date(2026, 9, one) for one in expected]
+
+
+# ── Entries that wait for a level ────────────────────────────────────────────
+
+_RULE = StopEntryRule(limit_pct=D(2), reserve_pct=D(5))
+_OFF = StopEntryRule(limit_pct=None, reserve_pct=D(5))
+
+
+@pytest.mark.parametrize(
+    ("action", "level", "own", "expected"),
+    [
+        ("BUY", "100", None, "102.00"),
+        ("BUY", "33.33", None, "33.99"),  # 33.9966, down towards the level
+        ("SELL", "33.33", None, "32.67"),  # 32.6634, up towards the level
+        ("BUY", "100", "101.5", "101.5"),
+        ("SELL", "100", "99.25", "99.25"),
+    ],
+)
+def test_the_limit_of_a_stop_entry(action: str, level: str, own: str | None, expected: str) -> None:
+    assert _RULE.limit(action, D(level), None if own is None else D(own)) == D(expected)
+
+
+def test_an_own_limit_is_put_on_a_price_step() -> None:
+    steps = PriceSteps(((D(0), D("0.5")),))
+    assert _RULE.limit("BUY", D(100), D("101.3"), steps) in (D("101.0"), D("101.5"))
+
+
+@pytest.mark.parametrize("action", ["BUY", "SELL"])
+def test_without_the_setting_only_an_own_limit_counts(action: str) -> None:
+    assert _OFF.limit(action, D(100), None) is None
+    assert _OFF.limit(action, D(100), D(100)) == D(100)
+
+
+@pytest.mark.parametrize(
+    ("action", "limit", "cost"),
+    [("BUY", "102", "102"), ("BUY", None, "105"), ("SELL", "98", "100"), ("SELL", None, "100")],
+)
+def test_the_cost_of_a_stop_entry(action: str, limit: str | None, cost: str) -> None:
+    assert _RULE.cost(action, D(100), None if limit is None else D(limit)) == D(cost)
+
+
+@pytest.mark.parametrize(
+    ("action", "limit", "allowed"),
+    [
+        ("BUY", "101", True),
+        ("BUY", "102", True),
+        ("BUY", "102.01", False),
+        ("BUY", None, False),
+        ("SELL", "99", True),
+        ("SELL", "98", True),
+        ("SELL", "97.99", False),
+        ("SELL", None, False),
+    ],
+)
+def test_a_limit_near_enough_to_the_level(action: str, limit: str | None, allowed: bool) -> None:
+    assert _RULE.allows(action, D(100), None if limit is None else D(limit)) is allowed
+
+
+@pytest.mark.parametrize("limit", ["150", None])
+def test_without_the_setting_every_limit_is_allowed(limit: str | None) -> None:
+    assert _OFF.allows("BUY", D(100), None if limit is None else D(limit))
+
+
+@pytest.mark.parametrize(
+    ("action", "limit", "level", "stop", "target", "fits"),
+    [
+        ("BUY", "102", None, "95", "110", True),
+        ("BUY", "110", None, "95", "110", False),
+        ("BUY", None, "100", "95", "110", True),
+        ("BUY", None, "95", "95", "110", False),
+        ("BUY", "102", "100", "95", "110", True),
+        ("BUY", "102", "100", "101", "110", False),  # the stop-loss is above the level
+        ("BUY", "102", "100", "95", "101", False),  # the target is below the limit
+        ("SELL", "98", None, "105", "90", True),
+        ("SELL", None, "100", "105", "90", True),
+        ("SELL", "98", "100", "105", "90", True),
+        ("SELL", "98", "100", "99", "90", False),  # the stop-loss is below the level
+        ("SELL", "98", "100", "105", "99", False),  # the target is above the limit
+    ],
+)
+def test_brackets_fit_entry(
+    action: str, limit: str | None, level: str | None, stop: str, target: str, fits: bool
+) -> None:
+    prices = [None if price is None else D(price) for price in (limit, level)]
+    assert brackets_fit_entry(action, prices[0], prices[1], D(stop), D(target)) is fits
+
+
+_HOLIDAY = date(2026, 1, 19)  # a Monday
+_SESSIONS = [date(2026, 1, day) for day in (5, 6, 7, 8, 9, 12, 13, 14, 15, 16, 20, 21)]
+
+
+@pytest.mark.parametrize(
+    ("day", "weekly_day", "expected"),
+    [
+        (date(2026, 1, 13), 0, date(2026, 1, 12)),  # the day after the run
+        (date(2026, 1, 16), 0, date(2026, 1, 12)),
+        (date(2026, 1, 12), 0, date(2026, 1, 5)),  # the run day itself gives the week before
+        (date(2026, 1, 21), 0, date(2026, 1, 20)),  # Monday was a holiday
+        (_HOLIDAY, 0, date(2026, 1, 12)),
+        (date(2026, 1, 14), 2, date(2026, 1, 7)),
+        (date(2026, 1, 15), 2, date(2026, 1, 14)),
+    ],
+)
+def test_last_weekly_run(day: date, weekly_day: int, expected: date) -> None:
+    assert last_weekly_run(day, weekly_day=weekly_day, past_sessions=_SESSIONS[::-1]) == expected
+
+
+@pytest.mark.parametrize(
+    ("day", "weekly_day", "sessions"),
+    [
+        (date(2026, 1, 13), 0, []),
+        (date(2026, 1, 5), 0, _SESSIONS),  # nothing before the day
+        (date(2026, 1, 9), 4, _SESSIONS),  # the calendar holds no Friday before it
+    ],
+)
+def test_last_weekly_run_that_the_sessions_do_not_reach(day: date, weekly_day: int, sessions: list[date]) -> None:
+    assert last_weekly_run(day, weekly_day=weekly_day, past_sessions=sessions) is None

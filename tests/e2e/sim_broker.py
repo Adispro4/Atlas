@@ -8,7 +8,8 @@ ibapi message thread, through the same ``EWrapper`` methods TWS uses.
 The broker outlives an Atlas process, so a test can stop Atlas, let orders fill,
 and start it again.
 
-What it models: orders and brackets, one-cancels-other groups, the opening
+What it models: orders and brackets, one-cancels-other groups, stop and
+stop-limit orders, the opening
 auction, day orders expiring, partial fills, positions, executions with IDs and
 commissions, historical daily bars, trading hours, account marks and values, and
 the exchange rate between GBP and USD, which is 1 unless a test sets it. It has no
@@ -81,6 +82,8 @@ class SimOrder:
     filled: float = 0.0
     notional: float = 0.0
     last_price: float = 0.0
+    triggered: bool = False
+    """Whether the price has reached the stop price of a stop-limit order, which then is a limit order."""
 
     @property
     def symbol(self) -> str:
@@ -600,8 +603,8 @@ class SimBroker:
             return 201, "Order rejected - reason:OPG orders are not accepted by this exchange"
         if order.tif == "AUC":
             return 202, "Order Canceled - reason:No auction exchange available and not able to simulate"
-        price = {"LMT": order.lmtPrice, "STP": order.auxPrice}.get(order.orderType)
-        if price is not None and not self.is_price_step(symbol, price):
+        prices = {"LMT": [order.lmtPrice], "STP": [order.auxPrice], "STP LMT": [order.auxPrice, order.lmtPrice]}
+        if not all(self.is_price_step(symbol, price) for price in prices.get(order.orderType, [])):
             return 110, "The price does not conform to the minimum price variation for this contract."
         return None
 
@@ -751,9 +754,10 @@ class SimBroker:
                 continue
             kind = order.order.orderType
             shares = order.remaining
-            if kind == "STP":
+            if kind in ("STP", "STP LMT"):
                 stop = float(order.order.auxPrice)
-                triggered = price >= stop if order.sign > 0 else price <= stop
+                order.triggered |= price >= stop if order.sign > 0 else price <= stop
+                triggered = order.triggered and (kind == "STP" or self._limit_ok(order, price))
             elif kind == "LMT":
                 triggered = self._limit_ok(order, price)
             else:
@@ -937,6 +941,10 @@ class SimBroker:
             day -= timedelta(days=1)
         self.bars[symbol] = rows[::-1]
         self.prices.setdefault(symbol, closes[-1])
+
+    def set_bar(self, symbol: str, day: date, *prices: float) -> None:
+        """Replace the open, high, low and close of one day."""
+        self.bars[symbol] = [(day, *prices, row[5]) if row[0] == day else row for row in self.bars[symbol]]
 
     # ── What tests assert on ─────────────────────────────────────────────
 

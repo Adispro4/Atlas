@@ -164,6 +164,15 @@ def test_an_order_before_the_open_waits_for_it() -> None:
     assert order_state(order, "USD", US, DAY + timedelta(hours=1)) == ("Sent to IBKR, not filled", "waiting")
 
 
+def test_an_entry_that_waits_for_a_level(web: TestClient, records: Records) -> None:
+    order = records.order(kind="STP LMT", status="SUBMITTED", price=107.1, stop=105.0, rebalance="r1")
+    records.signal("submitted", signal=signal_of(), order_id=order, rebalance_id="r1")
+
+    [row] = _rows(web)
+    assert "Waits for its price level" in row
+    assert "Entry : Buy 100 AAPL, stop limit, from USD 105.00, at USD 107.10 at worst" in _details(web)
+
+
 def test_a_refusal_by_ibkr_shows_its_text(web: TestClient, records: Records) -> None:
     order = records.order(status="REJECTED", rebalance="r1", error=(201, "No trading permission"))
     records.signal("submitted", signal=signal_of(), order_id=order, rebalance_id="r1")

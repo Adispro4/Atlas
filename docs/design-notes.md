@@ -420,7 +420,7 @@ The strategy receives the same `pd.DataFrame` with the same UTC DatetimeIndex an
 
 `risk.price_cap_pct` (0.5%, both sides) still applies to entries sent during trading hours.
 
-**Next.** Buy-stop entries, for breakout strategies, will need their own check: a stop price is on the expensive side by design. See roadmap 9.10.
+**Entries that wait for a level** (`metadata.entry_stop_price`, for breakouts) have their own check, because a level is on the expensive side by design. Their limit is measured from the level: at most `risk.entry_stop_limit_pct` beyond it, 2% by default. Adam asked on 29 December 2026 that this can be switched off (`null`), so that only the strategy's own prices count. Such an entry then buys at any price after a gap, and the risk gates can only set aside a reserve for it (`risk.plain_stop_reserve_pct`, 5%). See `docs/specs/stop-entries/spec.md`.
 
 ---
 

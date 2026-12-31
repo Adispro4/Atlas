@@ -4,6 +4,12 @@ Provides vectorized portfolio simulation when numba/vectorbt is unavailable.
 Supports both 1-D (single combination) and 2-D (n_bars x n_combos) arrays.
 All operations use np.float64 exclusively — no pandas objects accepted.
 
+Fills
+-----
+A signal is read on the close of a bar and the order fills at the OPEN of the
+bar after it; a signal on the last bar does not trade. Equity is marked at the
+close. There are no stop-losses or targets here.
+
 Position tracking supports long, short, and long+short modes:
 - Long: entry signal when flat → buy all-in, exit signal → sell to flat.
 - Short: short_entry signal when flat → sell short all-in, short_exit → cover to flat.
@@ -16,7 +22,7 @@ Requirement Trace: Req 4.6, 6.1, 6.2, 6.3, 6.4, 6.5
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, NamedTuple
 
 import numpy as np
 
@@ -27,6 +33,9 @@ if TYPE_CHECKING:
 
 __all__: list[str] = [
     "TRADE_RECORD_DTYPE",
+    "SimulationRun",
+    "simulate_next_open",
+    "simulate_orders",
     "simulate_portfolio",
 ]
 
@@ -43,6 +52,23 @@ TRADE_RECORD_DTYPE = np.dtype(
     ]
 )
 """Structured dtype for per-trade records returned by simulation."""
+
+
+class SimulationRun(NamedTuple):
+    """One simulated combination.
+
+    ``fees`` holds the commission of the order filled on each bar, and the four
+    flag arrays mark the bars on which an order was filled.
+    """
+
+    equity: NDArray[np.float64]
+    trade_pnls: NDArray[np.float64]
+    trade_records: NDArray[Any]
+    fees: NDArray[np.float64]
+    long_entries: NDArray[np.bool_]
+    long_exits: NDArray[np.bool_]
+    short_entries: NDArray[np.bool_]
+    short_exits: NDArray[np.bool_]
 
 
 def _apply_slippage(price: float, direction: str, bps: float) -> float:
@@ -76,10 +102,13 @@ def _compute_commission(
     rate: float,
     minimum: float,
     maximum_pct: float,
+    model: str = "per_share",
 ) -> float:
-    """Compute commission with floor and ceiling enforcement.
+    """Commission of one order, as ``CommissionRule`` in ``daily_fills`` computes it.
 
-    Formula: max(minimum, min(shares * rate, trade_value * maximum_pct / 100))
+    The rate is per share or contract, or in hundredths of a percent of the
+    value for the model ``basis_points``. The minimum applies first and the
+    maximum after it, so a very small order costs less than the minimum.
 
     Parameters
     ----------
@@ -88,36 +117,59 @@ def _compute_commission(
     shares:
         Number of shares/contracts traded.
     rate:
-        Per-share commission rate.
+        Commission rate, in the unit that *model* gives it.
     minimum:
-        Minimum commission floor (never charge less than this).
+        Minimum commission per order.
     maximum_pct:
-        Maximum commission as percentage of trade value.
+        Maximum commission as percentage of trade value. 0 means no maximum.
+    model:
+        ``TransactionCostConfig.model``.
 
     Returns
     -------
     float
         The computed commission amount.
     """
-    raw_commission = shares * rate
-    cap = trade_value * maximum_pct / 100.0
-    capped = min(raw_commission, cap)
-    return max(minimum, capped)
+    by_rate = trade_value * rate / 10_000.0 if model == "basis_points" else shares * rate
+    cost = max(by_rate, minimum)
+    return min(cost, trade_value * maximum_pct / 100.0) if maximum_pct else cost
 
 
-def _simulate_single(  # noqa: PLR0913, PLR0915
+def _all_in_quantity(
+    cash: float,
+    price: float,
+    rate: float,
+    minimum: float,
+    maximum_pct: float,
+    model: str,
+) -> float:
+    """The quantity whose value plus its own commission is *cash*. 0 if *cash* buys nothing."""
+    unit = price * rate / 10_000.0 if model == "basis_points" else rate
+    quantity = min(cash / (price + unit), (cash - minimum) / price)
+    if maximum_pct:
+        quantity = max(quantity, cash / (price * (1.0 + maximum_pct / 100.0)))
+    return max(quantity, 0.0)
+
+
+def simulate_orders(  # noqa: PLR0913, PLR0915
+    fill_prices: NDArray[np.float64],
     close: NDArray[np.float64],
-    entries: NDArray[np.float64],
-    exits: NDArray[np.float64],
+    entries: NDArray[Any],
+    exits: NDArray[Any],
     slippage_bps: float,
     commission_rate: float,
     commission_minimum: float,
     commission_maximum_pct: float,
-    initial_capital: float,
-    short_entries: NDArray[np.float64] | None = None,
-    short_exits: NDArray[np.float64] | None = None,
-) -> tuple[NDArray[np.float64], NDArray[np.float64], NDArray[Any]]:
-    """Simulate a single parameter combination (1-D arrays).
+    initial_capital: float = 100_000.0,
+    short_entries: NDArray[Any] | None = None,
+    short_exits: NDArray[Any] | None = None,
+    commission_model: str = "per_share",
+) -> SimulationRun:
+    """Simulate one combination, filling each flag on its own bar at *fill_prices*.
+
+    The flags are orders, not signals: use :func:`simulate_next_open` for
+    signals read on a close. Only a close-fill run passes the closes as
+    *fill_prices*.
 
     Supports three modes depending on short signal arrays:
     - Long-only (short_entries=None): buy on entry, sell on exit.
@@ -127,17 +179,11 @@ def _simulate_single(  # noqa: PLR0913, PLR0915
     Position state machine: FLAT → LONG (on entry) or SHORT (on short_entry).
     LONG → FLAT (on exit). SHORT → FLAT (on short_exit).
     Signals for the wrong direction while in position are ignored.
-
-    Returns
-    -------
-    tuple[np.ndarray, np.ndarray, np.ndarray]
-        (equity_curve, trade_pnls, trade_records) where:
-        - equity_curve has same length as close
-        - trade_pnls contains one PnL entry per completed round-trip
-        - trade_records is a structured array with TRADE_RECORD_DTYPE
     """
     n_bars = len(close)
     equity = np.empty(n_bars, dtype=np.float64)
+    fees = np.zeros(n_bars, dtype=np.float64)
+    filled = np.zeros((4, n_bars), dtype=np.bool_)  # long entry, long exit, short entry, short exit
     trade_pnls_list: list[float] = []
     trade_records_list: list[tuple[int, int, float, float, float, float, int]] = []
 
@@ -150,94 +196,57 @@ def _simulate_single(  # noqa: PLR0913, PLR0915
     entry_bar = -1
     entry_commission = 0.0
 
+    def commission(quantity: float, price: float) -> float:
+        return _compute_commission(
+            trade_value=quantity * price,
+            shares=quantity,
+            rate=commission_rate,
+            minimum=commission_minimum,
+            maximum_pct=commission_maximum_pct,
+            model=commission_model,
+        )
+
     for i in range(n_bars):
-        current_price = close[i]
-
-        # ── LONG ENTRY (only when flat) ──
-        if entries[i] and position_side == 0:
-            fill_price = _apply_slippage(current_price, "BUY", slippage_bps)
-            entry_commission = _compute_commission(
-                trade_value=cash,
-                shares=cash / fill_price,
-                rate=commission_rate,
-                minimum=commission_minimum,
-                maximum_pct=commission_maximum_pct,
+        # ── ENTRY (only when flat) ──
+        wants_long = position_side == 0 and bool(entries[i])
+        wants_short = position_side == 0 and not wants_long and has_shorts and bool(short_entries[i])  # type: ignore[index]
+        if wants_long or wants_short:
+            fill_price = _apply_slippage(fill_prices[i], "BUY" if wants_long else "SELL", slippage_bps)
+            quantity = _all_in_quantity(
+                cash, fill_price, commission_rate, commission_minimum, commission_maximum_pct, commission_model
             )
-            investable = cash - entry_commission
-            position_qty = investable / fill_price
-            cash = 0.0
-            entry_price = fill_price
-            entry_bar = i
-            position_side = 1
+            if quantity > 0.0:
+                position_qty = quantity
+                entry_commission = commission(quantity, fill_price)
+                entry_price = fill_price
+                entry_bar = i
+                fees[i] = entry_commission
+                if wants_long:
+                    cash = 0.0
+                    position_side = 1
+                    filled[0, i] = True
+                else:
+                    # Cash increases by short sale proceeds (collateral + proceeds model)
+                    cash = cash + position_qty * fill_price - entry_commission
+                    position_side = -1
+                    filled[2, i] = True
 
-        # ── LONG EXIT (only when long) ──
-        elif exits[i] and position_side == 1:
-            fill_price = _apply_slippage(current_price, "SELL", slippage_bps)
-            proceeds = position_qty * fill_price
-            exit_commission = _compute_commission(
-                trade_value=proceeds,
-                shares=position_qty,
-                rate=commission_rate,
-                minimum=commission_minimum,
-                maximum_pct=commission_maximum_pct,
-            )
-            pnl = (fill_price - entry_price) * position_qty - entry_commission - exit_commission
+        # ── EXIT (only when in a position of that side) ──
+        elif (position_side == 1 and exits[i]) or (position_side == -1 and has_shorts and short_exits[i]):  # type: ignore[index]
+            is_long = position_side == 1
+            fill_price = _apply_slippage(fill_prices[i], "SELL" if is_long else "BUY", slippage_bps)
+            value = position_qty * fill_price
+            exit_commission = commission(position_qty, fill_price)
+            pnl = (fill_price - entry_price) * position_qty * position_side - entry_commission - exit_commission
             capital_deployed = position_qty * entry_price + entry_commission
             return_pct = (pnl / capital_deployed) * 100.0 if capital_deployed > 0.0 else 0.0
-            duration = i - entry_bar
 
             trade_pnls_list.append(pnl)
-            trade_records_list.append((entry_bar, i, entry_price, fill_price, pnl, return_pct, duration))
+            trade_records_list.append((entry_bar, i, entry_price, fill_price, pnl, return_pct, i - entry_bar))
 
-            cash = proceeds - exit_commission
-            position_qty = 0.0
-            position_side = 0
-            entry_price = 0.0
-            entry_bar = -1
-            entry_commission = 0.0
-
-        # ── SHORT ENTRY (only when flat and shorts enabled) ──
-        elif has_shorts and short_entries[i] and position_side == 0:  # type: ignore[index]
-            # Short sell: sell borrowed shares at market - slippage
-            fill_price = _apply_slippage(current_price, "SELL", slippage_bps)
-            # Determine position size: same all-in logic using current cash as collateral
-            entry_commission = _compute_commission(
-                trade_value=cash,
-                shares=cash / fill_price,
-                rate=commission_rate,
-                minimum=commission_minimum,
-                maximum_pct=commission_maximum_pct,
-            )
-            investable = cash - entry_commission
-            position_qty = investable / fill_price
-            # Cash increases by short sale proceeds (collateral + proceeds model)
-            cash = cash + position_qty * fill_price - entry_commission
-            entry_price = fill_price
-            entry_bar = i
-            position_side = -1
-
-        # ── SHORT EXIT / COVER (only when short) ──
-        elif has_shorts and short_exits[i] and position_side == -1:  # type: ignore[index]
-            # Buy to cover: buy at market + slippage
-            fill_price = _apply_slippage(current_price, "BUY", slippage_bps)
-            cover_cost = position_qty * fill_price
-            exit_commission = _compute_commission(
-                trade_value=cover_cost,
-                shares=position_qty,
-                rate=commission_rate,
-                minimum=commission_minimum,
-                maximum_pct=commission_maximum_pct,
-            )
-            # Short PnL: profit when price drops (entry_price - exit_price) * qty
-            pnl = (entry_price - fill_price) * position_qty - entry_commission - exit_commission
-            capital_deployed = position_qty * entry_price + entry_commission
-            return_pct = (pnl / capital_deployed) * 100.0 if capital_deployed > 0.0 else 0.0
-            duration = i - entry_bar
-
-            trade_pnls_list.append(pnl)
-            trade_records_list.append((entry_bar, i, entry_price, fill_price, pnl, return_pct, duration))
-
-            cash = cash - cover_cost - exit_commission
+            cash = cash + value - exit_commission if is_long else cash - value - exit_commission
+            fees[i] = exit_commission
+            filled[1 if is_long else 3, i] = True
             position_qty = 0.0
             position_side = 0
             entry_price = 0.0
@@ -245,23 +254,68 @@ def _simulate_single(  # noqa: PLR0913, PLR0915
             entry_commission = 0.0
 
         # ── Mark-to-market equity ──
-        if position_side == 1:
-            # Long: equity = cash (0) + position value
-            equity[i] = cash + position_qty * current_price
-        elif position_side == -1:
-            # Short: equity = cash (includes sale proceeds) - liability to cover
-            equity[i] = cash - position_qty * current_price
-        else:
-            equity[i] = cash
+        # Short: cash includes the sale proceeds, less the liability to cover.
+        equity[i] = cash + position_side * position_qty * close[i] if position_side else cash
 
-    trade_pnls = np.array(trade_pnls_list, dtype=np.float64)
     trade_records = (
         np.array(trade_records_list, dtype=TRADE_RECORD_DTYPE)
         if trade_records_list
         else np.empty(0, dtype=TRADE_RECORD_DTYPE)
     )
+    return SimulationRun(equity, np.array(trade_pnls_list, dtype=np.float64), trade_records, fees, *filled)
 
-    return equity, trade_pnls, trade_records
+
+def _next_bar(signals: NDArray[Any]) -> NDArray[np.bool_]:
+    """Move each signal to the bar after it. A signal on the last bar is dropped."""
+    moved = np.zeros(len(signals), dtype=np.bool_)
+    moved[1:] = signals[:-1]
+    return moved
+
+
+def simulate_next_open(  # noqa: PLR0913
+    close: NDArray[np.float64],
+    entries: NDArray[Any],
+    exits: NDArray[Any],
+    slippage_bps: float,
+    commission_rate: float,
+    commission_minimum: float,
+    commission_maximum_pct: float,
+    initial_capital: float = 100_000.0,
+    short_entries: NDArray[Any] | None = None,
+    short_exits: NDArray[Any] | None = None,
+    commission_model: str = "per_share",
+    *,
+    open_prices: NDArray[np.float64],
+) -> SimulationRun:
+    """Simulate signals read on closes, filled at the open of the bar after.
+
+    Raises
+    ------
+    ValueError
+        *open_prices* does not match *close*, or holds a price that is not
+        positive and finite.
+    """
+    if open_prices.shape != close.shape:
+        msg = f"open_prices has shape {open_prices.shape}, close has {close.shape}"
+        raise ValueError(msg)
+    if not np.all(np.isfinite(open_prices) & (open_prices > 0.0)):
+        msg = "open_prices must all be positive and finite"
+        raise ValueError(msg)
+    has_shorts = short_entries is not None and short_exits is not None
+    return simulate_orders(
+        open_prices,
+        close,
+        _next_bar(entries),
+        _next_bar(exits),
+        slippage_bps,
+        commission_rate,
+        commission_minimum,
+        commission_maximum_pct,
+        initial_capital,
+        short_entries=_next_bar(short_entries) if has_shorts else None,  # type: ignore[arg-type]
+        short_exits=_next_bar(short_exits) if has_shorts else None,  # type: ignore[arg-type]
+        commission_model=commission_model,
+    )
 
 
 def simulate_portfolio(  # noqa: PLR0913
@@ -275,8 +329,13 @@ def simulate_portfolio(  # noqa: PLR0913
     initial_capital: float = 100_000.0,
     short_entries: NDArray[np.float64] | None = None,
     short_exits: NDArray[np.float64] | None = None,
+    commission_model: str = "per_share",
+    *,
+    open_prices: NDArray[np.float64],
 ) -> tuple[NDArray[np.float64], NDArray[np.float64], NDArray[Any]]:
     """Simulate portfolio with friction applied. Supports long, short, and both.
+
+    A signal on the close of a bar fills at the open of the next bar.
 
     Supports both 1-D (single combo) and 2-D (n_bars x n_combos) arrays.
     For 2-D input, each column is simulated independently.
@@ -284,7 +343,7 @@ def simulate_portfolio(  # noqa: PLR0913
     Parameters
     ----------
     close:
-        Price array. 1-D shape (n_bars,) or 2-D shape (n_bars, n_combos).
+        Close prices. 1-D shape (n_bars,) or 2-D shape (n_bars, n_combos).
     entries:
         Boolean long entry signal array. Same shape as close.
     exits:
@@ -292,17 +351,21 @@ def simulate_portfolio(  # noqa: PLR0913
     slippage_bps:
         Slippage in basis points per side.
     commission_rate:
-        Per-share commission rate.
+        Commission rate, in the unit that *commission_model* gives it.
     commission_minimum:
-        Minimum commission floor.
+        Minimum commission per order.
     commission_maximum_pct:
-        Maximum commission as percentage of trade value.
+        Maximum commission as percentage of trade value. 0 means no maximum.
     initial_capital:
         Starting capital for each simulation. Default 100,000.
     short_entries:
         Boolean short entry signal array. None for long-only mode.
     short_exits:
         Boolean short exit signal array. None for long-only mode.
+    commission_model:
+        ``TransactionCostConfig.model``.
+    open_prices:
+        Open prices, same shape as close. Orders fill at these.
 
     Returns
     -------
@@ -312,6 +375,7 @@ def simulate_portfolio(  # noqa: PLR0913
                         trade_records) — pnls and records are for the LAST column.
     """
     close = np.asarray(close, dtype=np.float64)
+    open_prices = np.asarray(open_prices, dtype=np.float64)
     entries = np.asarray(entries, dtype=np.bool_)
     exits = np.asarray(exits, dtype=np.bool_)
 
@@ -321,46 +385,42 @@ def simulate_portfolio(  # noqa: PLR0913
         s_entries = np.asarray(short_entries, dtype=np.bool_)
         s_exits = np.asarray(short_exits, dtype=np.bool_)
 
-    if close.ndim == 1:
-        return _simulate_single(
-            close,
-            entries,
-            exits,
+    if open_prices.shape != close.shape:
+        msg = f"open_prices has shape {open_prices.shape}, close has {close.shape}"
+        raise ValueError(msg)
+
+    def run(col: int | None) -> SimulationRun:
+        def pick(array: NDArray[Any]) -> NDArray[Any]:
+            return array if col is None else array[:, col]
+
+        return simulate_next_open(
+            pick(close),
+            pick(entries),
+            pick(exits),
             slippage_bps,
             commission_rate,
             commission_minimum,
             commission_maximum_pct,
             initial_capital,
-            short_entries=s_entries,
-            short_exits=s_exits,
+            short_entries=pick(s_entries) if s_entries is not None else None,
+            short_exits=pick(s_exits) if s_exits is not None else None,
+            commission_model=commission_model,
+            open_prices=pick(open_prices),
         )
+
+    if close.ndim == 1:
+        single = run(None)
+        return single.equity, single.trade_pnls, single.trade_records
 
     # 2-D case: (n_bars, n_combos)
     n_bars, n_combos = close.shape
     equity_curves = np.empty((n_bars, n_combos), dtype=np.float64)
-    all_trade_pnls: list[NDArray[np.float64]] = []
-    all_trade_records: list[NDArray[np.float64]] = []
+    last_trade_pnls = np.array([], dtype=np.float64)
+    last_trade_records: NDArray[Any] = np.empty(0, dtype=TRADE_RECORD_DTYPE)
 
     for col in range(n_combos):
-        col_s_entries = s_entries[:, col] if s_entries is not None else None
-        col_s_exits = s_exits[:, col] if s_exits is not None else None
+        result = run(col)
+        equity_curves[:, col] = result.equity
+        last_trade_pnls, last_trade_records = result.trade_pnls, result.trade_records
 
-        eq, pnls, records = _simulate_single(
-            close[:, col] if close.ndim > 1 else close,
-            entries[:, col],
-            exits[:, col],
-            slippage_bps,
-            commission_rate,
-            commission_minimum,
-            commission_maximum_pct,
-            initial_capital,
-            short_entries=col_s_entries,
-            short_exits=col_s_exits,
-        )
-        equity_curves[:, col] = eq
-        all_trade_pnls.append(pnls)
-        all_trade_records.append(records)
-
-    last_trade_pnls = all_trade_pnls[-1] if all_trade_pnls else np.array([], dtype=np.float64)
-    last_trade_records = all_trade_records[-1] if all_trade_records else np.empty(0, dtype=TRADE_RECORD_DTYPE)
     return equity_curves, last_trade_pnls, last_trade_records

@@ -135,9 +135,9 @@ class TradeRecord(BaseModel):
 
     @model_validator(mode="after")
     def _validate_bar_ordering(self) -> Self:
-        """Entry bar must precede exit bar (Req 1.2)."""
-        if self.entry_bar >= self.exit_bar:
-            msg = f"entry_bar ({self.entry_bar}) must be strictly less than exit_bar ({self.exit_bar})"
+        """Entry bar must not come after exit bar (Req 1.2). A trade may start and end on one bar."""
+        if self.entry_bar > self.exit_bar:
+            msg = f"entry_bar ({self.entry_bar}) must not be after exit_bar ({self.exit_bar})"
             raise ValueError(msg)
         return self
 
@@ -1195,8 +1195,8 @@ def adapt_from_numpy(
             msg = f"Record {i}: non-positive price (entry_price={entry_price}, exit_price={exit_price})"
             raise TradeAnalysisError(msg)
 
-        if entry_bar >= exit_bar:
-            msg = f"Record {i}: entry_bar ({entry_bar}) >= exit_bar ({exit_bar})"
+        if entry_bar > exit_bar:
+            msg = f"Record {i}: entry_bar ({entry_bar}) > exit_bar ({exit_bar})"
             raise TradeAnalysisError(msg)
 
         trade_side: str = sides[i]
@@ -1294,8 +1294,8 @@ def _validate_csv_row(i: int, row: dict[str, str]) -> TradeRecord:
         msg = f"Row {i}: negative bar index (entry_bar={entry_bar}, exit_bar={exit_bar})"
         raise TradeAnalysisError(msg)
 
-    if entry_bar >= exit_bar:
-        msg = f"Row {i}: entry_bar ({entry_bar}) >= exit_bar ({exit_bar})"
+    if entry_bar > exit_bar:
+        msg = f"Row {i}: entry_bar ({entry_bar}) > exit_bar ({exit_bar})"
         raise TradeAnalysisError(msg)
 
     if side_val not in ("LONG", "SHORT"):

@@ -126,7 +126,7 @@ def _sessions(count: int) -> list[date]:
     return [day for day in days if day.weekday() < 5 and day != LABOR_DAY][:count]
 
 
-def _market(seed: int, count: int) -> Market:
+def _market(seed: int, count: int, *, levels: bool = True) -> Market:
     """Random prices and wishes. Bars are too narrow to reach the stop and the target of one entry.
 
     One symbol has a session without a bar, and another moves by a third in a day.
@@ -157,7 +157,34 @@ def _market(seed: int, count: int) -> Market:
                 wishes[name][day] = wishes[name][days[number - 1]] | {"limit_prices": {}}
             else:
                 wishes[name][day] = _portfolio(dice, {symbol: bars[symbol][number][4] for symbol in symbols})
+    if levels:
+        _add_levels(random.Random(seed + 1), bars, wishes)  # noqa: S311
     return Market(days, bars, wishes)
+
+
+def _add_levels(dice: random.Random, bars: dict[str, list[Bar]], wishes: dict[str, dict[date, dict[str, Any]]]) -> None:
+    """Let some entries wait for a level, of strategies and symbols that no two strategies share."""
+    for name in ALONE:
+        for wish in wishes[name].values():
+            if wish["signal"] and wish["target_position_size"] and dice.random() < (1.0 if name == "slow" else 0.5):
+                side, prices = wish["signal"], wish["metadata"]
+                middle = (prices["stop_loss_price"] * 0.65) + (prices["take_profit_price"] * 0.35)
+                level = round(middle * (1 + side * dice.uniform(0.0, 0.02)), 2)
+                own = round(level * (1 + side * dice.uniform(0.0, 0.025)), 2) if dice.random() < 0.4 else None
+                prices |= {"entry_stop_price": level}
+                prices.pop("limit_price", None)
+                if own is not None:
+                    prices["limit_price"] = own
+    closes_of = {symbol: {row[0]: row[4] for row in rows} for symbol, rows in bars.items()}
+    for of_day in (wishes[name] for name in UNIVERSES):
+        for day, target in of_day.items():
+            levels = {
+                symbol: round(closes_of[symbol][day] * dice.uniform(1.0, 1.02), 2)
+                for symbol in target["positions"]
+                if symbol not in SHARED and dice.random() < 0.4
+            }
+            limits = {symbol: price for symbol, price in target["limit_prices"].items() if symbol not in levels}
+            of_day[day] = target | {"entry_stop_prices": levels, "limit_prices": limits}
 
 
 def _without_gap(symbol: str, rows: list[Bar]) -> list[Bar]:
@@ -272,11 +299,17 @@ async def _walk(harness: Harness, atlas: Atlas, symbol: str, bar: Bar) -> None:
     extremes = [low, high] if long_side else [high, low]
     if waiting:
         extremes.reverse()
+    touched = {o.order.lmtPrice for o in waiting if o.order.orderType == "STP LMT"}
+    if (low in touched and long_side) or (high in touched and not long_side):
+        # The day only touches the limit of an entry that opened beyond it. The backtest does not count that.
+        extremes[-1] = round(extremes[-1] + (0.01 if long_side else -0.01), 2)
     for end in [*extremes, close]:
         while (now := harness.broker.prices[symbol]) != end:
             levels = {
-                float(order.order.lmtPrice if order.order.orderType == "LMT" else order.order.auxPrice)
+                float(price)
                 for order in harness.broker.working_orders(symbol)
+                for kind, price in (("LMT", order.order.lmtPrice), ("STP", order.order.auxPrice))
+                if kind in order.order.orderType
             }
             between = [level for level in levels if min(now, end) < level < max(now, end)]
             fills = len(harness.broker.fills)
@@ -468,16 +501,27 @@ def test_backtest_and_live_make_the_same_trades(harness: Harness, seed: int) -> 
         *("gained 2%", "four sessions"),
     }
     assert LESS_THAN_ONE_SHARE in reasons
+    _check_that_levels_mattered(result)
     assert {trade.side for trade in result.trades} == {"long", "short"}
 
     _check_replays(harness, market, live)
+
+
+def _check_that_levels_mattered(result: StrategyBacktestResult) -> None:
+    waited = [(record, order) for record in result.signals for order in record.orders if order.entry_stop is not None]
+    filled = [bool(order.filled_quantity) for _, order in waited if not order.refused]
+    assert True in filled
+    assert False in filled
+    assert {"trend", "slow", "ruled", "rotate"} <= {record.strategy for record, _ in waited}
+    assert any(record.strategy == "slow" and record.day.weekday() > 0 for record, _ in waited), "sent again"
+    assert any(order.fill_price not in (None, order.entry_stop) for _, order in waited), "opened beyond the level"
 
 
 def test_backtest_and_live_agree_with_a_limit_on_one_currency(harness: Harness) -> None:
     """The account counts in pounds, so every share here is dollar exposure."""
     _settings(harness)
     harness.config["risk"]["max_currency_exposure_pct"] = 40.0
-    market = _market(2, 25)
+    market = _market(2, 25, levels=False)  # more entries would meet the limit at once, and live has no fixed order then
     live = _trade_live(harness, market)
     backtest, result = _trade_backtest(harness, market, currencies=("GBP", "USD"))
     for day in market.days[HISTORY:]:

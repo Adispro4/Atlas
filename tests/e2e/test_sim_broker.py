@@ -320,3 +320,52 @@ def test_a_day_order_waits_for_the_open_of_its_own_market(london: SimBroker, mos
     client.finish()
     assert not london.orders[1].working
     assert {args[0].currency for args in client.named("commissionAndFeesReport")} == {"GBP"}
+
+
+# ── Stop entries ─────────────────────────────────────────────────────────
+
+
+def _stop_limit(client: Client, broker: SimBroker) -> None:
+    client.placeOrder(1, broker.contract("AAPL"), _order("BUY", 10, "STP LMT", auxPrice=100, lmtPrice=102))
+
+
+def test_a_stop_limit_order_triggers_and_fills_within_its_limit(broker: SimBroker) -> None:
+    client = Client().start()
+    _stop_limit(client, broker)
+    broker.open_market(AAPL=98.0)
+    assert broker.position("AAPL") == 0
+    broker.trade("AAPL", 101.0)
+    client.finish()
+    assert (broker.position("AAPL"), broker.fills[0].price) == (10, 101.0)
+
+
+def test_a_stop_limit_order_beyond_its_limit_fills_when_the_price_comes_back(broker: SimBroker) -> None:
+    client = Client().start()
+    _stop_limit(client, broker)
+    broker.open_market(AAPL=105.0)
+    assert broker.position("AAPL") == 0
+    broker.trade("AAPL", 99.0)  # below the level again, but it has triggered
+    client.finish()
+    assert (broker.position("AAPL"), broker.fills[0].price) == (10, 99.0)
+
+
+def test_a_stop_limit_order_that_never_triggers_expires_at_the_close(broker: SimBroker) -> None:
+    client = Client().start()
+    _stop_limit(client, broker)
+    broker.open_market(AAPL=98.0)
+    broker.trade("AAPL", 99.99)
+    broker.close_market()
+    client.finish()
+    assert broker.position("AAPL") == 0
+    assert broker.orders[1].status == "Cancelled"
+
+
+@pytest.mark.parametrize(
+    ("kind", "level", "limit"), [("STP LMT", 100.005, 102.0), ("STP LMT", 100.0, 102.005), ("STP", 100.005, 0.0)]
+)
+def test_a_stop_order_off_the_price_step_is_rejected(broker: SimBroker, kind: str, level: float, limit: float) -> None:
+    client = Client().start()
+    client.placeOrder(1, broker.contract("AAPL"), _order("BUY", 10, kind, auxPrice=level, lmtPrice=limit))
+    client.finish()
+    assert [args[2] for args in client.named("error")] == [110]
+    assert broker.sent == []

@@ -25,7 +25,7 @@ import numpy as np
 import pandas as pd
 from pydantic import BaseModel, Field
 
-from src.backtest._numpy_fallback import simulate_portfolio
+from src.backtest._numpy_fallback import simulate_next_open, simulate_portfolio
 from src.backtest.metrics import MetricsCalculator, format_stats
 from src.backtest.parameter_sweep import (
     AllOf,
@@ -64,6 +64,12 @@ __all__: list[str] = [
 
 logger = logging.getLogger(__name__)
 
+SWEEP_FILL_RULES = 2
+"""Version of the fill rules, saved with sweep results. Runs of different versions are not comparable.
+
+1: filled at the close of the signal. 2: at the next open, commission per order.
+"""
+
 _DOMAIN: dict[str, str] = {"domain": "[SYSTEM.DATA]"}
 
 
@@ -96,6 +102,8 @@ class SweepMetadata(BaseModel):
     grid_batches: int
     data_start_date: str | None = None
     data_end_date: str | None = None
+    fill_rules: int = 1
+    """``SWEEP_FILL_RULES`` of the run. Results saved without it used version 1."""
 
 
 class MetricsProfile(BaseModel):
@@ -188,9 +196,9 @@ class VectorbtAdapter:
 
     When vectorbt is available, uses vbt.Portfolio.from_signals() for
     JIT-compiled speed. Falls back to the pure NumPy simulator when
-    vectorbt/numba is not installed. Both paths produce compatible results;
-    minor differences arise from vectorbt's flat percentage fee model vs.
-    the NumPy path's per-share min/max commission model.
+    vectorbt/numba is not installed. Both paths give the same trades and
+    equity: a signal on a close fills at the next open, and each order pays
+    the commission of the cost settings.
     """
 
     def __init__(
@@ -199,7 +207,9 @@ class VectorbtAdapter:
         commission_rate: float,
         commission_minimum: float,
         commission_maximum_pct: float,
+        commission_model: str = "per_share",
     ) -> None:
+        self._commission_model = commission_model
         self._slippage_bps = slippage_bps
         self._commission_rate = commission_rate
         self._commission_minimum = commission_minimum
@@ -238,6 +248,10 @@ class VectorbtAdapter:
         are provided, both directions are simulated with only one position
         at a time (no simultaneous long+short).
 
+        *price_data* needs ``open`` as well as ``close``: orders fill at the open
+        of the bar after the signal. A missing or unusable open raises
+        ``SweepConfigurationError``.
+
         Returns (equity_curves_2d, trade_pnls_list, trade_records_list) where:
         - equity_curves_2d: shape (n_bars, n_combinations)
         - trade_pnls_list: list of 1-D arrays per combination
@@ -248,6 +262,7 @@ class VectorbtAdapter:
             return np.empty((n_bars, 0), dtype=np.float64), [], []
 
         indicator_outputs = self._compute_indicators(price_data, indicators, param_grid)
+        open_prices = self._opens(price_data)
         long_entries, long_exits, s_entries, s_exits = self._apply_signal_rules(
             indicator_outputs,
             entry_rule,
@@ -261,7 +276,9 @@ class VectorbtAdapter:
 
         if self._is_vectorbt_available():
             try:
-                return self._run_vectorbt_simulation(close, long_entries, long_exits, s_entries, s_exits)
+                return self._run_vectorbt_simulation(
+                    close, long_entries, long_exits, s_entries, s_exits, open_prices=open_prices
+                )
             except Exception as exc:
                 logger.warning(
                     "[SYSTEM.DATA] vectorbt simulation failed, falling back to NumPy: %s",
@@ -269,7 +286,19 @@ class VectorbtAdapter:
                     extra=_DOMAIN,
                 )
 
-        return self._run_numpy_fallback(close, long_entries, long_exits, s_entries, s_exits)
+        return self._run_numpy_fallback(close, long_entries, long_exits, s_entries, s_exits, open_prices=open_prices)
+
+    @staticmethod
+    def _opens(price_data: dict[str, NDArray[np.float64]]) -> NDArray[np.float64]:
+        """The open prices that orders fill at. There is no fall back to the close."""
+        if "open" not in price_data:
+            msg = "price_data has no 'open': the sweep engine fills at the open of the bar after the signal"
+            raise SweepConfigurationError(msg)
+        opens = np.asarray(price_data["open"], dtype=np.float64)
+        if opens.shape != price_data["close"].shape or not np.all(np.isfinite(opens) & (opens > 0.0)):
+            msg = "price_data 'open' must hold one positive, finite price for each close"
+            raise SweepConfigurationError(msg)
+        return opens
 
     def _compute_indicators(
         self,
@@ -493,16 +522,16 @@ class VectorbtAdapter:
         exits: NDArray[np.float64],
         short_entries: NDArray[np.float64] | None = None,
         short_exits: NDArray[np.float64] | None = None,
+        *,
+        open_prices: NDArray[np.float64],
     ) -> tuple[NDArray[np.float64], list[NDArray[np.float64]], list[NDArray[np.float64]]]:
         """Run vectorbt Portfolio.from_signals() with friction applied.
 
         Uses vectorbt's JIT-compiled simulation for speed on large grids.
 
-        Commission model:
-        - fixed_fees = commission_minimum (per-order floor, e.g. $1.00 for equities,
-          $0.85 for futures). This is the dominant cost for typical trade sizes.
-        - fees = 0 (the per-share scaling is handled by the NumPy precise path;
-          vectorbt uses this as an approximation with the fixed floor).
+        Commission depends on the size of each order, which vectorbt cannot
+        express: the NumPy simulator runs first, and vectorbt gets the orders it
+        filled, their open prices and the fee of each as ``fixed_fees``.
 
         Slippage: exact bps → fraction conversion (identical model to NumPy path).
 
@@ -532,22 +561,43 @@ class VectorbtAdapter:
         else:
             close_2d = close
 
+        fees = np.zeros((n_bars, n_combos), dtype=np.float64)
+        long_in, long_out, short_in, short_out = (np.zeros((n_bars, n_combos), dtype=np.bool_) for _ in range(4))
+        for col in range(n_combos):
+            run = simulate_next_open(
+                close,
+                entries[:, col],
+                exits[:, col],
+                self._slippage_bps,
+                self._commission_rate,
+                self._commission_minimum,
+                self._commission_maximum_pct,
+                short_entries=short_entries[:, col] if short_entries is not None else None,
+                short_exits=short_exits[:, col] if short_exits is not None else None,
+                commission_model=self._commission_model,
+                open_prices=open_prices,
+            )
+            fees[:, col] = run.fees
+            long_in[:, col], long_out[:, col] = run.long_entries, run.long_exits
+            short_in[:, col], short_out[:, col] = run.short_entries, run.short_exits
+
         # Build from_signals kwargs — use Rust engine for JIT-compiled speed
         pf_kwargs: dict[str, object] = {
             "close": close_2d,
-            "entries": entries,
-            "exits": exits,
+            "price": np.broadcast_to(open_prices.reshape(-1, 1), (n_bars, n_combos)).copy(),
+            "entries": long_in,
+            "exits": long_out,
             "init_cash": 100_000.0,
             "fees": 0.0,
-            "fixed_fees": self._commission_minimum,
+            "fixed_fees": fees,
             "slippage": slippage_frac,
             "accumulate": False,
             "engine": "rust",
         }
 
         if short_entries is not None and short_exits is not None:
-            pf_kwargs["short_entries"] = short_entries
-            pf_kwargs["short_exits"] = short_exits
+            pf_kwargs["short_entries"] = short_in
+            pf_kwargs["short_exits"] = short_out
         else:
             pf_kwargs["direction"] = "longonly"
 
@@ -621,6 +671,8 @@ class VectorbtAdapter:
         exits: NDArray[np.float64],
         short_entries: NDArray[np.float64] | None = None,
         short_exits: NDArray[np.float64] | None = None,
+        *,
+        open_prices: NDArray[np.float64],
     ) -> tuple[NDArray[np.float64], list[NDArray[np.float64]], list[NDArray[np.float64]]]:
         """Run pure NumPy portfolio simulation.
 
@@ -653,6 +705,8 @@ class VectorbtAdapter:
                 commission_maximum_pct=self._commission_maximum_pct,
                 short_entries=col_s_entries,
                 short_exits=col_s_exits,
+                commission_model=self._commission_model,
+                open_prices=open_prices,
             )
             equity_curves[:, col] = eq
             trade_pnls_list.append(pnls)
@@ -748,6 +802,7 @@ class SweepEngine:
         commission_maximum_pct = cost_cfg.maximum_pct if cost_cfg else 0.5
 
         adapter = VectorbtAdapter(
+            commission_model=cost_cfg.model if cost_cfg else "per_share",
             slippage_bps=slippage_bps,
             commission_rate=commission_rate,
             commission_minimum=commission_minimum,
@@ -1251,6 +1306,7 @@ class SweepEngine:
             grid_batches=grid_batches,
             data_start_date=start_date.isoformat() if start_date is not None else None,
             data_end_date=end_date.isoformat() if end_date is not None else None,
+            fill_rules=SWEEP_FILL_RULES,
         )
 
         output = SweepOutput(metadata=metadata, results=results)

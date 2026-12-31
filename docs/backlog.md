@@ -74,6 +74,22 @@ Left out of that work:
 - [ ] **Backtests round prices to cents**, not to the steps of a London fund (`src/backtest/strategy_backtest.py` calls `to_tick()` and `derived_entry_price()` without steps). The difference is below one step, at most 0.02%. T3.
 - [ ] **In a backtest with both markets, London's day is complete before New York decides**, stops and targets of the whole London session included, although New York's run is during London's day. Each turn uses the exchange rate of the last session of its own market. T3.
 
+## Parameter sweeps (found 31 December 2026)
+
+- [ ] **Sweeps saved before the fills were corrected are not comparable** with later ones (`fill_rules` 2 in the sweep JSON). Old `*_full_grid.csv` files hold the old numbers, and the sensitivity analysis can read them. Delete them, or run the sweep again.
+- [ ] **vectorbt does not run in the locked environment**: `vectorbt-rust` is not in `uv.lock`, and vectorbt 1.0.0 does not import with plotly 7. Sweeps use NumPy instead, with the same results. The path could be removed.
+- [ ] **Sweeps charge London symbols the US costs**, and count a day as 390 minutes in London too. The strategy backtest is right in both.
+- [ ] `src/cli/research/advanced_commands.py` (line 642) calls `VectorbtAdapter.execute_vectorized()` with parameters that it does not have, so that part of the trade analysis always fails.
+
+## Portfolio simulator (found 31 December 2026)
+
+- [ ] **`fixed_fractional` and `atr_scaled` sizes never trade unless the stop-loss or target uses the ATR too.** The ATR is worked out only for those, so the size is 0. No warning is shown.
+- [ ] **An entry before the ATR has enough bars gets no stop-loss or target** if these are set by the ATR. Such a signal should not trade.
+- [ ] An `absolute` stop-loss or target on the wrong side of the entry is mirrored to the right side (stop 115 for a long at 110 becomes 105). Only the `STOP` fill model refuses it.
+- [ ] The simulator charges London symbols the US costs (`backtest.london_costs` is read only by the strategy backtest), and adds up amounts in different currencies.
+- [ ] In a run with several exchanges, a symbol whose own last session comes before the last one of the run (a holiday) counts as one whose data ended.
+- [ ] `docs/specs/realtest-portfolio-simulator/` describes the old fills (EC-6: a stop-loss fills at its price after a gap). `docs/specs/stop-entries/spec.md` replaces them.
+
 ## Live prices for London (deferred by Adam, 31 December 2026)
 
 - [ ] **Subscribe to live LSE prices, then repeat the London paper tests.** Paper TWS leaves sells of London funds unfilled for minutes (`docs/ibkr-market-data.md`). The missing subscription is the likely cause, not a proven one. **Until then, paper results of London strategies do not count as a fair test before live trading.**
@@ -257,6 +273,11 @@ From running the live tests that place no orders on paper TWS: 47 of 65 passed.
 - [ ] **Slippage is counted only for fills of the session that is checked.** Fills of days on which Atlas was off are left out. T3.
 
 
+## Dashboard and stop entries (31 December 2026)
+
+- [ ] **The builder cannot name a price at which an entry is made.** A strategy written as code can (`entry_stop_price`, `docs/specs/stop-entries/spec.md`), a built one cannot, so breakout strategies cannot be built in the dashboard yet. T2.
+- [ ] **`entry_stop_limit_pct` and `plain_stop_reserve_pct` are not on the Settings page.** They stand in `config/config.yaml`. T3.
+
 ## Feature 5.4 — Kill Switch & Circuit Breakers (2026-09-23)
 
 ### T3: Consider for Future
@@ -358,8 +379,6 @@ From running the live tests that place no orders on paper TWS: 47 of 65 passed.
 
 ### T3: Consider for Future
 
-- [ ] `src/backtest/portfolio_simulator.py` / `_process_exits()` line ~1377 — **EFF-01**: `_extract_bar_data` called per-position per-bar (5 `df.iloc[bar_idx]` calls per position). With 20 positions and 50k bars, that's 5M pandas iloc calls. **Consider**: Precompute bar data once per (symbol, bar_idx) pair at the start of the exit loop and reuse the dict for all positions on that symbol.
-- [ ] `src/backtest/portfolio_simulator.py` / `_execute_simulation()` line ~1178 — **EFF-02**: Mark-to-market equity update uses `df["close"].iloc[bar_idx]` per position per bar instead of pre-extracted `_raw_close` numpy arrays already in the indicator cache. **Consider**: Index into `indicator_cache[symbol]["_raw_close"][bar_idx]` for O(1) access instead of pandas iloc.
 - [ ] `src/backtest/portfolio_simulator.py` / lines ~1234–1244 — **EFF-03**: Per-strategy metrics loop iterates the entire trade array once per strategy with string comparison. O(N×M) for N strategies × M trades. **Consider**: Single-pass grouping into a `{strategy_name: [indices]}` dict for O(M) total.
 - [ ] `src/backtest/portfolio_simulator.py` / lines 1060, 1099 — **EFF-04**: `import time` deferred inside `run()` and `_execute_simulation()` method bodies. `time` is stdlib with negligible import cost. **Consider**: Move to module-level imports for consistency with project style.
 - [ ] `src/backtest/portfolio_simulator.py` / `_compute_ranking_score()` line ~848 — **DEV-02**: Parameter type is `indicator_cache: dict[str, dict[str, NDArray]]` instead of design's `symbol_data: dict[str, pd.DataFrame]`. Intentional performance optimization (O(1) numpy lookup vs O(N) DataFrame extraction per bar). The design's own §3 mandates this pattern. **Consider**: Update design.md to align with the implemented signature.
@@ -398,3 +417,10 @@ From running the live tests that place no orders on paper TWS: 47 of 65 passed.
 - [ ] `src/data/historical/ingest.py` / Optional preprocessing for comma-formatted numbers and currency symbols.
 - [ ] `src/data/historical/ingest.py` / Progress logging for files with >10,000 rows.
 - [ ] `src/data/historical/ingest.py` / `--dry-run` flag for validation without Parquet write.
+
+## Stop entries (found 31 December 2026)
+
+- [ ] **A dry run never fills stop-losses and targets.** A position of a dry run closes only by a signal or a closing rule, so its results are better or worse than paper trading. It has been so since dry run was built (`src/execution/orders/execution.py`, `submit_entry()`).
+- [ ] **`strategy_signals` does not hold the level of a stop entry.** `order_audit.aux_price` does, but a refused entry has no order row. Add a column with the next schema version, after the dashboard's.
+- [ ] **On one morning, entries of daily and universe strategies reach the risk gate in no fixed order live.** If a limit of the whole account has room for one of them only, live and the backtest may choose differently (`tests/e2e/test_backtest_matches_live.py`).
+- [ ] **A weekly entry that IBKR refused is sent again on the next morning**, because nothing of it has filled. The backtest cannot know such refusals.

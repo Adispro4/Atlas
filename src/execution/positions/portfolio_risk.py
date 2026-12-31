@@ -29,12 +29,12 @@ from typing import TYPE_CHECKING
 
 from src.core.errors import PrecisionError
 from src.core.precision import to_execution_decimal
-from src.strategy.models import PortfolioTarget
 
 
 if TYPE_CHECKING:
     from src.core.config import SystemConfig
     from src.execution.orders.execution import VirtualLedger, VirtualPosition
+    from src.strategy.models import PortfolioTarget
 
 
 __all__: list[str] = [
@@ -743,12 +743,7 @@ class PortfolioRiskPolicy:
         The new ``PortfolioTarget`` undergoes Pydantic validation at
         construction, enforcing weight sum ≤ 1.0 + 1e-9.
         """
-        return PortfolioTarget(
-            positions=new_positions,
-            confidence=original.confidence,
-            metadata=original.metadata,
-            limit_prices=original.limit_prices,
-        )
+        return original.with_positions(new_positions)
 
     # ── Layer 5: Public validate() orchestrator ──────────────────────────
 

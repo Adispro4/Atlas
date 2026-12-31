@@ -40,6 +40,7 @@ _ORDERS = [
     "parent_id",
     "created_at",
     "last_updated_at",
+    "filled_qty",
 ]
 _TRADES = ["symbol", "trade_time", "side", "quantity", "fill_price", "commission", "exit_reason"]
 
@@ -95,6 +96,10 @@ class Account:
         self._add(
             self.audit, "order_audit", row | {"created_at": f"{created}+00:00", "last_updated_at": f"{updated}+00:00"}
         )
+
+    def entry(self, kind: str, created: str, filled: float, parent: int | None = None) -> None:
+        row = {"symbol": "KO", "order_type": kind, "quantity": 10.0, "filled_qty": filled, "parent_id": parent}
+        self._add(self.audit, "order_audit", row | {"created_at": f"{created}+00:00"})
 
     def trade(self, at: str, side: str, quantity: float, price: float, reason: str | None = None) -> None:
         row = {"symbol": "KO", "trade_time": f"{at}+00:00", "side": side, "quantity": quantity, "fill_price": price}
@@ -263,3 +268,23 @@ def test_a_position_of_half_size_is_known_as_such_on_the_first_day(
     (held,) = account.past(start=date(2026, 8, 5)).positions
 
     assert held.smaller == smaller
+
+
+def test_the_entries_that_waited_before_the_first_day_say_whether_they_filled(account: Account) -> None:
+    account.entry("STP LMT", "2026-07-27T12:00:00", 0.0)
+    account.entry("STP", "2026-07-28T12:00:00", 0.0, parent=0)
+    account.entry("STP LMT", "2026-07-29T12:00:00", 0.0)
+    account.entry("STP", "2026-07-29T12:05:00", 3.0)  # a part counts as filled
+    account.entry("STP LMT", "2026-07-29T12:10:00", 0.0)
+    account.entry("STP", "2026-07-30T12:00:00", 0.0, parent=7)  # a stop-loss
+    account.entry("LMT", "2026-07-30T12:00:00", 10.0)
+    account.entry("STP LMT", "2026-08-01T01:00:00", 0.0)  # still 31 July in New York
+    account.entry("STP LMT", "2026-08-03T12:00:00", 0.0)  # the first day itself is for the run
+    account.signal("2026-08-03T13:00:00")
+
+    assert account.past().stop_entries == {
+        date(2026, 7, 27): False,
+        date(2026, 7, 28): False,
+        date(2026, 7, 29): True,
+        date(2026, 7, 31): False,
+    }

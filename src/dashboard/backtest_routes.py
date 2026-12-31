@@ -632,6 +632,8 @@ def trades_part(
 def _order_words(order: Mapping[str, Any], currency: str) -> str:
     action = "Buy" if order["action"] == "BUY" else "Sell"
     text = f"{action} {count_words(order['quantity'])}"
+    if order.get("entry_stop_price") is not None:
+        text += f" from {money_words(order['entry_stop_price'], currency)}"
     if order["limit_price"] is not None:
         text += f", limit {money_words(order['limit_price'], currency)}"
     if order["refused"] is not None:

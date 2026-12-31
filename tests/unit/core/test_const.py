@@ -80,6 +80,7 @@ class TestDunderAll:
             "RANKING_VALID_LOOKBACK_KEYS",
             "RANKING_VALID_WEIGHT_KEYS",
             "RTH_MINUTES_PER_DAY",
+            "STOP_ENTRY_TYPES",
             "SYMBOL_PATTERN",
             "VALID_BAR_SIZES",
             "WORKING_ORDER_STATUSES",

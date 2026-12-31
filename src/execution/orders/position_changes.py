@@ -58,6 +58,8 @@ class PositionChange:
     timeframe: str
     bracket_policy: BracketPolicy
     limit_price: Decimal | None = None
+    entry_stop: Decimal | None = None
+    """The level that the price must reach before an entry fills, if there is one."""
     stop_price: Decimal | None = None
     target_price: Decimal | None = None
     allow_outside_rth: bool = False
@@ -454,7 +456,7 @@ class PositionChanger:
             (
                 abs(_signed_remaining(order))
                 for order in self._manager.working_orders(*change.key)
-                if order.action == closing and order.order_type == "STP"
+                if order.action == closing and order.order_type == "STP" and order.parent_id  # else a stop entry
             ),
             _ZERO,
         )

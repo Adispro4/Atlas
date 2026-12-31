@@ -293,6 +293,8 @@ def trade_settings(config: SystemConfig, *, kind: str, schedule: str, symbols: S
     data = config.data
     settings: dict[str, Any] = {
         "risk.entry_collar_pct": config.risk.entry_collar_pct,
+        "risk.entry_stop_limit_pct": config.risk.entry_stop_limit_pct,
+        "risk.plain_stop_reserve_pct": config.risk.plain_stop_reserve_pct,
         "data.max_daily_move_pct": {
             symbol: data.max_daily_move_pct_by_symbol.get(symbol, data.max_daily_move_pct) for symbol in sorted(symbols)
         },

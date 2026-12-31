@@ -238,6 +238,27 @@ def fills_of(row: checks.OrderFact, *, closed: bool = True, **values: Any) -> li
     return checks.order_findings([row], values.get("bars", {}), values.get("log", []), ZONE, closed=closed)
 
 
+@pytest.mark.parametrize(
+    ("action", "status", "bar", "found"),
+    [
+        ("BUY", "CANCELLED", (100, 99, 104.9), False),
+        ("BUY", "CANCELLED", (100, 99, 105), True),
+        ("BUY", "SUBMITTED", None, False),  # its prices are not stored yet
+        ("BUY", "REJECTED", (100, 99, 104.9), True),
+        ("SELL", "CANCELLED", (110, 105.1, 111), False),
+        ("SELL", "CANCELLED", (110, 104, 111), True),
+    ],
+)
+def test_an_entry_whose_level_was_not_reached_is_no_finding(
+    action: str, status: str, bar: tuple[float, float, float] | None, found: bool
+) -> None:
+    bars = {} if bar is None else {"AAPL": checks.DayBar(*bar)}
+    row = order(status, action=action, entry_stop=105.0, limit_price=None)
+    findings = fills_of(row, bars=bars)
+    assert bool(findings) is found
+    assert all("AAPL from 105" in finding.evidence[0] for finding in findings)
+
+
 def test_a_filled_order_and_a_dry_run_are_no_finding() -> None:
     assert fills_of(order("FILLED", filled=100.0)) == []
     assert fills_of(order("DRY_RUN_FILLED")) == []

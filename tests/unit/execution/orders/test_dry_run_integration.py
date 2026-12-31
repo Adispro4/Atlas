@@ -853,19 +853,17 @@ class TestDryRunAuditErrorGracefulDegradation:
         signal = _make_signal()
         contract = _make_equity_contract()
 
-        # Patch _get_audit_conn: first call succeeds (write-ahead Step 12),
-        # second call raises sqlite3.Error (dry run fill audit UPDATE).
+        # The database works until the orders are written (Step 12), and
+        # raises sqlite3.Error from the fill on (dry run fill audit UPDATE).
         original_get_conn = em._get_audit_conn
-        call_count = 0
 
-        def _failing_after_first() -> Any:
-            nonlocal call_count
-            call_count += 1
-            if call_count > 1:
+        def _failing_once_written() -> Any:
+            conn = original_get_conn()
+            if conn.execute("SELECT count(*) FROM order_audit").fetchone()[0]:
                 raise sqlite3.Error("forced test failure")
-            return original_get_conn()
+            return conn
 
-        em._get_audit_conn = _failing_after_first  # type: ignore[assignment]
+        em._get_audit_conn = _failing_once_written  # type: ignore[assignment]
 
         with caplog.at_level(logging.DEBUG, logger="src.execution"):
             result = asyncio.run(

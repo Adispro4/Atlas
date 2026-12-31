@@ -11,7 +11,6 @@ import numpy as np
 
 from src.core.precision import to_execution_decimal
 from src.indicators.core import atr as compute_atr
-from src.strategy.models import PortfolioTarget
 
 
 if TYPE_CHECKING:
@@ -21,6 +20,7 @@ if TYPE_CHECKING:
 
     from src.core.config import UniverseBracketOverrideConfig
     from src.strategy.base_universe import BaseUniverseStrategy
+    from src.strategy.models import PortfolioTarget
 
 
 __all__: list[str] = ["AtrBracket", "atr_bracket_of", "atr_bracket_prices", "within_universe"]
@@ -94,9 +94,4 @@ def within_universe(target: PortfolioTarget, symbols: Collection[str], name: str
     """The target without symbols that are not in the strategy's universe."""
     for symbol in target.positions.keys() - set(symbols):
         logger.warning("Filtered out-of-universe position %s from %s", symbol, name, extra=_DOMAIN)
-    return PortfolioTarget(
-        positions={symbol: weight for symbol, weight in target.positions.items() if symbol in symbols},
-        confidence=target.confidence,
-        metadata=target.metadata,
-        limit_prices=target.limit_prices,
-    )
+    return target.with_positions({symbol: weight for symbol, weight in target.positions.items() if symbol in symbols})

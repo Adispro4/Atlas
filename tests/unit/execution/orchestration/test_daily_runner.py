@@ -69,6 +69,10 @@ async def _sessions_held(entry_day: date) -> int:
     return (TODAY - entry_day).days
 
 
+def _execution(ledger: VirtualLedger) -> Any:
+    return MagicMock(ledger=ledger, **{"waiting_dry_run_entries.return_value": []})
+
+
 def _run(
     requests: Any,
     *strategies: Any,
@@ -78,12 +82,18 @@ def _run(
     london: Any = None,
     turns: MorningTurns | None = None,
     keeper: Any = None,
+    repeats: date | None = None,
 ) -> tuple[list[Any], MagicMock]:
     """Run one morning. Returns the calls to the strategies, and the state database."""
     morning = MagicMock(last_session=LAST_SESSION, market=US)
     morning.is_past_deadline.return_value = False
     morning.new_sessions.return_value = [LAST_SESSION]
     morning.new_sessions_of_other.side_effect = lambda _frequency, _day, calendar: [calendar.last_session]
+    if repeats is not None:
+        morning.is_due.return_value = False
+        morning.last_weekly_run.return_value = repeats
+        for calendar in (morning, london):
+            calendar.sessions_since.side_effect = lambda _day, of=calendar: [of.last_session]
     morning.can_retry.side_effect = [True] * (tries - 1) + [False]
     morning.deadline.return_value = datetime.now(UTC) + timedelta(minutes=20)
     morning.sessions_held = AsyncMock(side_effect=_sessions_held)
@@ -95,7 +105,7 @@ def _run(
         finder=MagicMock(),
         prices=MagicMock(),
         state_persistence=state,
-        ledger=ledger or VirtualLedger(),
+        execution_manager=_execution(ledger or VirtualLedger()),
         checker=BarChecker(DataConfig(), frozenset),
         notifier=notifier,
         turns=turns,
@@ -287,6 +297,33 @@ def test_other_symbols_come_with_the_last_session_of_their_own_market() -> None:
     state.record_run.assert_called_once_with("reader", TODAY)
 
 
+def _until(newest: date, *closes: float) -> list[dict[str, Any]]:
+    """100 bars that end on *newest*, the last of them with these *closes*."""
+    bars = _bars(100, newest=newest)
+    for bar, close in zip(bars[-len(closes) :], closes, strict=True):
+        bar.update(_bar(bar["timestamp"].date(), close))
+    return bars
+
+
+def test_a_repeated_weekly_run_shows_both_symbols_as_they_were_then() -> None:
+    """The weekly run was before the open of the 28th. The bars that came since are only checked."""
+    requests = _BySymbol(AAPL=[_until(LAST_SESSION, 101.0, 102.0)], VUAG=[_until(LAST_SESSION, 103.0, 104.0)])
+    strategy = _reader(("VUAG", LONDON))
+    calls, _state = _run(requests, strategy, london=_london(LAST_SESSION), repeats=LAST_SESSION)
+    ((_name, when, frame, price, _position),) = calls
+    assert (when.date(), price, len(frame)) == (date(2026, 12, 27), 101.0, 5 + EXTRA_BARS)
+    seen = strategy.others_seen["VUAG"]
+    assert (seen.index[-1].date(), seen["close"].iloc[-1], len(seen)) == (date(2026, 12, 27), 103.0, 5 + EXTRA_BARS)
+
+
+def test_a_repeated_weekly_run_is_skipped_after_a_jump_of_the_other_symbol() -> None:
+    requests = _BySymbol(AAPL=[_bars(100)], VUAG=[_until(LAST_SESSION, 50.0)])
+    calls, state = _run(requests, _reader(("VUAG", LONDON)), london=_london(LAST_SESSION), repeats=LAST_SESSION)
+    assert calls == []
+    reason = "daily bars to check: VUAG moved by -50% on 2026-12-28, and more than 25% may be wrong data"
+    state.history.record_signal.assert_called_once_with("reader", "missed", reason=reason, symbol="AAPL")
+
+
 def test_a_late_bar_or_calendar_of_another_symbol_is_waited_for() -> None:
     late = _bars(100, newest=LAST_SESSION - timedelta(days=3))
     requests = _BySymbol(AAPL=[_bars(100)], VUAG=[late, _bars(100)])
@@ -384,7 +421,7 @@ def test_find_instrument(answers: list[Any], found: bool) -> None:
         finder=InstrumentFinder(execution, requests, hours, PriceRules(execution.listing)),  # type: ignore[arg-type]
         prices=MagicMock(),
         state_persistence=MagicMock(),
-        ledger=VirtualLedger(),
+        execution_manager=_execution(VirtualLedger()),
         checker=MagicMock(),
     )
     with time_machine.travel("2026-12-29T14:00:00Z", tick=False):

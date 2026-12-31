@@ -17,7 +17,7 @@ from src.core.context import LiveContext
 from src.core.contracts import EquityContract
 from src.core.order_rules import US_STEPS, PriceSteps
 from src.core.request_ids import RequestIdDispenser
-from src.execution.orders.execution import ExecutionManager, VirtualPosition
+from src.execution.orders.execution import AuditedOrder, ExecutionManager, VirtualPosition
 from src.execution.orders.position_changes import PositionChange, PositionChanger, Protection
 from src.execution.orders.price_steps import PriceRules
 from src.execution.orders.risk import BracketPolicy, RiskGate
@@ -178,3 +178,22 @@ def test_an_exit_is_in_steps(tmp_path: Path, known: bool, limit: str) -> None:
     changer = PositionChanger(manager, None)
     asyncio.run(changer._send_exit(_change(), Decimal(-10), in_auction=False))
     assert manager.submit_exit.await_args.args[3] == Decimal(limit)
+
+
+@pytest.mark.parametrize(("parent", "sends"), [(None, True), (0, True), (7, False)])
+def test_only_a_stop_that_belongs_to_an_entry_protects_a_position(parent: int | None, sends: bool) -> None:
+    """A short stop entry that waits also sells with a STP order, but it closes nothing."""
+    manager = MagicMock(is_killed=False, is_dry_run=False)
+    manager.ledger.get_position.return_value.quantity = Decimal(10)
+    manager.working_orders.return_value = [
+        AuditedOrder(1, None, "trend", "VUAG", "SELL", 10, 0, "SUBMITTED", parent, None, 100.0, "STP", "1 day")
+    ]
+    manager.refusal.return_value = None
+    manager.submit_protection = AsyncMock(return_value=MagicMock(status="submitted"))
+    protection = Protection(stop=Decimal(100), target=Decimal(120), entry_order_id=1)
+
+    assert asyncio.run(PositionChanger(manager, None).protect(_change(), protection))
+
+    assert manager.submit_protection.await_count == int(sends)
+    if sends:
+        assert manager.submit_protection.await_args.args[2] == Decimal(10)

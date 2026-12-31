@@ -513,6 +513,7 @@ class CorrelationAnalyzer:
             commission_rate=cost_cfg.rate if cost_cfg else 0.005,
             commission_minimum=cost_cfg.minimum if cost_cfg else 1.0,
             commission_maximum_pct=cost_cfg.maximum_pct if cost_cfg else 0.5,
+            commission_model=cost_cfg.model if cost_cfg else "per_share",
         )
 
         # ── Step 7: Resolve strategy_dir ──────────────────────────────────

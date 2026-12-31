@@ -1104,11 +1104,19 @@ class StrategyDispatcher:
                 if self._equity_provider is not None:
                     self._capital_allocator.update_account_equity(await self._equity_provider.get_equity())
                 rate = self._rates.to_base(active.contract.symbol) if self._rates is not None else Decimal(1)
+                metadata, price = signal.metadata, to_execution_decimal(last_price)
+                if metadata.entry_stop_price is not None:
+                    price = self._execution_manager.entry_cost(
+                        active.contract.symbol,
+                        "BUY" if signal.signal > 0 else "SELL",
+                        metadata.entry_stop_price,
+                        metadata.limit_price,
+                    )
                 shares = shares_for_capital(
                     signal.signal,
                     to_execution_decimal(signal.capital_share or 0.0),
                     self._capital_allocator.get_capital_summary(active.name).allocated,
-                    to_execution_decimal(last_price) * rate,
+                    price * rate,
                     held=held,
                 )
                 if not shares and not held:

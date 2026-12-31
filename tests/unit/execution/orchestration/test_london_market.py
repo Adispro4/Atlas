@@ -104,7 +104,7 @@ def _runner(schedules: dict[str, Any]) -> DailyRunner:
         finder=MagicMock(),
         prices=MagicMock(),
         state_persistence=MagicMock(),
-        ledger=MagicMock(),
+        execution_manager=MagicMock(**{"waiting_dry_run_entries.return_value": []}),
         checker=MagicMock(),
     )
 

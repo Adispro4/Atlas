@@ -492,7 +492,7 @@ class IncidentKeeper:
         partly = {order.symbol for order in orders if order.filled < order.quantity}
         bars = self._bars(data, day, partly)
         findings += checks.order_findings(orders, bars, log, zone, closed=seen.closed)
-        if any(o.limit_price and o.symbol not in bars for o in orders if o.filled < o.quantity):
+        if any((o.limit_price or o.entry_stop) and o.symbol not in bars for o in orders if o.filled < o.quantity):
             notes.append("The prices of this day are not stored yet, so no distance to a limit is shown.")
         judged |= {checks.Check.START, checks.Check.SIGNAL_TO_ORDER, checks.Check.ORDER_TO_FILL}
         return findings
@@ -535,6 +535,7 @@ class IncidentKeeper:
                         order.limit_price,
                         None if order.text is None else scrub(reason_words(order.text)),
                         order.error_code,
+                        entry_stop=order.stop_price if order.waits_for_level else None,
                     )
         return signals, [orders[number] for number in sorted(orders)]
 

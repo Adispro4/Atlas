@@ -195,7 +195,7 @@ risk:
 **Research and the end**
 
 - [x] 11. `[sonnet]` Research downloads of London funds, costs per market, split and USD view in backtests. R17, R18, R25, R26. L10, L11. London trading days in the backtest come with task 8
-- [ ] 12. `[opus]` Full offline suite, rules, `docs/ibkr-market-data.md`, roadmap, review. P3 and P4 need sells that fill, so they wait for the LSE subscription that Adam deferred on 31 December (`docs/backlog.md`)
+- [x] 12. `[opus]` Full offline suite, rules, `docs/ibkr-market-data.md`, roadmap, review, and the five paper tests with US stocks (31 December). P3 and P4 need sells that fill, so they wait for the LSE subscription that Adam deferred on 31 December (`docs/backlog.md`)
 
 Nothing here goes on `claude/fix-live-path` before its paper tests have passed.
 

@@ -15,6 +15,7 @@ from dataclasses import dataclass, replace
 from datetime import date, datetime, timedelta
 from typing import TYPE_CHECKING
 
+from src.core.const import STOP_ENTRY_TYPES
 from src.core.markets import US
 from src.dashboard.log_lines import hide_account_numbers
 
@@ -128,6 +129,11 @@ class Order:
     def protects(self) -> bool:
         """A stop or target that belongs to an entry, not an order of its own."""
         return bool(self.parent_id)
+
+    @property
+    def waits_for_level(self) -> bool:
+        """An entry that becomes active only once the price has reached ``stop_price``."""
+        return not self.protects and self.kind in STOP_ENTRY_TYPES
 
 
 @dataclass(frozen=True)
@@ -286,8 +292,8 @@ def _order(row: Mapping[str, object]) -> Order | None:
         filled=_number(row["filled_qty"]) or 0.0,
         status=_text(row["status"]) or "UNKNOWN",
         parent_id=_whole(row["parent_id"]),
-        limit_price=_number(row["limit_price"]) if kind == "LMT" else None,
-        stop_price=_number(row["aux_price"]) if kind == "STP" else None,
+        limit_price=_number(row["limit_price"]) if kind in ("LMT", "STP LMT") else None,
+        stop_price=_number(row["aux_price"]) if kind in STOP_ENTRY_TYPES else None,
         average_price=average if average else None,
         error_code=_whole(row["error_code"]),
         text=_shown(row["rejection_reason"]),

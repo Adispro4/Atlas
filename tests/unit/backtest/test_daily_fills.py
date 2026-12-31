@@ -4,11 +4,16 @@ from __future__ import annotations
 
 from datetime import date
 from decimal import Decimal
+from typing import TYPE_CHECKING
 
 import pytest
 
 from src.backtest.daily_fills import CommissionRule, DayBar, FillRule
 from src.core.config import TransactionCostConfig
+
+
+if TYPE_CHECKING:
+    from src.core.entry_fills import EntryMoment
 
 
 RULE = FillRule(slippage_bps=10)  # 0.1%, or 0.10 at a price of 100
@@ -70,22 +75,31 @@ def test_stop(action: str, stop: str, price: str | None) -> None:
     assert RULE.stop(action, Decimal(stop), bar("100", "110", "90", "105")) == (price and Decimal(price))
 
 
+@pytest.mark.parametrize(("action", "stop", "price"), [("SELL", "101", "100.899"), ("BUY", "99", "99.099")])
+def test_the_open_does_not_count_for_a_stop_whose_entry_came_later(action: str, stop: str, price: str) -> None:
+    """A buy stop at 103 with a stop-loss at 101 fills after an open of 100, so the stop-loss does not fill at 100."""
+    assert RULE.stop(action, Decimal(stop), bar("100", "110", "90", "105"), entered="trigger") == Decimal(price)
+
+
 @pytest.mark.parametrize(
-    ("action", "target", "after_open", "price"),
+    ("action", "target", "entered", "price"),
     [
-        ("SELL", "110", False, None),
-        ("SELL", "109", False, "109"),
-        ("SELL", "99", False, "100"),  # opened beyond it, which is better
-        ("SELL", "109", True, None),  # the high may have come before the entry
-        ("SELL", "104", True, "104"),
-        ("BUY", "90", False, None),
-        ("BUY", "91", False, "91"),
-        ("BUY", "101", False, "100"),
-        ("BUY", "91", True, None),
+        ("SELL", "110", "open", None),
+        ("SELL", "109", "open", "109"),
+        ("SELL", "99", "open", "100"),  # opened beyond it, which is better
+        ("SELL", "109", "return", None),  # the high may have come before the entry
+        ("SELL", "104", "return", "104"),
+        ("BUY", "90", "open", None),
+        ("BUY", "91", "open", "91"),
+        ("BUY", "101", "open", "100"),
+        ("BUY", "91", "return", None),
+        ("SELL", "109", "trigger", "109"),  # the price rose to the entry first, then on to the target
+        ("SELL", "110", "trigger", None),
+        ("BUY", "91", "trigger", "91"),
     ],
 )
-def test_target(action: str, target: str, after_open: bool, price: str | None) -> None:
-    result = RULE.target(action, Decimal(target), bar("100", "110", "90", "105"), entered_after_open=after_open)
+def test_target(action: str, target: str, entered: EntryMoment, price: str | None) -> None:
+    result = RULE.target(action, Decimal(target), bar("100", "110", "90", "105"), entered=entered)
     assert result == (price and Decimal(price))
 
 

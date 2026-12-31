@@ -716,8 +716,21 @@ def _order(
         ({"order_type": "STP", "parent": 5, "stop": 90.0}, -1, 84.0, 85.0, 85.0),
         ({"order_type": "STP", "parent": 5, "stop": 110.0}, 1, 111.0, 105.0, 110.0),
         ({"order_type": "STP", "parent": 5, "stop": 110.0}, 1, 116.0, 115.0, 115.0),
+        ({"order_type": "STP LMT", "stop": 105.0}, 1, 105.2, 100.0, 105.0),
+        ({"order_type": "STP", "stop": 105.0}, 1, 107.0, 106.0, 106.0),
+        ({"order_type": "STP LMT", "stop": 95.0}, -1, 94.8, 100.0, 95.0),
     ],
-    ids=["buy at open", "sell at open", "stop of a long", "gap below", "stop of a short", "gap above"],
+    ids=[
+        "buy at open",
+        "sell at open",
+        "stop of a long",
+        "gap below",
+        "stop of a short",
+        "gap above",
+        "breakout",
+        "opens beyond it",
+        "breakdown",
+    ],
 )
 def test_a_fill_is_compared_with_the_price_of_the_backtest(
     tmp_path: Path,

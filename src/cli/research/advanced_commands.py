@@ -811,3 +811,5 @@ def _log_simulate_summary(result: Any) -> None:
         result.final_equity,
         extra=_DOMAIN,
     )
+    for assumption in result.assumptions:
+        logger.info("%s", assumption, extra=_DOMAIN)

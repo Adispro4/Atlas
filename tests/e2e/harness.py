@@ -220,6 +220,7 @@ class Atlas:
         stop: float = 90.0,
         goal: float = 120.0,
         price: float | None = None,
+        level: float | None = None,
         strategy: str = "trend",
         **options: Any,
     ) -> OrderResult:
@@ -232,7 +233,7 @@ class Atlas:
         await self.until(lambda: manager.is_strategy_registered(strategy), f"strategy {strategy} to start")
         return await manager.submit_signal(
             strategy_name=strategy,
-            signal=signal(target, stop=stop, goal=goal, price=price),
+            signal=signal(target, stop=stop, goal=goal, price=price, level=level),
             contract=manager.contract(symbol),
             last_price=last,
             bar_close_time=datetime.now(UTC),
@@ -534,12 +535,20 @@ def _release(name: str, tested: _Tested, config: SystemConfig) -> Release:
 
 
 def signal(
-    target: float, *, stop: float, goal: float, price: float | None = None, side: int | None = None
+    target: float,
+    *,
+    stop: float,
+    goal: float,
+    price: float | None = None,
+    level: float | None = None,
+    side: int | None = None,
 ) -> dict[str, Any]:
-    """A ``generate_signals`` result for a signed *target* position."""
+    """A ``generate_signals`` result for a signed *target* position, whose entry waits for *level* if there is one."""
     metadata: dict[str, Any] = {"stop_loss_price": float(stop), "take_profit_price": float(goal)}
     if price is not None:
         metadata["limit_price"] = float(price)
+    if level is not None:
+        metadata["entry_stop_price"] = float(level)
     direction = side if side is not None else (1 if target > 0 else -1)
     return {
         "signal": direction,

@@ -32,6 +32,8 @@ __all__: list[str] = [
     "atr",
     "bollinger_bands",
     "ema",
+    "highest",
+    "lowest",
     "macd",
     "obv",
     "rsi",
@@ -216,6 +218,90 @@ def sma(data: NDArray[np.float64], period: int) -> NDArray[np.float64]:
     if period < n:
         out[period:] = (cumsum[period:] - cumsum[:-period]) / period
 
+    return out
+
+
+def highest(data: NDArray[np.float64], period: int) -> NDArray[np.float64]:
+    """Compute the highest value of a rolling window.
+
+    The value at bar ``i`` covers bar ``i`` and the ``period - 1`` bars
+    before it, so it never uses a later bar.
+
+    Parameters
+    ----------
+    data : np.ndarray
+        1-D float64 input array, for example the highs.  Must not be modified.
+    period : int
+        Rolling window size.  Must be >= 1.
+
+    Returns
+    -------
+    np.ndarray
+        1-D float64 array of the same length as *data*.  The first
+        ``period - 1`` positions are ``np.nan``, as is every position whose
+        window holds a NaN.  All NaN if ``period > len(data)``.
+
+    Raises
+    ------
+    TypeError
+        If *period* is not a plain ``int`` (bool is explicitly rejected).
+    ValueError
+        If *period* < 1.
+
+    Examples
+    --------
+    >>> import numpy as np
+    >>> highest(np.array([1.0, 3.0, 2.0, 1.0]), period=2)
+    array([nan,  3.,  3.,  2.])
+    """
+    _validate_period(period, min_value=1, name="period")
+
+    out: NDArray[np.float64] = np.full_like(data, np.nan, dtype=np.float64)
+    if period <= len(data):
+        # np.max propagates NaN, so a NaN stays visible while it is in the window.
+        out[period - 1 :] = np.max(np.lib.stride_tricks.sliding_window_view(data, period), axis=1)
+    return out
+
+
+def lowest(data: NDArray[np.float64], period: int) -> NDArray[np.float64]:
+    """Compute the lowest value of a rolling window.
+
+    The value at bar ``i`` covers bar ``i`` and the ``period - 1`` bars
+    before it, so it never uses a later bar.
+
+    Parameters
+    ----------
+    data : np.ndarray
+        1-D float64 input array, for example the lows.  Must not be modified.
+    period : int
+        Rolling window size.  Must be >= 1.
+
+    Returns
+    -------
+    np.ndarray
+        1-D float64 array of the same length as *data*.  The first
+        ``period - 1`` positions are ``np.nan``, as is every position whose
+        window holds a NaN.  All NaN if ``period > len(data)``.
+
+    Raises
+    ------
+    TypeError
+        If *period* is not a plain ``int`` (bool is explicitly rejected).
+    ValueError
+        If *period* < 1.
+
+    Examples
+    --------
+    >>> import numpy as np
+    >>> lowest(np.array([3.0, 1.0, 2.0, 3.0]), period=2)
+    array([nan,  1.,  1.,  2.])
+    """
+    _validate_period(period, min_value=1, name="period")
+
+    out: NDArray[np.float64] = np.full_like(data, np.nan, dtype=np.float64)
+    if period <= len(data):
+        # np.min propagates NaN, so a NaN stays visible while it is in the window.
+        out[period - 1 :] = np.min(np.lib.stride_tricks.sliding_window_view(data, period), axis=1)
     return out
 
 

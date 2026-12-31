@@ -270,7 +270,13 @@ def _order_view(dashboard: Dashboard, order: Order, currency: str, market: Marke
         role = f"Closes. {cause_words(order.exit_reason)}"
     else:
         role = "Entry"
-    price = order.limit_price if order.limit_price is not None else order.stop_price
+    price = "at the market price"
+    if order.waits_for_level and order.stop_price is not None:
+        price = f"from {money(order.stop_price, currency)}"
+        if order.limit_price is not None:
+            price += f", at {money(order.limit_price, currency)} at worst"
+    elif (own := order.limit_price if order.limit_price is not None else order.stop_price) is not None:
+        price = money(own, currency)
     error = None
     if order.text:
         number = f"Error {order.error_code}: " if order.error_code else ""
@@ -280,7 +286,7 @@ def _order_view(dashboard: Dashboard, order: Order, currency: str, market: Marke
         "role": role,
         "what": f"{order.action.capitalize()} {shares(order.quantity)} {order.symbol}",
         "kind": kind_words(order),
-        "price": money(price, currency) if price is not None else "at the market price",
+        "price": price,
         "state": order_state(order, currency, market, now)[0],
         "created": local(order.created, order.symbol),
         "updated": local(order.updated, order.symbol),

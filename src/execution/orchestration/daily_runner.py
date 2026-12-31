@@ -4,6 +4,10 @@ Each one sees daily bars up to the last completed session, so it decides on
 that session's close, and its orders go into the day's opening auction.
 A symbol that it only reads may trade in another market. Then that market's
 last completed session counts.
+
+An entry of a weekly strategy that waits for a level is a day order. Until it
+fills, it is sent again on each morning up to the next weekly run, by asking
+the strategy again on the same bars.
 """
 
 from __future__ import annotations
@@ -11,6 +15,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import logging
+from datetime import time
 from typing import TYPE_CHECKING
 
 from src.core.alerts import alert
@@ -20,6 +25,7 @@ from src.core.errors import IBKRError
 from src.core.position_sizes import PositionSizes
 from src.core.waiting import sleep_or_stop
 from src.execution.orchestration import schedule as schedule_module
+from src.execution.orchestration.dry_run_entries import settle_dry_run_entries
 from src.execution.orchestration.instruments import OtherSymbol
 from src.strategy.models import PositionView
 
@@ -40,7 +46,7 @@ if TYPE_CHECKING:
     from src.execution.orchestration.instruments import Instrument, InstrumentFinder
     from src.execution.orchestration.schedule import MorningSchedule
     from src.execution.orchestration.turns import MorningTurns
-    from src.execution.orders.execution import VirtualLedger
+    from src.execution.orders.execution import ExecutionManager
     from src.execution.orders.prices import PriceBook
     from src.execution.state.state import StatePersistence
 
@@ -67,7 +73,7 @@ class DailyRunner:
         finder: InstrumentFinder,
         prices: PriceBook,
         state_persistence: StatePersistence,
-        ledger: VirtualLedger,
+        execution_manager: ExecutionManager,
         checker: BarChecker,
         notifier: NotifierProtocol | None = None,
         calendars: Mapping[str, MorningSchedule] | None = None,
@@ -84,7 +90,8 @@ class DailyRunner:
         self._finder = finder
         self._prices = prices
         self._state = state_persistence
-        self._ledger = ledger
+        self._execution = execution_manager
+        self._ledger = execution_manager.ledger
         self._checker = checker
         self._notifier = notifier
         self._turns = turns
@@ -143,7 +150,8 @@ class DailyRunner:
 
         day: date | None = None
         while (day := await schedule.next_run(day, already_ran, *stop)) is not None:
-            today = due(day)
+            await settle_dry_run_entries(self._execution, self._requests, schedule, day)
+            today = [*due(day), *self._to_send_again(schedule, strategies, day)]
             if self._turns is not None:
                 self._turns.only("single", strategies)
                 for strategy in strategies.values():
@@ -151,6 +159,24 @@ class DailyRunner:
                     if instrument is not None and instrument.market is schedule.market and strategy not in today:
                         self._turns.finished(strategy.name, day)
             await self._run_morning(schedule, day, today, dispatch, *stop)
+
+    def _to_send_again(
+        self, schedule: MorningSchedule, strategies: Mapping[str, _ActiveStrategy], day: date
+    ) -> list[_ActiveStrategy]:
+        """Weekly strategies that are not due on *day* and whose entry still waits for its level."""
+        weekly_run = schedule.last_weekly_run(day)
+        if weekly_run is None or schedule.is_due("weekly", day):
+            return []
+        since = schedule.market.at(weekly_run, time())
+        return [
+            strategy
+            for strategy in strategies.values()
+            if strategy.instrument is not None
+            and strategy.instrument.market is schedule.market
+            and strategy.instrument.schedule == "weekly"
+            and not self._ledger.get_position(strategy.name, strategy.instrument.symbol).quantity
+            and self._execution.is_unfilled_stop_entry(strategy.name, strategy.instrument.symbol, since)
+        ]
 
     async def _run_morning(
         self,
@@ -204,7 +230,7 @@ class DailyRunner:
     ) -> dict[str, pd.DataFrame] | str:
         """The bars of what the strategy trades and then of what it reads, or why they are not complete yet."""
         assert strategy.instrument is not None
-        wanted = strategy.min_warmup_bars + EXTRA_BARS
+        repeated = _repeated_run(schedule, strategy, day)
         found: dict[str, pd.DataFrame] = {}
         own = OtherSymbol(strategy.instrument.model, strategy.instrument.market)
         for item in (own, *strategy.instrument.others):
@@ -216,6 +242,9 @@ class DailyRunner:
                 except (IBKRError, TimeoutError) as exc:
                     logger.warning("No calendar of %s yet: %s", item.market.city, exc or "no answer", extra=_DOMAIN)
                     return f"IBKR sent no trading calendar of {item.market.city}"
+            wanted = strategy.min_warmup_bars + EXTRA_BARS
+            if repeated is not None:
+                wanted += len(calendar.sessions_since(repeated))
             bars = await self._completed_bars(item.model, calendar.last_session, wanted, day, fetched)
             if bars is None:
                 of_symbol = "" if item is own else f" of {item.model.symbol}"
@@ -257,17 +286,30 @@ class DailyRunner:
         """Check the *bars* of each symbol and call the strategy."""
         assert strategy.instrument is not None
         symbol, frequency = strategy.instrument.symbol, strategy.instrument.schedule
+        usable = {name: usable_bars(of_symbol) for name, of_symbol in bars.items()}
+        newest, newest_close = usable[symbol].index[-1].to_pydatetime(), float(usable[symbol]["close"].iloc[-1])
+        repeated = _repeated_run(schedule, strategy, day)
+        if repeated is not None:
+            usable = {
+                name: of_symbol[[stamp.date() < repeated for stamp in of_symbol.index]]
+                for name, of_symbol in usable.items()
+            }
         count = strategy.min_warmup_bars + EXTRA_BARS
-        frames = {name: usable_bars(of_symbol).iloc[-count:] for name, of_symbol in bars.items()}
+        frames = {name: of_symbol.iloc[-count:] for name, of_symbol in usable.items()}
         frame = frames.pop(symbol)
         if len(frame) < strategy.min_warmup_bars:
             reason = f"it needs {strategy.min_warmup_bars} daily bars and IBKR has {len(frame)}"
             await self._give_up(day, [strategy], reason)
             return
-        findings = self._checker.findings(symbol, bars[symbol], schedule.new_sessions(frequency, day))
+        sessions = schedule.new_sessions(frequency, day) if repeated is None else schedule.sessions_since(repeated)
+        findings = self._checker.findings(symbol, bars[symbol], sessions)
         for other in strategy.instrument.others:
             calendar = schedule if other.market is schedule.market else self._calendars[other.market.name]
-            sessions = schedule.new_sessions_of_other(frequency, day, calendar)
+            sessions = (
+                schedule.new_sessions_of_other(frequency, day, calendar)
+                if repeated is None
+                else calendar.sessions_since(repeated)
+            )
             findings += self._checker.findings(other.model.symbol, bars[other.model.symbol], sessions)
         if findings:
             await self._give_up(day, [strategy], describe(findings))
@@ -281,7 +323,7 @@ class DailyRunner:
         if self._drift is not None:
             await self._drift.catch_up(strategy.name)
         when, close = frame.index[-1].to_pydatetime(), float(frame["close"].iloc[-1])
-        self._prices.update_close(symbol, close, when)
+        self._prices.update_close(symbol, newest_close, newest)
         strategy.bars_delivered = max(strategy.bars_delivered, len(frame))
         await dispatch(strategy, when, frame, close, position, frames)
         self._state.record_run(strategy.name, day)
@@ -314,3 +356,10 @@ class DailyRunner:
             if self._notifier is not None:
                 with contextlib.suppress(OSError, RuntimeError, TypeError, AttributeError):
                     await self._notifier.send_alert("CRITICAL", "strategy_skipped", message, strategy.name)
+
+
+def _repeated_run(schedule: MorningSchedule, strategy: _ActiveStrategy, day: date) -> date | None:
+    """The day of the weekly run whose entry is sent again on *day*, or ``None`` if the strategy is due itself."""
+    if strategy.instrument is None or schedule.is_due(strategy.instrument.schedule, day):
+        return None
+    return schedule.last_weekly_run(day)

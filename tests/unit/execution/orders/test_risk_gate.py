@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from typing import Any
@@ -898,3 +899,55 @@ class TestGate5TruncatedToZeroSafetyNet:
         assert result.outcome == "truncated"
         assert result.gate_number == 5
         assert result.final_quantity == Decimal("2")
+
+
+# ══════════════════════════════════════════════════════════════════════════════
+# Stop entries
+# ══════════════════════════════════════════════════════════════════════════════
+
+
+def _waiting(
+    order_type: str, action: str, level: float, limit: float | None, *, parent: int | None = 0
+) -> AuditedOrder:
+    return replace(_working(action, 10, parent=parent), order_type=order_type, aux_price=level, limit_price=limit)
+
+
+class _LowPrice:
+    """The market is far below the level, which must not lower what a waiting entry counts for."""
+
+    def get_last_price(self, symbol: str) -> Decimal:
+        return Decimal(100)
+
+
+@pytest.mark.parametrize(
+    ("order", "value"),
+    [
+        (_waiting("STP LMT", "BUY", 150, 153), "1530"),
+        (_waiting("STP", "BUY", 150, None), "1575"),  # the level and 5% reserve
+        (_waiting("STP", "SELL", 150, None), "1500"),
+        (_waiting("STP LMT", "SELL", 150, 147), "1500"),
+    ],
+)
+def test_what_a_waiting_stop_entry_counts_for(order: AuditedOrder, value: str) -> None:
+    gate = _make_gate(price_provider=_LowPrice())
+    assert gate.pending_exposure([order], None) == {("test_strat", "AAPL"): Decimal(value)}
+
+
+def test_a_stop_loss_of_an_entry_adds_nothing() -> None:
+    stop_loss = _waiting("STP", "SELL", 145, None, parent=1)
+    assert _make_gate().pending_exposure([stop_loss], None) == {}
+
+
+@pytest.mark.parametrize(("limit", "cost"), [("153", "153"), (None, "157.5")])
+def test_gate_5_sizes_a_stop_entry_by_what_it_can_cost(limit: str | None, cost: str) -> None:
+    gate = _make_gate(max_position_size=1530, entry_stop_limit_pct=2.0 if limit else None)
+    result = gate.evaluate(
+        **_base_kwargs(
+            quantity=Decimal(20),
+            last_price=Decimal(100),
+            limit_price=None if limit is None else Decimal(limit),
+            entry_stop=Decimal(150),
+        )
+    )
+    assert (result.outcome, result.gate_number) == ("truncated", 5)
+    assert result.final_quantity == Decimal(1530) / Decimal(cost)

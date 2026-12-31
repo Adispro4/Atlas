@@ -1787,21 +1787,21 @@ class TestIsNanOrInf:
         assert _is_nan_or_inf("hello") is False
 
 
-class TestBarSizeToHours:
-    """Direct tests for the _bar_size_to_hours helper."""
+class TestBarSizeToMinutes:
+    """Direct tests for the _bar_size_to_minutes helper."""
 
     def test_known_bar_sizes(self) -> None:
-        from src.backtest.sensitivity import _bar_size_to_hours
+        from src.backtest.sensitivity import _bar_size_to_minutes
 
-        assert _bar_size_to_hours("1 min") == pytest.approx(1.0 / 60.0)
-        assert _bar_size_to_hours("5 mins") == pytest.approx(5.0 / 60.0)
-        assert _bar_size_to_hours("1 hour") == pytest.approx(1.0)
-        assert _bar_size_to_hours("1 day") == pytest.approx(6.5)
+        assert _bar_size_to_minutes("1 min") == pytest.approx(1.0)
+        assert _bar_size_to_minutes("5 mins") == pytest.approx(5.0)
+        assert _bar_size_to_minutes("1 hour") == pytest.approx(60.0)
+        assert _bar_size_to_minutes("1 day") == pytest.approx(390.0)
 
     def test_unknown_bar_size_returns_default(self) -> None:
-        from src.backtest.sensitivity import _bar_size_to_hours
+        from src.backtest.sensitivity import _bar_size_to_minutes
 
-        assert _bar_size_to_hours("unknown") == pytest.approx(1.0)
+        assert _bar_size_to_minutes("unknown") == pytest.approx(5.0)
 
 
 class TestComputeStabilityEdgeCases:

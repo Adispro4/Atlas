@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import sqlite3
 import tempfile
+from decimal import Decimal
 from pathlib import Path
 from typing import Any
 from unittest.mock import MagicMock
@@ -12,6 +13,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
+from src.backtest.daily_fills import CommissionRule
 from src.backtest.portfolio_simulator import (
     ExitLimitConfig,
     ExitStopConfig,
@@ -27,6 +29,7 @@ from src.backtest.portfolio_simulator import (
     compute_stop_price,
     compute_target_price,
 )
+from src.core.config import TransactionCostConfig
 from src.core.errors import SimulationError
 
 
@@ -70,6 +73,8 @@ def _make_simulator(
 
     mock_config = MagicMock()
     mock_config.backtest.default_slippage_bps = 2
+    mock_config.backtest.end_of_data_haircut_pct = 0.0
+    mock_config.backtest.short_borrow_pct = 1.0
     mock_config.backtest.transaction_costs = {}
     return PortfolioSimulator(
         parquet_store=mock_store,
@@ -1465,7 +1470,7 @@ class TestEvaluateExitConditions:
     """Tests for PortfolioSimulator._evaluate_exit_conditions."""
 
     def test_stop_loss_triggers_long(self) -> None:
-        """Stop triggers for LONG when low <= stop_price → fills at stop price."""
+        """Stop triggers for LONG when low <= stop_price → fills at stop price less 2 bps slippage."""
         pos = _make_open_position(side="LONG", stop_price=95.0)
         bar = _make_bar_data(low=94.0)  # low breaches stop
         config = _make_sma_cross_config()
@@ -1479,7 +1484,7 @@ class TestEvaluateExitConditions:
         )
         assert triggered is True
         assert exit_type == "stop"
-        assert exit_price == 95.0  # Fills at stop price, not at low
+        assert exit_price == 94.981  # 95 * (1 - 0.0002), not the low
 
     def test_stop_loss_triggers_short(self) -> None:
         """Stop triggers for SHORT when high >= stop_price (Req 15.3)."""
@@ -1496,7 +1501,7 @@ class TestEvaluateExitConditions:
         )
         assert triggered is True
         assert exit_type == "stop"
-        assert exit_price == 105.0
+        assert exit_price == 105.021  # 105 * (1 + 0.0002)
 
     def test_target_triggers_long(self) -> None:
         """Target triggers for LONG when high >= target_price."""
@@ -1579,10 +1584,10 @@ class TestEvaluateExitConditions:
         )
         assert triggered is True
         assert exit_type == "stop"  # Stop has higher priority
-        assert exit_price == 95.0
+        assert exit_price == 94.981  # 95 * (1 - 0.0002)
 
-    def test_gap_through_fills_at_stop_price(self) -> None:
-        """Gap-through: bar opens beyond stop → fills at stop price, not gap open (EC-6, Req 8.8)."""
+    def test_gap_through_fills_at_open(self) -> None:
+        """Gap-through: bar opens beyond stop → fills at the open (stop-entries R18, replaces EC-6)."""
         pos = _make_open_position(side="LONG", stop_price=95.0)
         # Bar opens at 90 (gapped through the stop)
         bar = _make_bar_data(open_=90.0, low=89.0, high=92.0, close=91.0)
@@ -1597,7 +1602,7 @@ class TestEvaluateExitConditions:
         )
         assert triggered is True
         assert exit_type == "stop"
-        assert exit_price == 95.0  # Fills at stop, not at gap open 90
+        assert exit_price == 89.982  # 90 * (1 - 0.0002), the open, not the stop of 95
 
     def test_no_exit_conditions_returns_false(self) -> None:
         """No stop, target, or exit_rule → position held (Req 8.7)."""
@@ -2038,13 +2043,15 @@ class TestProperty3EquityInvariant:
         - slippage_bps=0, per_share commission $0.01/share
         - max_position_pct=50 → qty=50 shares
 
+        Bar 7 opens at 93, beyond the stop of 95, so the exit is at 93.
+
         Entry: fill_price=100.0, entry_commission=50*0.01=$0.50
                notional = 50*100 + 0.50 = 5000.50, cash_after = 10000 - 5000.50 = 4999.50
-        Exit:  exit_price=95.0 (stop), exit_commission=$0.50
-               raw_pnl = (95-100)*50 = -250, total_commission = 1.00
-               pnl = -250 - 1.00 = -251.0
-               cash_recovery = pnl + qty*entry + entry_comm = -251 + 5000 + 0.50 = 4749.50
-               cash_after_exit = 4999.50 + 4749.50 = 9749.0
+        Exit:  exit_price=93.0 (open), exit_commission=$0.50
+               raw_pnl = (93-100)*50 = -350, total_commission = 1.00
+               pnl = -350 - 1.00 = -351.0
+               cash_recovery = pnl + qty*entry + entry_comm = -351 + 5000 + 0.50 = 4649.50
+               cash_after_exit = 4999.50 + 4649.50 = 9649.0
 
         Before the BUG-01 fix, exit_commission was double-subtracted, giving
         cash_after_exit=9748.50 (off by $0.50 = exit_commission).
@@ -2076,6 +2083,8 @@ class TestProperty3EquityInvariant:
 
         mock_config = MagicMock()
         mock_config.backtest.default_slippage_bps = 0
+        mock_config.backtest.end_of_data_haircut_pct = 0.0
+        mock_config.backtest.short_borrow_pct = 1.0
         mock_config.backtest.transaction_costs = {"stk": mock_tc}
 
         sim = PortfolioSimulator(
@@ -2116,9 +2125,9 @@ class TestProperty3EquityInvariant:
                 9_999.50,  # bar 4: entry, cash=4999.50 + mtm=50*100=5000
                 10_149.50,  # bar 5: cash=4999.50 + mtm=50*103=5150
                 10_299.50,  # bar 6: cash=4999.50 + mtm=50*106=5300
-                9_749.0,  # bar 7: stop exit, cash=9749, no positions
-                9_749.0,  # bar 8: flat
-                9_749.0,  # bar 9: flat
+                9_649.0,  # bar 7: stop exit at the open, cash=9649, no positions
+                9_649.0,  # bar 8: flat
+                9_649.0,  # bar 9: flat
             ],
             dtype=np.float64,
         )
@@ -2130,10 +2139,10 @@ class TestProperty3EquityInvariant:
         )
 
         # ── Verify final equity ──
-        np.testing.assert_allclose(result.final_equity, 9_749.0, rtol=1e-10)
+        np.testing.assert_allclose(result.final_equity, 9_649.0, rtol=1e-10)
 
         # ── Verify trade PnL matches hand-calculation ──
-        np.testing.assert_allclose(float(trade["pnl"]), -251.0, rtol=1e-10)
+        np.testing.assert_allclose(float(trade["pnl"]), -351.0, rtol=1e-10)
         np.testing.assert_allclose(float(trade["commission"]), 1.0, rtol=1e-10)
 
 
@@ -2174,7 +2183,7 @@ class TestProperty16TradeRecordInvariants:
         result = sim.run(config, ["AAPL"], "5 mins", initial_capital=100_000.0)
         for trade in result.trade_records_list:
             assert int(trade["entry_bar"]) >= 0
-            assert int(trade["entry_bar"]) < int(trade["exit_bar"])
+            assert int(trade["entry_bar"]) <= int(trade["exit_bar"])
             assert float(trade["entry_price"]) > 0
             assert float(trade["exit_price"]) > 0
             assert float(trade["quantity"]) > 0
@@ -2572,9 +2581,7 @@ class TestBasisPointsCommissionModel:
     """
 
     def test_basis_points_formula_correctness(self) -> None:
-        """Direct test of _compute_commission_from_model with basis_points."""
-        from src.backtest.portfolio_simulator import _compute_commission_from_model
-
+        """The simulator's commission with basis_points."""
         quantity = 100.0
         price = 50.0
         notional = quantity * price  # 5000.0
@@ -2582,14 +2589,8 @@ class TestBasisPointsCommissionModel:
         minimum = 0.0
         maximum_pct = 100.0
 
-        commission = _compute_commission_from_model(
-            model="basis_points",
-            rate=rate,
-            minimum=minimum,
-            maximum_pct=maximum_pct,
-            quantity=quantity,
-            price=price,
-        )
+        config = TransactionCostConfig(model="basis_points", rate=rate, minimum=minimum, maximum_pct=maximum_pct)
+        commission = float(CommissionRule(config).commission(Decimal(int(quantity)), Decimal(int(price))))
 
         # Expected: notional * rate / 10_000 = 5000 * 2 / 10_000 = 1.0
         expected = notional * rate / 10_000.0
@@ -2599,15 +2600,7 @@ class TestBasisPointsCommissionModel:
 
     def test_basis_points_with_minimum_floor(self) -> None:
         """basis_points commission respects minimum floor."""
-        from src.backtest.portfolio_simulator import _compute_commission_from_model
-
-        commission = _compute_commission_from_model(
-            model="basis_points",
-            rate=0.1,  # tiny rate
-            minimum=5.0,  # $5 minimum
-            maximum_pct=100.0,
-            quantity=10.0,
-            price=10.0,
-        )
+        config = TransactionCostConfig(model="basis_points", rate=0.1, minimum=5.0, maximum_pct=100.0)
+        commission = float(CommissionRule(config).commission(Decimal(10), Decimal(10)))
         # notional=100, raw = 100 * 0.1 / 10_000 = 0.001, floor=$5
         assert commission == pytest.approx(5.0)

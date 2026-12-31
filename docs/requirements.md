@@ -56,6 +56,8 @@ risk:
   initial_equity: 100000.0
   price_cap_pct: 0.5  # Max deviation of entry limit from market (0.1-5.0%)
   entry_collar_pct: 2.0  # Worst entry price for orders before the open, relative to the last close
+  entry_stop_limit_pct: 2.0  # Entries that wait for a price: how far beyond it they may pay. null: the prices of the strategy only
+  plain_stop_reserve_pct: 5.0  # Such entries without a price limit: set aside for a gap
   liquidation_limit_steps_pct: [1.0, 3.0, 5.0]  # Kill switch: distance through the latest price (1-5 steps, 0.1-20.0%)
 
 capital:

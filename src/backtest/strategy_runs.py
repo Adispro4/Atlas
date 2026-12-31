@@ -6,6 +6,7 @@ The tables are in ``strategy_registry.sqlite``. Section 5b of
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 import logging
@@ -132,7 +133,7 @@ CREATE TABLE IF NOT EXISTS backtest_signals (
 CREATE TABLE IF NOT EXISTS backtest_orders (
     run_id TEXT, signal_number INTEGER, number INTEGER, action TEXT, order_type TEXT, good_for TEXT,
     quantity REAL, limit_price REAL, stop_price REAL, target_price REAL, exit_reason TEXT, refused TEXT,
-    filled_quantity REAL, fill_price REAL, PRIMARY KEY (run_id, signal_number, number)
+    filled_quantity REAL, fill_price REAL, entry_stop_price REAL, PRIMARY KEY (run_id, signal_number, number)
 );
 CREATE TABLE IF NOT EXISTS backtest_positions (
     run_id TEXT, strategy TEXT, symbol TEXT, quantity REAL, entry_price REAL,
@@ -283,6 +284,10 @@ class RunStore:
         database.parent.mkdir(parents=True, exist_ok=True)
         with closing(self._connect()) as connection:
             connection.executescript(_TABLES)
+            columns = {row[1] for row in connection.execute("PRAGMA table_info(backtest_orders)")}
+            if "entry_stop_price" not in columns:  # a database from before stop entries
+                with contextlib.suppress(sqlite3.OperationalError):  # another process has just added it
+                    connection.execute("ALTER TABLE backtest_orders ADD COLUMN entry_stop_price REAL")
 
     def begin(self, request: StrategyBacktestRequest, settings: dict[str, Any], release_id: str | None = None) -> str:
         """Save a new run as running and return its ID."""
@@ -620,8 +625,8 @@ class Repeat:
     changed_prices: list[str]
     """Symbols whose stored prices are no longer those of the run."""
     same_days: bool
-    new_collar: bool
-    """Whether the limit for entries at the open has changed."""
+    new_entry_limits: bool
+    """Whether a limit on the price of entries has changed."""
 
 
 def repeat(run_id: str, config: SystemConfig) -> Repeat:
@@ -660,6 +665,7 @@ def repeat(run_id: str, config: SystemConfig) -> Repeat:
     rates = stored_rates(config)
     plan = plan_run(request, then, lambda run: forms[run.name].source)
     tables, metrics = result_rows(plan, trade_plan(plan, then, rates))
+    limits_then, limits_today = json.loads(run["settings"])["risk"], then.risk.model_dump(mode="json")
     return Repeat(
         saved=saved,
         today={table: tables[table] for table in saved},
@@ -667,7 +673,7 @@ def repeat(run_id: str, config: SystemConfig) -> Repeat:
         metrics=json.loads(metrics),
         changed_prices=[s for s, data in plan.symbols.items() if _data_hash(data) != data_hashes.get(s)],
         same_days=plan.first_day == request.start and plan.days[-1] == request.end,
-        new_collar=then.risk.entry_collar_pct != json.loads(run["settings"])["risk"]["entry_collar_pct"],
+        new_entry_limits=any(limits_then.get(name) != limits_today[name] for name in _ENTRY_LIMITS),
     )
 
 
@@ -682,17 +688,20 @@ def repeat_run(run_id: str, strategy: str, config: SystemConfig) -> str | None:
         of = f" of {', '.join(again.changed_prices)}" if again.changed_prices else ""
         msg = f"the stored prices{of} have changed since run {run_id}"
         raise StrategyBacktestError(msg)
-    if again.new_collar:
+    if again.new_entry_limits:
         # A new limit moves the price of every entry. What counts is whether that changes a fill.
         for row in [*again.saved["backtest_orders"], *again.today["backtest_orders"]]:
             del row["limit_price"]
+            if row["order_type"] == "STP":
+                row["order_type"] = "STP LMT"
     return _first_difference(again.saved, again.today, strategy)
 
 
 def _settings_of(saved: dict[str, Any], config: SystemConfig) -> SystemConfig:
     """The settings of a run, with today's values of those that belong to the form of a strategy."""
     today = config.model_dump(mode="json")
-    saved["risk"]["entry_collar_pct"] = today["risk"]["entry_collar_pct"]
+    for name in (*_ENTRY_LIMITS, "plain_stop_reserve_pct"):
+        saved["risk"][name] = today["risk"][name]
     for name in ("weekly_rebalance_day", "min_fresh_data_pct"):
         saved["execution"][name] = today["execution"][name]
     saved["data"] = today["data"]
@@ -713,6 +722,7 @@ def _first_difference(
     return None
 
 
+_ENTRY_LIMITS = ("entry_collar_pct", "entry_stop_limit_pct")
 _COMPARED = ("signal", "order", "trade", "daily value")
 
 
@@ -1219,6 +1229,7 @@ def result_rows(plan: RunPlan, result: StrategyBacktestResult) -> tuple[dict[str
                     "refused": order.refused,
                     "filled_quantity": float(order.filled_quantity),
                     "fill_price": _float(order.fill_price),
+                    "entry_stop_price": _float(order.entry_stop),
                 }
             )
     return tables, metrics("")

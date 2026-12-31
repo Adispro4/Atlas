@@ -230,6 +230,8 @@ class OrderFact:
     text: str | None = None
     """What IBKR or Atlas noted about it."""
     error_code: int | None = None
+    entry_stop: float | None = None
+    """The price that it waits for, if it is an entry that does."""
 
 
 @dataclass(frozen=True)
@@ -570,7 +572,10 @@ def order_findings(
     *,
     closed: bool,
 ) -> list[Finding]:
-    """An order fills completely. A working one is judged once the session of the day is over."""
+    """An order fills completely. A working one is judged once the session of the day is over.
+
+    An entry that waits for a level may stay unfilled. It is judged only if the day's prices reached the level.
+    """
     found = []
     for order in orders:
         if order.status in _DRY_RUN or order.filled >= order.quantity or order.status == "FILLED":
@@ -578,6 +583,11 @@ def order_findings(
         refused = order.status in _GONE_STATES
         if not closed and not (order.status == "REJECTED" or order.status in _UNSENT_STATES):
             continue
+        bar = bars.get(order.symbol)
+        if order.entry_stop is not None and not order.filled and order.status not in ("REJECTED", *_UNSENT_STATES):
+            buy = order.action.upper() == "BUY"
+            if bar is None or (bar.high < order.entry_stop if buy else bar.low > order.entry_stop):
+                continue
         part = f"Only {_number(order.filled)} of {_number(order.quantity)} shares filled." if order.filled else None
         words = {
             "REJECTED": "IBKR refused the order.",
@@ -589,13 +599,14 @@ def order_findings(
         }
         happened = words.get(order.status, "The order still waits at IBKR.")
         happened = f"{happened} {part or 'Nothing filled.'}"
-        limit = f" at a limit of {_number(order.limit_price)}" if order.limit_price else ""
+        limit = f" from {_number(order.entry_stop)}" if order.entry_stop else ""
+        limit += f" at a limit of {_number(order.limit_price)}" if order.limit_price else ""
         action = order.action.lower()
         evidence = [
             f"Order {order.order_id} of {_moment_words(order.at, zone)}: {action} {_number(order.quantity)} "
             f"{order.symbol}{limit}, state {order.status}, {_number(order.filled)} filled"
         ]
-        why = _why_unfilled(order, bars.get(order.symbol), refused=refused)
+        why = _why_unfilled(order, bar, refused=refused)
         lines = [row for row in log if row.level in _WARNING_LEVELS and _of_order(row.message, order)]
         evidence += [log_text(row, zone) for row in lines[:_MOST_EVIDENCE]]
         found.append(

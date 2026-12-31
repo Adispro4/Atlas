@@ -47,9 +47,15 @@ class DeltaOrder:
     symbol: str
     action: str  # "BUY" or "SELL"
     quantity: Decimal  # absolute unsigned quantity
-    limit_price: Decimal  # last close
+    limit_price: Decimal  # last close, not a limit
     rebalance_id: str
     target: Decimal = _ZERO  # shares to hold afterwards
+    entry_cost: Decimal | None = None  # the most that a share can cost, if the entry waits for a level
+
+    @property
+    def cost(self) -> Decimal:
+        """What a share counts for when the capital for the order is worked out."""
+        return self.limit_price if self.entry_cost is None else self.entry_cost
 
 
 class RebalanceOrders:
@@ -105,6 +111,7 @@ class RebalanceOrders:
         current_positions: Mapping[str, HeldPosition],
         rebalance_id: str,
         rate: Decimal,
+        entry_cost: Decimal | None = None,
     ) -> DeltaOrder | None:
         """Compute a delta order for *symbol* with a non-zero target weight.
 
@@ -130,6 +137,12 @@ class RebalanceOrders:
         target_shares = to_execution_decimal(float(math.floor(weight_dec * portfolio_equity / (price_dec * rate))))
         current_qty = current_positions[symbol].quantity if symbol in current_positions else _ZERO
         delta = target_shares - current_qty
+        if delta <= _ZERO:
+            entry_cost = None
+        elif entry_cost is not None:  # what is missing from the wanted value is bought at up to this price
+            missing = weight_dec * portfolio_equity / rate - current_qty * price_dec
+            delta = to_execution_decimal(float(math.floor(max(missing, _ZERO) / entry_cost)))
+            target_shares = current_qty + delta
 
         if delta == _ZERO:
             logger.debug(
@@ -154,6 +167,7 @@ class RebalanceOrders:
             limit_price=price_dec,
             rebalance_id=rebalance_id,
             target=target_shares,
+            entry_cost=entry_cost,
         )
 
     @staticmethod
@@ -164,6 +178,7 @@ class RebalanceOrders:
         current_positions: Mapping[str, HeldPosition],
         rebalance_id: str,
         rates: Mapping[str, Decimal],
+        entry_costs: Mapping[str, Decimal] | None = None,
     ) -> list[DeltaOrder]:
         """Compute rebalance deltas from target weights vs current positions.
 
@@ -182,6 +197,8 @@ class RebalanceOrders:
         rates:
             What one unit of each symbol's price currency is worth in the
             currency of *portfolio_equity*. A symbol left out has the same currency.
+        entry_costs:
+            The most that a share can cost, for symbols whose entry waits for a level.
 
         Returns
         -------
@@ -228,6 +245,7 @@ class RebalanceOrders:
                 current_positions,
                 rebalance_id,
                 rates.get(symbol, _ONE),
+                (entry_costs or {}).get(symbol),
             )
             if order is not None:
                 (sells if order.action == "SELL" else buys).append(order)

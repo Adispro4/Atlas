@@ -615,6 +615,7 @@ class WalkForwardAnalyzer:
             commission_rate=commission_rate,
             commission_minimum=commission_minimum,
             commission_maximum_pct=commission_maximum_pct,
+            commission_model=cost_cfg.model if cost_cfg else "per_share",
         )
 
     # ── WFE computation ──────────────────────────────────────────────────

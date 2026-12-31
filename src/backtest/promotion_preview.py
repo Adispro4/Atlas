@@ -147,6 +147,8 @@ def _settings(form: TestedForm) -> list[dict[str, str]]:
 def _setting_words(name: str) -> str:
     return {
         "risk.entry_collar_pct": "Worst entry price against the last close",
+        "risk.entry_stop_limit_pct": "Worst price of an entry that waits for a level, against that level",
+        "risk.plain_stop_reserve_pct": "Set aside for a gap if such an entry has no worst price",
         "data.max_daily_move_pct": "Largest daily move of a price before it is not believed",
         "execution.listings": "Listing of the symbols",
         "execution.weekly_rebalance_day": "Day of the weekly decision",
@@ -154,8 +156,16 @@ def _setting_words(name: str) -> str:
     }.get(name, name)
 
 
+_PERCENTAGES = (
+    "risk.entry_collar_pct",
+    "risk.entry_stop_limit_pct",
+    "risk.plain_stop_reserve_pct",
+    "execution.min_fresh_data_pct",
+)
+
+
 def _value(name: str, value: object) -> str:
-    if name in ("risk.entry_collar_pct", "execution.min_fresh_data_pct"):
+    if name in _PERCENTAGES and value is not None:
         return f"{_plain(value)}%"
     if name == "execution.weekly_rebalance_day" and isinstance(value, int):
         return ("Monday", "Tuesday", "Wednesday", "Thursday", "Friday")[value]

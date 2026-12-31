@@ -37,6 +37,7 @@ _ORDER_COLUMNS = (
     "good_for",
     "quantity",
     "limit_price",
+    "entry_stop_price",
     "stop_price",
     "target_price",
     "exit_reason",
@@ -121,7 +122,7 @@ def _order_rows(tables: Mapping[str, Sequence[Mapping[str, Any]]]) -> Iterable[t
         signal = signals[row["signal_number"]]
         key = (signal["day"], signal["strategy"], signal["symbol"], row["number"])
         # The wording of a refusal may change, so only whether it was refused counts.
-        yield key, (*(row[name] for name in _ORDER_COLUMNS), row["refused"] is not None)
+        yield key, (*(row.get(name) for name in _ORDER_COLUMNS), row["refused"] is not None)
 
 
 def _day_rows(tables: Mapping[str, Sequence[Mapping[str, Any]]]) -> Iterable[tuple[tuple[object, ...], Any]]:
@@ -135,8 +136,8 @@ def _causes(result: Mapping[str, Any], again: Repeat) -> list[str]:
         found.append(f"The stored prices of {', '.join(again.changed_prices)} have changed since the run.")
     if not again.same_days:
         found.append("The repeat covers other days than the run.")
-    if again.new_collar:
-        found.append("The limit for entries at the open has changed since the run.")
+    if again.new_entry_limits:
+        found.append("A limit on the price of entries has changed since the run.")
     if result["outcome"] == "differs" and not found:
         found.append("The stored prices are those of the run, so the code or a setting of Atlas has changed.")
     elif result["outcome"] == "differs" and (again.changed_prices or not again.same_days):

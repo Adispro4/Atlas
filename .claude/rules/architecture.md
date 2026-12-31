@@ -176,7 +176,7 @@ project-root/
 
 | File | Responsibility |
 |------|---------------|
-| `core.py` | SMA, EMA, RSI, MACD, Bollinger Bands, ATR, ADX, Stochastic, VWAP, OBV |
+| `core.py` | SMA, EMA, RSI, MACD, Bollinger Bands, ATR, ADX, Stochastic, VWAP, OBV, highest, lowest |
 | `adapter.py` | `DataFrameAdapter` for column extraction |
 | `custom.py` | User-defined indicators following the same interface |
 | `__init__.py` | Public API exports via `__all__` |

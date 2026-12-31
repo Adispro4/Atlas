@@ -15,6 +15,7 @@ from datetime import UTC, date, datetime, time, timedelta
 from decimal import Decimal
 from typing import TYPE_CHECKING, Any
 
+from src.core.const import STOP_ENTRY_TYPES
 from src.core.drift import (
     DRIFT_PAUSE,
     HALF,
@@ -399,6 +400,7 @@ class DriftCheck:
             is_stop = bool(order.parent_id) and order.order_type == "STP" and bool(order.aux_price)
             if not is_stop and (order.parent_id or datetime.fromisoformat(order.created_at) >= opens):
                 continue
+            waited = not order.parent_id and order.order_type in STOP_ENTRY_TYPES and bool(order.aux_price)
             shares = sum(quantity for _, _, quantity, _ in parts)
             fills.append(
                 _Fill(
@@ -406,13 +408,13 @@ class DriftCheck:
                     symbol=parts[0][0],
                     side=1 if parts[0][1] == "BUY" else -1,
                     price=sum(quantity * price for _, _, quantity, price in parts) / shares,
-                    stop=order.aux_price if is_stop else None,
+                    stop=order.aux_price if is_stop or waited else None,
                 )
             )
         return fills
 
     def _costs(self, name: str, day: date, bars: Mapping[str, _Bar], fills: list[_Fill]) -> list[OrderCost]:
-        """What each fill cost against the open, or against the stop price unless the day opened beyond it."""
+        """What each fill cost against the open, or against the price that an order waited for, unless the day opened beyond it."""
         expected = self._releases.trading[name].release.expected
         if expected is None:
             return []

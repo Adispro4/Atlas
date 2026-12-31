@@ -69,6 +69,11 @@ Reference implementation: `src/strategy/base.py` (already built).
 - A new component is one class in `components.py`, added to `VALUES` or `CONDITIONS`, with its tests in `tests/unit/strategy/test_components.py`. It looks back only, gives `nan` where a value is missing, and `lookback` says how many bars it needs. Forms and commands pick it up by themselves.
 - These files are part of every release that uses them, so after a change run `research.py recheck`.
 
+### Entries That Wait for a Level (breakouts)
+- `metadata.entry_stop_price` sends the entry as a stop order: a buy starts once the price rises to it, a short sale once it falls to it. `metadata.limit_price` is then the worst price accepted, at or beyond the level, else the signal is invalid.
+- The strategy gives the level again on each run for as long as it wants the entry. Nothing is sent while it holds the position.
+- Engines that cannot simulate this (Zipline, the universe adapter, the pipeline's close-fill run) stop with an error. Use `research.py strategy-backtest` or the simulator's `STOP` fill model.
+
 ### Closing Rules
 - `ask_strategy()` in `src/strategy/decision.py` is the only way to run a strategy, live and in the backtest. It sets the inputs, calls the closing rule if there is a position, and then asks for a signal.
 - Inputs that the runner sets before each call: `self.position` (`PositionView` or `None`: side, quantity, average entry price, sessions held) and `self.other_bars` (bars by extra symbol, up to the last session before today in the market of that symbol).
@@ -116,6 +121,7 @@ class PortfolioTarget:
     confidence: float                # aggregate confidence [0.0, 1.0]
     metadata: dict[str, object]      # audit trail (factor scores, rankings, etc.)
     limit_prices: dict[str, float]   # optional entry prices; without one: near the last close, in the auction
+    entry_stop_prices: dict[str, float]  # optional levels that a buy waits for; its limit_price is then the worst price
 ```
 
 #### Implementation Rules (same spirit as BaseStrategy)
