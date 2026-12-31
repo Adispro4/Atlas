@@ -100,6 +100,9 @@ promotion:  # what paper trading needs before a strategy may go live
   paper_months_slow: 6        # the same for a strategy that decides weekly or less often
   paper_least_trades: 3
   paper_most_trades: 30
+  allow_live: false          # counts in config_live.yaml only. Only Adam changes it
+  live_start_share: 0.25     # of its weight, until the full weight is confirmed
+  live_matching_trades: 10   # before the full weight is offered
 
 logging:
   level: "INFO"
@@ -397,6 +400,7 @@ Exception: CLI display functions in `src/cli/` and entry point pre-logging boots
 | DB-11 | Daily comparison of every release with a replay of its backtest, and the Drift page |
 | DB-12 | Weights and limits change only while the strategies that they affect are paused |
 | DB-13 | Listens on `127.0.0.1` only, refuses foreign `Host` and `Origin`, and every change needs the token of its page |
+| DB-14 | A release goes from paper to live on its own page, once paper has shown enough, and starts with a part of its weight |
 
 The full list with its reasons: R1 to R105 in `docs/specs/dashboard/spec.md`.
 
@@ -449,7 +453,8 @@ Every step runs the rules that trade (`strategy_backtest.py`) on one exact form 
 ```
 Definition or strategy file → backtest on the first 70% → search and walk-forward, if numbers were tried
     → check on the unseen 30%, confidence score → stress periods, doubled costs, Monte Carlo (shown, not required)
-    → research.py promote → release with its expected returns → paper (days and trades: paper_step.py) → live
+    → research.py promote → release with its expected returns → paper (paper_evidence.py)
+    → research.py go-live → live, with a part of the weight until enough trades match
     → drift check in live.py, and the daily comparison on the dashboard
 ```
 

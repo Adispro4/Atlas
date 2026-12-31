@@ -9,7 +9,7 @@ What is built, what comes next, and what each feature depends on. Update this fi
 | 1 Foundation, 2 Data, 3 Backtesting | Built, except 3.4b position sizing evaluation (deferred, see `position-sizing-evaluation.md`) |
 | 4 Gateway and execution, 5 Live strategies, 8 Universe strategies | Built. Daily and weekly strategies on US stocks and ETFs work end to end, against a simulated broker (`tests/e2e`) and on paper TWS, opening auction and universe rebalance included. London-listed funds too, except that their exits are not proven on paper yet (step 2 below). Intraday strategies are deferred |
 | 9 Pre-dashboard enhancements | Built |
-| 6 Operator interface | **Built for paper trading** on `claude/dashboard` (`docs/specs/dashboard/spec.md`, tasks 1 to 30), and proven end to end against a simulated broker. Left: the same on paper TWS (task 20), conversion orders on the Currency page, and paper and live side by side (tasks 31 and 32) |
+| 6 Operator interface | **Built** on `claude/dashboard` (`docs/specs/dashboard/spec.md`), paper and live side by side included, and proven end to end against simulated brokers. Live trading stays switched off until Adam enables it. Left: paper TWS (task 20), and conversion orders on the Currency page |
 | 7 AI generation | Not started, optional |
 
 Also required by the rules but not built: named pipe or socket kill switch trigger (KS-03, only the lockfile exists), a limit on margin (RM-05, shown on the Risk page only), and per-instrument limits (`risk.strategy_limits`).
@@ -21,7 +21,7 @@ The live path repair (`docs/specs/live-path-wiring/spec.md`) is done. Adam appro
 1. Strategy backtest: research runs the rules that trade, and only released strategies may trade. **Done**, merged on 30 December 2026.
 2. London-listed ETFs, currencies, and GBP as the base currency (`docs/specs/london-etfs/spec.md`). **Done**, merged on 31 December 2026. Entries at the London open were tested on paper on 31 December 2026. Exits and the kill switch in London (P3 and P4) wait for a live LSE subscription, which Adam deferred (`docs/backlog.md`).
 3. 9.10 stop entries for breakout strategies, and the simulator faults (`docs/specs/stop-entries/spec.md`). **Done**, merged on 31 December 2026.
-4. 6.2 dashboard. Branch `claude/dashboard`, which contains steps 1 to 3. Built for paper trading. Before the merge: paper TWS, the last Windows tests, and Adam's yes.
+4. 6.2 dashboard. Branch `claude/dashboard`, which contains steps 1 to 3. Built. Before the merge: paper TWS, the full offline suite, and Adam's yes.
 5. 6.1 notifications. Built on `claude/dashboard` with the dashboard (tasks 18 and 19 of its spec).
 
 A feature is specified only after its dependencies are built, unless Adam decides otherwise.

@@ -276,6 +276,7 @@ From running the live tests that place no orders on paper TWS: 47 of 65 passed.
 ## Dashboard and stop entries (31 December 2026)
 
 - [ ] **`entry_stop_limit_pct` and `plain_stop_reserve_pct` are not on the Settings page.** They stand in `config/config.yaml`. T3.
+- [ ] **A split ends the paper step of a release.** The stored prices are put on the new scale, so its backtest cannot be repeated, and it has to be tested and promoted again. Paper then starts anew. Repeat the backtest on prices put back to the old scale, or carry the paper days over if the new test gives the same trades. T2.
 
 ## Feature 5.4 — Kill Switch & Circuit Breakers (2026-09-23)
 

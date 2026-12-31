@@ -389,6 +389,9 @@ discovered → validated → backtested → promoted → active → paused → d
 - The portfolio file of the account (`config/portfolio_paper.yaml`, `src/core/portfolio.py`) lists release names and weights. It becomes `execution.strategies` and `capital.strategy_weights`. `live.py` does not start if `instruments`, `universe_strategies` or `strategy_dispatch_modes` are set in the file, because the release decides them.
 - IF a release is missing, damaged, paper-only in live mode, or fails the validation gate, THEN that strategy does not trade, with a CRITICAL alert. The others do.
 - IF shared code or a setting that affects trades changed since the backtest, THEN the strategy only closes until `research.py recheck` finds the same trades, or it is promoted again. Both take effect at the next start.
+- A release goes to paper first. `research.py go-live` with the config of the live account puts the same release into use there (`live_releases`), if paper has shown what `src/core/paper_evidence.py` asks for and the backtest gives the same result with the live settings. Each account has its own release under a name, so read them with `ReleaseStore.of(config)`.
+- `promotion.allow_live` in the live config and `allow_live_start` in `config/dashboard.yaml` are off. Only Adam changes them.
+- In the live account a release trades `promotion.live_start_share` of its weight until the portfolio file names it under `full_weight_release`. `load_releases()` works this out, so the rest of Atlas sees only the weight that counts.
 - Signals, orders and trades carry the `release_id`.
 - All symbols of a release, extra ones included, belong to one market. An account trades only one symbol of a `group`, across all releases in use.
 - The `execution.listings` entries of a release's symbols are among its tested settings, so a change needs `recheck` or a new promotion.

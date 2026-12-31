@@ -853,6 +853,14 @@ A difference counts as explained if its incident was marked as solved, so that o
 
 *Pages:* "Promote to live" with the criteria, the likely date and the state of both switches; the live release beside the one on paper; the start size with its progress on the trading page of the live account. Figures of the two accounts are never added together.
 
+*As built in tasks 31 and 32:*
+
+- "Promote to live" is reached from the releases on the Strategies page and from the steps of a strategy. It shows what the dry run of the command says, and judges nothing itself. The question before it asks for a tick that this is real money.
+- A comparison can find a difference on a day that is no longer looked at for the incident report. Such a difference becomes an incident as well, without a report of that day, because only a solved incident ends its block. Differences marked as solved no longer count on the Overview.
+- The end-to-end test found that no release could be repeated after its first morning on paper. The morning run adds the column `synthetic` to stored prices, and the hash of a backtest covered it. `bars_hash()` in `src/core/bar_checks.py` counts the column only where it marks a bar.
+- After a split IBKR's older prices change, so a backtest from before it cannot be repeated. The release must be tested and promoted again, and its paper step starts anew (backlog).
+- Proven with two trading processes, each with its own simulated broker: right sizes at the same signals, full weight after a matching trade, and a kill switch that closes only its own account.
+
 **Design of the comparison with holding (R80).** For the days of a result: the traded symbol bought with everything at the first open and held, or the symbols of a list in equal parts, in the currency of the switch, without costs, beside cash at `backtest.cash_rate_pct`. It is worked out from the stored prices by `src/backtest/holding.py` when a run is saved, and stored with it, so that a later change of prices does not alter it.
 
 - For each strategy: its traded symbols, not those that it only reads. For the whole portfolio: each strategy's weight in the holding of that strategy, and the rest as money without interest.
@@ -992,8 +1000,8 @@ It is merged into `SystemConfig` at load, so the code behind it keeps reading `e
 
 **Stage 4: paper and live together**
 
-- [ ] 31. `[opus]` Two accounts at once, promotion from paper to live with the criteria of the paper step, both switched off by default, and the smaller size at the start. R23, R33, R38, R72, R81
-- [ ] 32. `[opus]` End to end with two simulated brokers, full review. Only Adam decides about live
+- [x] 31. `[opus]` Two accounts at once, promotion from paper to live with the criteria of the paper step, both switched off by default, and the smaller size at the start. R23, R33, R38, R72, R81
+- [x] 32. `[opus]` End to end with two simulated brokers, full review. Only Adam decides about live. *`tests/e2e/test_paper_to_live.py`. Adam allowed live mode for this test alone, against the simulated broker (31 December 2026)*
 
 ## 15. Choices
 

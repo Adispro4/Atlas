@@ -114,7 +114,7 @@ project-root/
 | `precision.py` | `to_execution_decimal()` and numeric boundary utilities |
 | `order_rules.py` | Prices and price steps, size and currency limits, open or exit, and due days: the rules that live trading and the strategy backtest share. Change them here, never in one of the two |
 | `rebalance.py` | Target weights of a universe strategy to orders, shared in the same way |
-| `bar_checks.py` | Checks on daily bars before a strategy sees them: missing, impossible, large jump, split. Shared by live trading and the strategy backtest |
+| `bar_checks.py` | Checks on daily bars before a strategy sees them: missing, impossible, large jump, split. Also `bars_hash()`, which tells whether prices are still those of a backtest. Shared by live trading and the strategy backtest |
 | `currency.py` | Exchange rates by day, conversion, and profit split into price and currency. Shared by live trading and the backtest |
 | `definitions.py` | Saved versions of built strategies, in the research database |
 | `criteria.py` | The marks by which research judges a strategy, in words, and the record of when they changed (`research_criteria`). Nothing reads the record to decide |
@@ -122,11 +122,12 @@ project-root/
 | `backtest_results.py` | Saved backtests, read by the commands and the dashboard |
 | `backtest_compare.py` | What differs between two saved backtests |
 | `backtest_references.py` | Reference runs and the results of their checks |
-| `releases.py` | Releases: the exact tested form of each strategy, what changed since its test, what an account holds under its name, and `same_group()` for funds of one index |
+| `releases.py` | Releases: the exact tested form of each strategy, what changed since its test, which release each account uses, what it holds under that name, and `same_group()` for funds of one index |
 | `position_sizes.py` | `PositionSizes`: the share of its full size that each open position has, for strategies at half size. Live trading and the daily comparison use the same one |
 | `traded_past.py` | What a release did in an account, read for `research.py replay` |
 | `live_compare.py`, `compare_rows.py` | What a release did in an account against a replay of the same days. The second reads the rows, the first only compares |
 | `paper_step.py` | How far a release is with the paper step. It only counts |
+| `paper_evidence.py` | Everything that paper trading must have shown before a release may go live, for the command and the pages |
 | `drift.py`, `resampling.py` | Arithmetic of the drift check, and the likely range of a strategy from its own days |
 | `performance.py`, `return_comparison.py` | Returns, drawdown and Sharpe of an account or strategy, and how alike two strategies are. Shared by the dashboard and research |
 | `incident_checks.py` | The checks of the incident reports: rows in, findings out |
@@ -337,6 +338,7 @@ Decomposed into 5 cohesive subpackages plus 2 cross-cutting root modules. The ro
 | `holding.py` | What holding the same funds, or cash, would have been worth on the days of a backtest |
 | `promotion_preview.py` | What a promotion would do. It writes nothing |
 | `promotion.py` | What a strategy needs before it trades on paper, promotion, recheck and retirement of releases |
+| `live_promotion.py` | The step from paper to the live account |
 | `sessions.py` | Sessions of each market, from `exchange_calendars` |
 | `portfolio_simulator.py` | RealTest-inspired bar-by-bar portfolio simulation with ranking |
 | `trade_analysis.py` | MAE/MFE trade excursion analysis with entry-factor tagging |
@@ -381,6 +383,7 @@ Decomposed into 5 cohesive subpackages plus 2 cross-cutting root modules. The ro
 | `trading_process.py` | Starts, stops and restarts `live.py`. The only source of an account's state |
 | `live_client.py` | The only caller of the API of `live.py` |
 | `portfolio_file.py`, `portfolio_change.py` | The only writer of a portfolio file, and what has to be so before a change is saved |
+| `live_start.py` | The smaller size at the start of live trading, and whether the full one is offered |
 | `live_api.py` | The API inside `live.py`. It answers only requests with the token of this start, and `OperatorControl` carries them out |
 | `jobs.py`, `job_process.py`, `preview_process.py` | The queue of `research.py` processes, which go on when the dashboard is closed |
 | `watcher.py`, `comparer.py`, `incidents.py` | Threads: trading that died or hangs, the daily comparison with the backtest, the daily incident report |
@@ -468,6 +471,7 @@ src/notifications/ ← imported by dashboard (and `live.py`)
 |------|----------|---------|
 | `config.yaml` | `config/` | Primary system configuration |
 | `portfolio_paper.yaml` | `config/` | Strategies, weights and limits of the paper account. Nothing in it may also stand in `config.yaml` |
+| `config_live.yaml`, `portfolio_live.yaml` | `config/` | The same two for the live account. Only templates (`.example`) are in the repository |
 | `dashboard.yaml` | `config/` | Accounts, port and time zone of the dashboard, and whether it may start live trading (off) |
 | `.env` | project root | Secrets (gitignored) |
 | `.env.example` | `config/` | Template (committed) |
