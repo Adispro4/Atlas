@@ -56,7 +56,11 @@
   {% call ui.notice() %}<p>{{ problem }}</p>{% endcall %}
   {% endfor %}
 
-  <dl class="figures">
+  {% for problem in card.figures.problems %}
+  {% call ui.notice() %}<p>{{ problem }}</p>{% endcall %}
+  {% endfor %}
+
+  <dl class="figures figures-grid">
     {% if equity %}
       {% set note = "For " ~ equity.session_date.strftime("%d %b %Y").lstrip("0") ~ ", "
          ~ ("recorded " if card.current else "as of ") ~ (equity.as_of | age) %}
@@ -64,23 +68,39 @@
     {% else %}
       {{ ui.figure("Equity", none | money(currency), "Nothing recorded yet") }}
     {% endif %}
-    {% if card.snapshot.open_positions is not none %}
-      {% if card.current %}
-        {% set note = "Recorded " ~ (card.snapshot.last_heartbeat | age) %}
-      {% else %}
-        {% set note = "As of " ~ (card.snapshot.last_heartbeat | age) %}
-      {% endif %}
-      {{ ui.figure("Open positions", card.snapshot.open_positions, note if card.snapshot.last_heartbeat else "Time unknown") }}
-    {% else %}
-      {{ ui.figure("Open positions", none | money(""), "Nothing recorded yet") }}
-    {% endif %}
+    {% for label, value, note in card.figures.figures %}{{ ui.figure(label, value, note) }}{% endfor %}
   </dl>
+  {% if card.figures.missing %}<p class="muted">{{ card.figures.missing }}</p>{% endif %}
 
   {% if equity %}
   <p class="muted">Recorded at {{ equity.as_of | local_time }}.
     {% if equity.in_dollars_only and currency != equity.currency %}This database was written before Atlas stored amounts in {{ currency }}, so this amount is in {{ equity.currency }}.
     {% elif currency != equity.currency %}There is no amount in {{ currency }} for this day, so this one is in {{ equity.currency }}.{% endif %}</p>
   {% endif %}
+
+  {% set signals = card.figures.signals %}
+  <h3>Signals{% if signals %} {{ card.figures.signals_day }}{% endif %}</h3>
+  {% if signals %}
+  <dl class="figures figures-grid figures-tight">
+    {{ ui.figure("Strategies run", signals.ran ~ " of " ~ signals.strategies) }}
+    {{ ui.figure("Signals for a change", signals.wanted) }}
+    {{ ui.figure("Orders sent", signals.sent) }}
+    {{ ui.figure("Orders filled", signals.filled) }}
+  </dl>
+  {% for key, title, reasons in (("run", "Strategies that did not run", signals.not_run),
+                                 ("sent", "Changes without an order", signals.not_sent),
+                                 ("filled", "Orders that have not filled completely", signals.not_filled)) %}
+  {% if reasons %}
+  <details id="lost-{{ key }}-{{ account.mode }}">
+    <summary>{{ title }}: {{ reasons | length }}</summary>
+    <ul>{% for reason in reasons %}<li>{{ reason | day_names }}</li>{% endfor %}</ul>
+  </details>
+  {% endif %}
+  {% endfor %}
+  {% else %}
+  <p class="muted">No signals are recorded yet.</p>
+  {% endif %}
+  <p><a href="/trading/{{ account.mode }}/signals">All signals</a></p>
   <p class="muted">Config: <span class="path">{{ account.config_path }}</span></p>
 {% endcall %}
 {% endfor %}

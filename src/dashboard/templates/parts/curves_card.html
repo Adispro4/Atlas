@@ -1,0 +1,26 @@
+{# A card with the equity curves of results.js. It is outside of what is drawn again, and reads its data each minute. #}
+{% macro curves(title, key, source, table, currency, label) %}
+<section class="card" data-curves>
+  <header class="card-head card-head-wrap">
+    <h2>{{ title }}</h2>
+    <div class="switch" role="group" aria-label="What the curves show">
+      <button type="button" data-curve="return" aria-pressed="true">Return</button>
+      <button type="button" data-curve="profit" aria-pressed="false">Profit in {{ currency }}</button>
+    </div>
+  </header>
+  <div class="plot plot-curves" data-curves-plot data-from="{{ source }}" data-refresh="60" role="img"
+       aria-label="{{ label }} The values are in the table under the chart."></div>
+  <p class="muted" data-curves-note>Loading the chart.</p>
+  <div class="keys" data-curve-keys role="group" aria-label="Light a strategy"></div>
+  <details>
+    <summary hx-get="{{ table }}" hx-target="#equity-table-{{ key }}" hx-swap="outerHTML" hx-trigger="click once">Show the values as a table</summary>
+    <div id="equity-table-{{ key }}"><p class="muted">Loading.</p></div>
+  </details>
+</section>
+{% endmacro %}
+
+{% macro scripts() %}
+<link rel="stylesheet" href="/static/results.css?v={{ asset_version }}">
+<script src="/static/vendor/plotly.min.js?v={{ asset_version }}" defer></script>
+<script src="/static/results.js?v={{ asset_version }}" defer></script>
+{% endmacro %}

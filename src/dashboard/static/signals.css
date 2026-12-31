@@ -1,0 +1,30 @@
+/* The page of signals and orders. Colours come from atlas.css. */
+.signal-list { margin: 0; padding: 0; list-style: none; }
+.signal-list > li { margin-bottom: var(--space); background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius); }
+.signal-list summary {
+  display: grid;
+  grid-template-columns: 12em minmax(8em, 1fr) minmax(9em, 1.2fr) minmax(12em, 2.4fr);
+  gap: 4px calc(var(--space) * 2);
+  padding: var(--space) calc(var(--space) * 1.5);
+  cursor: pointer;
+  list-style: none;
+  overflow-wrap: anywhere;
+}
+.signal-list summary::-webkit-details-marker { display: none; }
+.signal-list summary:hover { background: var(--page); }
+.signal-when { color: var(--muted); }
+.signal-when::before { content: "\25B8\00A0"; }
+details[open] .signal-when::before { content: "\25BE\00A0"; }
+.signal-who, .signal-result { display: flex; flex-direction: column; min-width: 0; }
+.signal-wanted { font-weight: 600; }
+.signal-more { padding: 0 calc(var(--space) * 1.5) var(--space); border-top: 1px solid var(--line); overflow-wrap: anywhere; }
+.signal-order { margin-bottom: var(--space); }
+.signal-order p { margin: 0; }
+.signal-log { max-height: 60vh; margin: 0; padding: 0; overflow: auto; list-style: none; font-size: 12px; }
+.signal-log li { padding: 4px 0 4px var(--space); border-bottom: 1px solid var(--line); }
+.signal-log li.signal-serious { border-left: 4px solid var(--warning); }
+.signal-log-head { display: block; color: var(--muted); }
+
+@media (max-width: 800px) {
+  .signal-list summary { grid-template-columns: minmax(0, 1fr); }
+}

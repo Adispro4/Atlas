@@ -839,8 +839,8 @@ It is merged into `SystemConfig` at load, so the code behind it keeps reading `e
 
 **Stage 3: trading pages**
 
-- [ ] 21. `[sonnet]` Measures, Overview, Strategies and Strategy pages, switch to USD. R48, R49, R68
-- [ ] 22. `[sonnet]` Signals and orders, with log lines. R36
+- [x] 21. `[sonnet]` Measures, Overview, Strategies and Strategy pages, switch to USD. R48, R49, R68
+- [x] 22. `[sonnet]` Signals and orders, with log lines. R36
 - [ ] 23. `[opus]` Margin, cash and account value from IBKR in the state API. R75
 - [ ] 24. `[sonnet]` Risk and capital page
 - [ ] 25. `[sonnet]` Nightly backtest, live against expectation, Drift page, correlation, progress of the paper step. R50, R51, R93, R102

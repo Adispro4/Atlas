@@ -1,0 +1,8 @@
+{% import "parts/data_chart.html" as charts %}
+<div id="trade-chart">
+  {% if chart_problem %}
+  <p class="notice">{{ chart_problem }}</p>
+  {% else %}
+  {{ charts.chart(address ~ "/bars?symbol=" ~ (chart_symbol | urlencode), "Price chart of " ~ chart_symbol ~ " with the trades. The closed trades are listed in the table of trades.") }}
+  {% endif %}
+</div>

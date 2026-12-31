@@ -43,7 +43,8 @@ def test_stored_figures_of_a_stopped_account_are_marked_as_old(client: TestClien
 
     assert "Last recorded equity" in text
     assert "GBP\u00a0101,234.56" in text
-    assert "USD\u00a0" not in text
+    # The positions further down show their prices in the currency of the listing.
+    assert "USD\u00a0" not in client.get("/parts/overview").text
     assert "For 20 Mar 2026, as of just now" in text
     assert "As of just now" in text
 

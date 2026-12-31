@@ -5,6 +5,7 @@
 <div class="page-head">
   <h1>{{ title }}</h1>
   {{ ui.account_badge(page.account) }}
+  <a href="/trading/{{ page.account.mode }}/signals">Signals and orders</a>
 </div>
 {# Loads itself once, outside the part that is drawn again (R18). #}
 {% include "parts/blocked_releases.html" %}

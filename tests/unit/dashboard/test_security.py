@@ -160,7 +160,7 @@ def test_security_headers_on_every_answer(client: TestClient, path: str, headers
 def test_static_files_are_cached_only_with_a_version(client: TestClient) -> None:
     page = client.get("/").text
     addresses = re.findall(r'(?:src|href)="(/static/[^"]+)"', page)
-    assert len(addresses) == 3
+    assert len(addresses) == 6  # the Overview also loads the scripts and styles of its curves
 
     for address in addresses:
         response = client.get(address)

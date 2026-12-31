@@ -119,6 +119,10 @@
     {% call ui.notice() %}<p>{{ entry.release_problem }}</p>{% endcall %}
     {% endif %}
     {% if entry.symbols %}<p class="muted">Trades {{ entry.symbols | join(", ") }}.</p>{% endif %}
+    <p><a href="{{ base }}/strategy/{{ entry.name | urlencode }}">Curve, trades and signals of {{ entry.name }}</a></p>
+    {% if entry.figures %}
+    <dl class="figures figures-grid figures-tight">{% for label, value, note in entry.figures %}{{ ui.figure(label, value, note) }}{% endfor %}</dl>
+    {% endif %}
     {% for holding in entry.holdings %}
     <div class="holding">
       <span><strong>{{ holding.symbol }}</strong> {{ holding.quantity }} {{ holding.side }} at {{ holding.price }}</span>

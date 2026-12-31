@@ -1,0 +1,41 @@
+{% if facts %}
+<h3>Signal</h3>
+<dl class="facts">
+  {% for label, value in facts %}<dt>{{ label }}</dt><dd>{{ value }}</dd>{% endfor %}
+</dl>
+{% endif %}
+
+<h3>Orders</h3>
+{% for order in orders %}
+<div class="signal-order">
+  <p><strong>{{ order.role }}</strong>: {{ order.what }}, {{ order.kind }}, {{ order.price }}</p>
+  <p>{{ order.state }}</p>
+  <p class="muted">Made {{ order.created }}. Last change {{ order.updated }}.</p>
+  {% if order.error %}<p class="pre">Note: {{ order.error }}</p>{% endif %}
+</div>
+{% else %}
+<p class="empty">No order.</p>
+{% endfor %}
+
+<h3>Fills</h3>
+{% for fill in fills %}
+<p>{{ fill.at }}: {{ fill.what }} at {{ fill.price }}, commission {{ fill.commission }}</p>
+{% else %}
+<p class="empty">No fill.</p>
+{% endfor %}
+
+<h3>Log</h3>
+<p class="muted">Lines that name {{ names }}: from 1 minute before until 5 minutes after, and 1 minute around each fill.</p>
+{% for note in log.notes %}<div class="notice notice-warning"><p>{{ note }}</p></div>{% endfor %}
+{% if log.lines %}
+<ul class="signal-log">
+  {% for line in log.lines %}
+  <li{% if line.serious %} class="signal-serious"{% endif %}>
+    <span class="signal-log-head">{{ line.at | local_time }} <strong>{{ line.level }}</strong></span>
+    <span class="pre">{{ line.message }}</span>
+  </li>
+  {% endfor %}
+</ul>
+{% else %}
+<p class="empty">No line found. The log may not reach back that far.</p>
+{% endif %}

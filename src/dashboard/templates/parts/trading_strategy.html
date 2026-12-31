@@ -1,0 +1,46 @@
+{% import "macros.html" as ui %}
+{% set account = page.account %}
+{% set entry = page.entry %}
+{% for problem in page.problems %}
+{% call ui.notice() %}<p>{{ problem }}</p>{% endcall %}
+{% endfor %}
+{% call ui.card("State and rules", entry.state_words) %}
+  {% if not page.in_account %}<p>It is not in the portfolio, does not run and holds nothing. This is what the databases still know.</p>{% endif %}
+  {% if entry.reason and entry.state != "active" %}<p class="muted">{{ entry.reason }}{% if entry.since %}, {{ entry.since | local_time }}{% endif %}</p>{% endif %}
+  {% if entry.times_stopped %}<p class="muted">Stopped after errors: {{ entry.times_stopped }} so far.</p>{% endif %}
+  {% for note in entry.notes %}<p>{{ note }}</p>{% endfor %}
+  {% if entry.no_entries %}{% call ui.notice() %}<p>It opens no positions: {{ entry.no_entries }}</p>{% endcall %}{% endif %}
+  {% if entry.half_size %}<p>New positions have half their size.</p>{% endif %}
+  <dl class="facts">
+    <dt>Weight</dt><dd>{{ entry.weight or "Not in the portfolio" }}</dd>
+    <dt>Symbols</dt><dd>{{ entry.symbols | join(", ") or "Not known" }}</dd>
+    {% if page.schedule %}<dt>Runs</dt><dd>{{ page.schedule }}</dd>{% endif %}
+    {% if entry.drift_rule %}<dt>Drift check</dt><dd>{{ entry.drift_rule.removeprefix("Drift check: ") }}</dd>{% endif %}
+    <dt>Release</dt>
+    <dd>{% if entry.release %}{{ entry.release.day or "an unknown day" }}, strategy {{ entry.release.strategy }}. <a href="/backtests/{{ entry.release.run_id | urlencode }}">Its backtest</a>
+      {% else %}{{ entry.release_problem or "None" }}{% endif %}</dd>
+  </dl>
+  {% if page.parameters %}
+  <details id="rules-numbers">
+    <summary>Its numbers</summary>
+    <dl class="facts">{% for key, value in page.parameters %}<dt>{{ key }}</dt><dd>{{ value }}</dd>{% endfor %}</dl>
+  </details>
+  {% endif %}
+  <p><a href="/trading/{{ account.mode }}">Pause, close and other commands on the {{ account.label.lower() }} trading page</a></p>
+{% endcall %}
+
+{% call ui.card("Figures") %}
+  {% if entry.figures %}
+  <dl class="figures figures-grid figures-tight">{% for label, value, note in entry.figures %}{{ ui.figure(label, value, note) }}{% endfor %}</dl>
+  {% else %}
+  <p class="empty">No equity of this strategy is recorded in {{ account.label.lower() }} trading in the currency of the switch.</p>
+  {% endif %}
+{% endcall %}
+
+{% call ui.card("Positions") %}
+  {% with rows=page.positions, mode=account.mode %}{% include "parts/position_table.html" %}{% endwith %}
+{% endcall %}
+
+{% call ui.card("Drift check") %}
+  {% for line in page.drift %}<p>{{ line }}</p>{% else %}<p class="empty">Not known.</p>{% endfor %}
+{% endcall %}

@@ -1,0 +1,26 @@
+<div id="trade-table">
+  {% for problem in problems %}<p class="notice">{{ problem }}</p>{% endfor %}
+  {% if trades %}
+  <div class="table-box" tabindex="0" role="region" aria-label="Closed trades">
+    <table class="nowrap-cells">
+      <caption class="hidden">Closed trades, the newest first</caption>
+      <thead><tr><th scope="col">Symbol</th><th scope="col">Side</th><th scope="col">Shares</th><th scope="col">Entry</th><th scope="col">Entry price</th><th scope="col">Exit</th><th scope="col">Exit price</th><th scope="col">Result</th><th scope="col">Why it closed</th></tr></thead>
+      <tbody>
+        {% for trade in trades %}
+        <tr><th scope="row">{{ trade.symbol }}</th><td>{{ trade.side }}</td><td>{{ trade.quantity }}</td><td>{{ trade.opened }}</td><td>{{ trade.entry }}</td><td>{{ trade.closed }}</td><td>{{ trade.exit }}</td><td>{{ trade.result }}</td><td>{{ trade.reason }}</td></tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  <p class="muted">The result is what was stored at the closing, less the commissions of buying and selling these shares. A long position was bought first.</p>
+  {% if trade_pages > 1 %}
+  <nav class="pager" aria-label="Pages of the trades">
+    <span class="muted">Page {{ trade_number }} of {{ trade_pages }}</span>
+    {% if trade_number > 1 %}<button type="button" class="button" hx-get="/parts{{ address }}/trades?page={{ trade_number - 1 }}" hx-target="#trade-table" hx-swap="outerHTML">Newer trades</button>{% endif %}
+    {% if trade_number < trade_pages %}<button type="button" class="button" hx-get="/parts{{ address }}/trades?page={{ trade_number + 1 }}" hx-target="#trade-table" hx-swap="outerHTML">Older trades</button>{% endif %}
+  </nav>
+  {% endif %}
+  {% elif not problems %}
+  <p class="empty">No closed trades yet.</p>
+  {% endif %}
+</div>

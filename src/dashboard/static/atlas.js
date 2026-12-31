@@ -157,6 +157,8 @@
 
   // What was typed or ticked in a part that is drawn again stays.
   let typed = [];
+  // And what was opened.
+  let opened = [];
 
   function keepTyped(part) {
     return Array.from(part.querySelectorAll("input[id]:not([type=hidden])"))
@@ -173,6 +175,13 @@
       }
     }
     typed = [];
+    for (const id of opened) {
+      const box = document.getElementById(id);
+      if (box) {
+        box.open = true;
+      }
+    }
+    opened = [];
   });
 
   document.body.addEventListener("htmx:beforeSwap", (event) => {
@@ -192,6 +201,7 @@
     }
     drawn.set(target.id, event.detail.serverResponse);
     typed = keepTyped(target);
+    opened = Array.from(target.querySelectorAll("details[id][open]"), (box) => box.id);
     scrolled = Array.from(target.querySelectorAll(scrollers), (box) => ({
       part: target.id,
       left: box.scrollLeft,

@@ -1,0 +1,11 @@
+{% import "macros.html" as ui %}
+<div id="equity-table-{{ key }}">
+  {{ ui.data_table("Values by day, the newest first", columns, rows, "No values.") }}
+  {% if pages > 1 %}
+  <nav class="pager" aria-label="Pages of the table of values">
+    <span class="muted">Page {{ number }} of {{ pages }}</span>
+    {% if number > 1 %}<button type="button" class="button" hx-get="{{ address }}?page={{ number - 1 }}" hx-target="#equity-table-{{ key }}" hx-swap="outerHTML">Newer days</button>{% endif %}
+    {% if number < pages %}<button type="button" class="button" hx-get="{{ address }}?page={{ number + 1 }}" hx-target="#equity-table-{{ key }}" hx-swap="outerHTML">Older days</button>{% endif %}
+  </nav>
+  {% endif %}
+</div>

@@ -1,0 +1,36 @@
+{% for problem in listing.problems %}
+<div class="notice notice-warning"><p>{{ problem }}</p></div>
+{% endfor %}
+{% if not listing.rows %}
+<p class="empty">{% if filters.query(1) %}Nothing matches these filters.{% else %}No signal or order is recorded yet.{% endif %}</p>
+{% else %}
+<p class="muted">{{ listing.total }} row{{ "" if listing.total == 1 else "s" }}, {{ listing.day_words }}, newest first.</p>
+<ul class="signal-list">
+  {% for row in listing.rows %}
+  <li>
+    <details id="row-{{ row.entry.key }}" data-signal="/trading/{{ account.mode }}/signals/{{ row.entry.key }}">
+      <summary id="summary-{{ row.entry.key }}">
+        <span class="signal-when">{{ row.entry.at | local_time(row.entry.symbol) }}</span>
+        <span class="signal-who">
+          <strong>{{ row.entry.strategy_name }}</strong>
+          {% if row.words.cause %}<span class="muted">By: {{ row.words.cause }}</span>{% endif %}
+        </span>
+        <span class="signal-wanted">{{ row.words.wanted }}</span>
+        <span class="signal-result">
+          {{ row.words.result | day_names }}
+          {% if row.words.why %}<span class="muted">Why: {{ row.words.why | day_names }}</span>{% endif %}
+        </span>
+      </summary>
+      <div class="signal-more"><p class="muted">Loading the details.</p></div>
+    </details>
+  </li>
+  {% endfor %}
+</ul>
+{% endif %}
+{% if listing.pages > 1 %}
+<nav class="pager" aria-label="Pages of rows">
+  {% if listing.page > 1 %}<a href="/trading/{{ account.mode }}/signals?{{ filters.query(listing.page - 1) }}">Newer rows</a>{% endif %}
+  <span>Page {{ listing.page }} of {{ listing.pages }}</span>
+  {% if listing.page < listing.pages %}<a href="/trading/{{ account.mode }}/signals?{{ filters.query(listing.page + 1) }}">Older rows</a>{% endif %}
+</nav>
+{% endif %}

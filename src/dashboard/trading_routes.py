@@ -1,15 +1,18 @@
-"""The Overview page and the parts that refresh themselves."""
+"""The Overview page, its curves and the parts that refresh themselves."""
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING
 
 from fastapi import APIRouter, Request
+from starlette.exceptions import HTTPException
+from starlette.responses import JSONResponse
 
 from src.dashboard.account_view import blocked_reason
 from src.dashboard.backtest_shared import day_words
 from src.dashboard.navigation import Page, Section
+from src.dashboard.overview_view import account_curves, account_figures, account_money, equity_table
 from src.dashboard.store import AccountSnapshot, DriftPrompt, read_account, read_drift
 from src.dashboard.trading_process import ProcessState
 
@@ -17,7 +20,9 @@ from src.dashboard.trading_process import ProcessState
 if TYPE_CHECKING:
     from starlette.responses import HTMLResponse
 
+    from src.dashboard.overview_view import AccountFigures, AccountMoney
     from src.dashboard.rendering import AccountStatus, Dashboard
+    from src.dashboard.settings import Account
 
 
 __all__: list[str] = ["PAGES", "router"]
@@ -49,6 +54,7 @@ class _Card:
     """Why it is not known whether the drift check asks something."""
     blocked: str | None
     """Why nothing can be answered now."""
+    figures: AccountFigures
 
     @property
     def current(self) -> bool:
@@ -74,26 +80,80 @@ def _card(entry: AccountStatus, currency: str) -> _Card:
     ]
     # What the snapshot says about the same file already is not said twice.
     problem = drift.problem if drift.problem not in snapshot.problems else None
-    return _Card(entry, snapshot, questions, problem, blocked_reason(entry.view))
+    current = entry.view.state in (ProcessState.RUNNING, ProcessState.NO_CONNECTION)
+    found = account_figures(entry.account, currency, current=current)
+    # What the card says already is not said twice.
+    said = {*snapshot.problems, drift.problem}
+    found = replace(found, problems=tuple(text for text in found.problems if text not in said))
+    return _Card(entry, snapshot, questions, problem, blocked_reason(entry.view), found)
 
 
-def _cards(dashboard: Dashboard) -> list[_Card]:
+def _cards(dashboard: Dashboard, mode: str | None = None) -> list[_Card]:
+    """One for each account, or only the one of *mode*."""
     currency = _currency(dashboard)
-    return [_card(entry, currency) for entry in dashboard.statuses()]
+    entries = [entry for entry in dashboard.statuses() if mode in (None, entry.account.mode)]
+    if mode is not None and not entries:
+        raise HTTPException(404)
+    return [_card(entry, currency) for entry in entries]
+
+
+def _account(dashboard: Dashboard, mode: str) -> Account:
+    if mode not in dashboard.trading:
+        raise HTTPException(404)
+    return dashboard.trading[mode].account
+
+
+def _money(dashboard: Dashboard, entry: AccountStatus) -> AccountMoney:
+    current = entry.view.state in (ProcessState.RUNNING, ProcessState.NO_CONNECTION)
+    return account_money(entry.account, _currency(dashboard), current=current)
 
 
 @router.get("/")
 def overview(request: Request) -> HTMLResponse:
-    """One card for each account."""
+    """A column for each account: its state and figures, its curves, its capital and positions."""
     dashboard: Dashboard = request.app.state.dashboard
-    return dashboard.page("overview.html", "/", cards=_cards(dashboard))
+    cards = _cards(dashboard)
+    amounts = {card.entry.account.mode: _money(dashboard, card.entry) for card in cards}
+    return dashboard.page("overview.html", "/", cards=cards, amounts=amounts)
 
 
 @router.get("/parts/overview")
-def overview_part(request: Request) -> HTMLResponse:
-    """The cards alone, for the refresh."""
+def overview_part(request: Request, mode: str | None = None) -> HTMLResponse:
+    """The state, the figures and the signals, for the refresh. The curves stay outside of it."""
     dashboard: Dashboard = request.app.state.dashboard
-    return dashboard.render("parts/overview.html", cards=_cards(dashboard), currency=_currency(dashboard))
+    return dashboard.render("parts/overview.html", cards=_cards(dashboard, mode), currency=_currency(dashboard))
+
+
+@router.get("/parts/overview/money")
+def overview_money_part(request: Request, mode: str) -> HTMLResponse:
+    """The capital and the positions of an account, for the refresh."""
+    dashboard: Dashboard = request.app.state.dashboard
+    _account(dashboard, mode)
+    entry = next(found for found in dashboard.statuses() if found.account.mode == mode)
+    return dashboard.render("parts/overview_money.html", account=entry.account, money=_money(dashboard, entry))
+
+
+@router.get("/trading/{mode}/curves")
+def curves(request: Request, mode: str) -> JSONResponse:
+    """The equity curves in the currency of the switch, and which strategies hold something."""
+    dashboard: Dashboard = request.app.state.dashboard
+    return JSONResponse(account_curves(_account(dashboard, mode), _currency(dashboard)))
+
+
+@router.get("/parts/trading/{mode}/equity")
+def equity_part(request: Request, mode: str, page: int = 1) -> HTMLResponse:
+    """The values of the curves as a table."""
+    dashboard: Dashboard = request.app.state.dashboard
+    columns, rows, number, pages = equity_table(_account(dashboard, mode), _currency(dashboard), page)
+    return dashboard.render(
+        "parts/trading_equity.html",
+        key=mode,
+        address=f"/parts/trading/{mode}/equity",
+        columns=columns,
+        rows=rows,
+        number=number,
+        pages=pages,
+    )
 
 
 @router.get("/parts/status")

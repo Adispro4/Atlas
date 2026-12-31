@@ -1,8 +1,25 @@
 {% extends "layout.html" %}
+{% import "parts/curves_card.html" as chart %}
 {% block title %}Overview{% endblock %}
+{% block head %}{{ chart.scripts() }}{% endblock %}
 {% block content %}
 <h1>Overview</h1>
-<div id="overview" class="cards" hx-get="/parts/overview" hx-trigger="every 5s, trading-changed from:body" hx-swap="innerHTML">
-  {% include "parts/overview.html" %}
+{# The accounts stand side by side and are never added together (R38). #}
+<div class="columns">
+  {% for card in cards %}
+  {% set account = card.entry.account %}
+  <div class="stack">
+    <div id="overview-{{ account.mode }}" class="stack" hx-get="/parts/overview?mode={{ account.mode }}"
+         hx-trigger="every 5s, trading-changed from:body" hx-swap="innerHTML">
+      {% with cards=[card] %}{% include "parts/overview.html" %}{% endwith %}
+    </div>
+    {{ chart.curves("Equity curves", account.mode, "/trading/" ~ account.mode ~ "/curves", "/parts/trading/" ~ account.mode ~ "/equity", currency,
+                    "Equity curves of the " ~ account.label ~ " account and of its strategies, with the drawdown below.") }}
+    <div id="overview-money-{{ account.mode }}" hx-get="/parts/overview/money?mode={{ account.mode }}"
+         hx-trigger="every 5s, trading-changed from:body" hx-swap="innerHTML">
+      {% with money=amounts[account.mode] %}{% include "parts/overview_money.html" %}{% endwith %}
+    </div>
+  </div>
+  {% endfor %}
 </div>
 {% endblock %}

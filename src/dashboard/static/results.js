@@ -78,22 +78,21 @@
 
   // ── Equity and drawdown ───────────────────────────────────────────────
 
+  // A page can hold several charts: each finds its own parts inside its [data-curves] box, or in the page.
   async function curves(element) {
-    const note = document.getElementById("curves-note");
-    const data = await fetchJson(element, note);
-    if (!data) {
-      return;
-    }
-    // With "equal" every line is a run of its own, as on the page that compares runs.
-    if ((!data.portfolio && !data.equal) || data.strategies.length + (data.portfolio ? 1 : 0) === 0 || data.days.length === 0) {
-      note.textContent = "There are no values to draw.";
-      return;
-    }
+    const root = element.closest("[data-curves]") || document;
+    const find = (name, id) => root.querySelector(name) || root.querySelector(id);
+    const note = find("[data-curves-note]", "#curves-note");
     const state = { show: "return", hover: null, pinned: new Set() };
-    const lines = data.portfolio ? [...data.strategies, data.portfolio] : data.strategies;
-    const portfolio = data.portfolio ? lines.length - 1 : -1;
-    const holding = data.holding || {};
-    const legend = document.getElementById("curve-legend");
+    let data;
+    let lines;
+    let portfolio;
+    let holding;
+    let held;
+    let drawn = false;
+    let wired = false;
+    const legend = find("[data-curve-legend]", "#curve-legend");
+    const keys = find("[data-curve-keys]", "#curve-keys");
     // What is compared with holding: the only strategy that is pressed, or else the portfolio.
     const chosen = () => (state.pinned.size === 1 ? [...state.pinned][0] : portfolio);
     // Plotly reads tags and %{...} in names, and a label of a run is free text.
@@ -105,7 +104,7 @@
       return index < 8 ? colour(`--cat-${index + 1}`) : colour("--cat-other");
     };
     const lit = (index) => index === portfolio || state.pinned.has(index) || state.hover === index
-      || (data.equal && state.hover === null && state.pinned.size === 0);
+      || (data.equal && state.hover === null && state.pinned.size === 0) || held.has(lines[index].name);
 
     function draw() {
       const money = state.show === "profit";
@@ -120,7 +119,7 @@
         };
         traces.push({ ...common, y: line[state.show], hovertemplate: `%{y:${format}}${unit}<extra>${plain(line.name)}</extra>` });
         traces.push({ ...common, y: line.drawdown, yaxis: "y2", hovertemplate: `drawdown %{y:.2f}%<extra>${plain(line.name)}</extra>` });
-        if (lit(index) && lines.length > 1) {
+        if (lit(index) && lines.length > 1 && line[state.show].some((value) => value !== null)) {
           let last = line[state.show].length - 1;
           while (last > 0 && line[state.show][last] === null) {
             last -= 1;
@@ -134,16 +133,16 @@
       });
       const index = chosen();
       const scope = index === portfolio ? "" : data.strategies[index].name;
-      const held = holding[scope];
-      if (held) {
+      const kept = holding[scope];
+      if (kept) {
         const common = {
-          x: data.days, name: plain(held.name), type: "scatter", mode: data.days.length > 1 ? "lines" : "markers",
+          x: data.days, name: plain(kept.name), type: "scatter", mode: data.days.length > 1 ? "lines" : "markers",
           line: { width: 2, color: index === portfolio ? colour("--muted") : tone(index), dash: "dash" }, meta: portfolio,
         };
-        traces.push({ ...common, y: held[state.show], hovertemplate: `%{y:${format}}${unit}<extra>${plain(held.name)}</extra>` });
-        traces.push({ ...common, y: held.drawdown, yaxis: "y2", hovertemplate: `drawdown %{y:.2f}%<extra>${plain(held.name)}</extra>` });
+        traces.push({ ...common, y: kept[state.show], hovertemplate: `%{y:${format}}${unit}<extra>${plain(kept.name)}</extra>` });
+        traces.push({ ...common, y: kept.drawdown, yaxis: "y2", hovertemplate: `drawdown %{y:.2f}%<extra>${plain(kept.name)}</extra>` });
       }
-      showScope(scope, index, held);
+      showScope(scope, index, kept);
       apart(labels, lines.flatMap((line) => line[state.show].filter((value) => value !== null)));
       const layout = Object.assign(baseLayout(), {
         margin: { l: 56, r: 12, t: 24, b: 32 },
@@ -157,14 +156,19 @@
         yaxis: axis({ domain: [0.34, 1], ticksuffix: money ? "" : "%" }),
         yaxis2: axis({ domain: [0, 0.25], ticksuffix: "%", rangemode: "tozero", nticks: 4 }),
       });
+      // The fall at which the kill switch acts, as far as it is in the currency shown.
+      if (data.limit) {
+        layout.shapes = [{ type: "line", xref: "paper", x0: 0, x1: 1, yref: "y2", y0: data.limit, y1: data.limit, line: { color: colour("--bad"), width: 1, dash: "dash" } }];
+        layout.annotations.push({ text: `Kill switch \u2212${Math.abs(data.limit)}%`, bgcolor: colour("--surface"), xref: "paper", yref: "y2", x: 1, y: data.limit, xanchor: "right", yanchor: "bottom", showarrow: false, font: { color: colour("--bad"), size: 11 } });
+      }
       window.Plotly.react(element, traces, layout, options);
-      for (const button of keys.children) {
+      for (const button of keys ? keys.children : []) {
         button.setAttribute("aria-pressed", String(state.pinned.has(Number(button.dataset.index))));
       }
     }
 
     // The legend of the compared pair, and the table beside holding of the same choice.
-    function showScope(scope, index, held) {
+    function showScope(scope, index, kept) {
       for (const table of document.querySelectorAll("#beside-holding [data-scope]")) {
         table.hidden = table.dataset.scope !== scope;
       }
@@ -172,12 +176,12 @@
         return;
       }
       legend.replaceChildren();
-      if (!held) {
+      if (!kept) {
         return;
       }
       const solid = index === portfolio ? "legend-portfolio" : `key-${index}`;
       const dashed = index === portfolio ? "legend-portfolio-holding" : `key-${index}`;
-      for (const [kind, name, style] of [[solid, lines[index].name, ""], [dashed, held.name, " key-line-dashed"]]) {
+      for (const [kind, name, style] of [[solid, lines[index].name, ""], [dashed, kept.name, " key-line-dashed"]]) {
         const entry = document.createElement("span");
         entry.className = `key ${kind}`;
         const mark = document.createElement("span");
@@ -235,51 +239,114 @@
       return found;
     }
 
-    const keys = document.getElementById("curve-keys");
-    data.strategies.forEach((line, index) => {
-      const button = document.createElement("button");
-      button.type = "button";
-      button.className = `button key key-${index}`;
-      button.dataset.index = String(index);
-      const mark = document.createElement("span");
-      mark.className = "key-line";
-      mark.setAttribute("aria-hidden", "true");
-      button.append(mark, line.name);
-      button.addEventListener("click", () => pin(index));
-      button.addEventListener("focus", () => hover(index));
-      button.addEventListener("blur", () => hover(null));
-      button.addEventListener("mouseenter", () => hover(index));
-      button.addEventListener("mouseleave", () => hover(null));
-      keys.append(button);
-    });
-    for (const button of document.querySelectorAll("[data-curve]")) {
+    function makeKeys() {
+      const focused = keys.contains(document.activeElement) ? document.activeElement.dataset.index : null;
+      keys.replaceChildren();
+      data.strategies.forEach((line, index) => {
+        const button = document.createElement("button");
+        button.type = "button";
+        button.className = `button key key-${index}`;
+        button.dataset.index = String(index);
+        const mark = document.createElement("span");
+        mark.className = "key-line";
+        mark.setAttribute("aria-hidden", "true");
+        button.append(mark, held.has(line.name) ? `${line.name} (holds)` : line.name);
+        button.addEventListener("click", () => pin(index));
+        button.addEventListener("focus", () => hover(index));
+        button.addEventListener("blur", () => hover(null));
+        button.addEventListener("mouseenter", () => hover(index));
+        button.addEventListener("mouseleave", () => hover(null));
+        keys.append(button);
+      });
+      if (focused !== null) {
+        keys.querySelector(`[data-index="${focused}"]`)?.focus();
+      }
+    }
+
+    function words() {
+      if (data.equal) {
+        return "Each line is the return of one run since its own start. Point at a name below to light one run.";
+      }
+      if (!data.strategies.length) {
+        return "";
+      }
+      if (data.held) {
+        return "The strong line is the account. A strong strategy holds something now. Point at a faint line, or press a name below, to light it.";
+      }
+      return "The strong line is the portfolio. Point at a faint line, or press a name below, to light a strategy.";
+    }
+
+    // Takes new data and keeps what is pressed, by name, because a strategy can be added.
+    function take(next) {
+      // With "equal" every line is a run of its own, as on the page that compares runs.
+      const empty = (!next.portfolio && !next.equal) || next.strategies.length + (next.portfolio ? 1 : 0) === 0 || next.days.length === 0;
+      if (empty) {
+        note.textContent = "There are no values to draw.";
+        element.hidden = true;
+        return;
+      }
+      const pressed = drawn ? [...state.pinned].map((index) => lines[index].name) : [];
+      const names = drawn ? JSON.stringify([data.strategies.map((line) => line.name), [...held]]) : "";
+      data = next;
+      lines = data.portfolio ? [...data.strategies, data.portfolio] : data.strategies;
+      portfolio = data.portfolio ? lines.length - 1 : -1;
+      holding = data.holding || {};
+      held = new Set(data.held || []);
+      state.hover = state.hover !== null && state.hover < lines.length ? state.hover : null;
+      state.pinned = new Set(lines.map((line, index) => (pressed.includes(line.name) ? index : null)).filter((index) => index !== null));
+      if (keys && names !== JSON.stringify([data.strategies.map((line) => line.name), [...held]])) {
+        makeKeys();
+      }
+      note.textContent = words();
+      element.hidden = false;
+      draw();
+      drawn = true;
+      if (!wired && data.strategies.length) {
+        wired = true;
+        element.on("plotly_hover", (event) => hover(nearest(event)));
+        element.on("plotly_unhover", () => hover(null));
+        element.on("plotly_click", (event) => {
+          const index = nearest(event);
+          if (index !== null) {
+            pin(index);
+          }
+        });
+      }
+    }
+
+    for (const button of root.querySelectorAll("[data-curve]")) {
       button.addEventListener("click", () => {
         state.show = button.dataset.curve;
-        for (const other of document.querySelectorAll("[data-curve]")) {
+        for (const other of root.querySelectorAll("[data-curve]")) {
           other.setAttribute("aria-pressed", String(other === button));
         }
-        draw();
-      });
-    }
-    if (data.equal) {
-      note.textContent = "Each line is the return of one run since its own start. Point at a name below to light one run.";
-    } else {
-      note.textContent = data.strategies.length
-        ? "The strong line is the portfolio. Point at a faint line, or press a name below, to light a strategy."
-        : "";
-    }
-    draw();
-    if (data.strategies.length) {
-      element.on("plotly_hover", (event) => hover(nearest(event)));
-      element.on("plotly_unhover", () => hover(null));
-      element.on("plotly_click", (event) => {
-        const index = nearest(event);
-        if (index !== null) {
-          pin(index);
+        if (drawn) {
+          draw();
         }
       });
     }
-    onTheme(draw);
+
+    let shown = null;
+    async function load() {
+      const next = await fetchJson(element, note);
+      if (!next) {
+        return;
+      }
+      // Drawn again only if something changed, so that the pointer does not lose its place each minute.
+      const text = JSON.stringify(next);
+      if (text !== shown) {
+        shown = text;
+        take(next);
+      } else if (drawn) {
+        note.textContent = words();
+      }
+    }
+
+    await load();
+    if (element.dataset.refresh) {
+      window.setInterval(load, Number(element.dataset.refresh) * 1000);
+    }
+    onTheme(() => drawn && !element.hidden && draw());
   }
 
   // ── Best and worst point of each trade ────────────────────────────────
@@ -361,8 +428,7 @@
     }
   }
 
-  const plot = document.getElementById("curves");
-  if (plot) {
+  for (const plot of document.querySelectorAll("#curves, [data-curves-plot]")) {
     curves(plot);
   }
   const points = document.getElementById("excursions");

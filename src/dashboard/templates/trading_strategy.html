@@ -1,0 +1,70 @@
+{% extends "layout.html" %}
+{% import "macros.html" as ui %}
+{% import "parts/curves_card.html" as chart %}
+{% import "parts/data_chart.html" as charts %}
+{% set account = page.account %}
+{% set title = "Strategy " ~ page.name %}
+{% block title %}{{ title }}{% endblock %}
+{% block head %}
+<link rel="stylesheet" href="/static/results.css?v={{ asset_version }}">
+<script src="/static/vendor/plotly.min.js?v={{ asset_version }}" defer></script>
+{{ charts.scripts() }}
+<script src="/static/results.js?v={{ asset_version }}" defer></script>
+{% endblock %}
+{% block content %}
+<p class="crumb"><a href="/trading/{{ account.mode }}">{{ account.label.capitalize() }} trading</a></p>
+<div class="page-head">
+  <h1>{{ page.name }}</h1>
+  {{ ui.account_badge(account) }}
+</div>
+<div class="stack">
+  <div id="strategy-{{ account.mode }}" class="stack" hx-get="/parts{{ address }}"
+       hx-trigger="every 5s, trading-changed from:body" hx-swap="innerHTML" hx-request='{"timeout": 10000}'>
+    {% include "parts/trading_strategy.html" %}
+  </div>
+
+  {{ chart.curves("Equity curve", account.mode, address ~ "/curves", "/parts" ~ address ~ "/equity", currency,
+                  "Equity curve of " ~ page.name ~ " with its drawdown below.") }}
+
+  <section class="card">
+    <header class="card-head"><h2>Trades on the price chart</h2></header>
+    {% if chart_symbols %}
+    <form class="fields" hx-get="/parts{{ address }}/chart" hx-target="#trade-chart" hx-swap="outerHTML" hx-trigger="change, submit">
+      <label for="chart-symbol">Symbol</label>
+      <select id="chart-symbol" name="symbol">
+        {% for name in chart_symbols %}<option value="{{ name }}"{% if chart_symbol == name %} selected{% endif %}>{{ name }}</option>{% endfor %}
+      </select>
+    </form>
+    <p class="muted">An arrow up is a purchase, an arrow down a sale. At an exit, "+" is a gain and "−" a loss. Point at a day to read what happened.</p>
+    {% include "parts/trading_price.html" %}
+    {% else %}
+    <p class="empty">It has not traded a symbol yet.</p>
+    {% endif %}
+  </section>
+
+  <section class="card">
+    <header class="card-head"><h2>Trades</h2></header>
+    {% include "parts/trading_trades.html" %}
+  </section>
+
+  <section class="card">
+    <header class="card-head card-head-wrap"><h2>Newest signals</h2>
+      <a href="/trading/{{ account.mode }}/signals?strategy={{ page.name | urlencode }}">All signals of {{ page.name }}</a></header>
+    {% if signals %}
+    <div class="table-box" tabindex="0" role="region" aria-label="Newest signals">
+      <table>
+        <caption class="hidden">The newest signals of {{ page.name }}</caption>
+        <thead><tr><th scope="col">Time</th><th scope="col">Symbol</th><th scope="col">Wanted</th><th scope="col">What became of it</th><th scope="col">Reason</th></tr></thead>
+        <tbody>
+          {% for signal in signals %}
+          <tr><td>{{ signal.at | local_time }}</td><td>{{ signal.symbol }}</td><td>{{ signal.wanted }}</td><td>{{ signal.outcome }}</td><td class="wrap">{{ signal.reason | day_names }}</td></tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+    {% else %}
+    <p class="empty">No signals are recorded.</p>
+    {% endif %}
+  </section>
+</div>
+{% endblock %}

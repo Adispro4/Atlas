@@ -1,0 +1,24 @@
+{% if rows %}
+<div class="table-box" tabindex="0" role="region" aria-label="Open positions">
+  <table class="nowrap-cells">
+    <caption class="hidden">Open positions with their stops, targets and open profit</caption>
+    <thead><tr><th scope="col">Symbol</th><th scope="col">Strategy</th><th scope="col">Shares</th><th scope="col">Open profit</th><th scope="col">Bought or sold at</th><th scope="col">Stop-loss</th><th scope="col">Target</th></tr></thead>
+    <tbody>
+      {% for row in rows %}
+      <tr>
+        <th scope="row">{{ row.symbol }}</th>
+        <td><a href="/trading/{{ mode }}/strategy/{{ row.strategy | urlencode }}">{{ row.strategy }}</a></td>
+        <td>{{ row.quantity }} {{ row.side }}</td>
+        <td>{{ row.profit }}</td>
+        <td>{{ row.price }}</td>
+        <td>{{ row.stops }}</td>
+        <td>{{ row.targets }}</td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</div>
+<p class="muted">Prices are in the currency of the listing. The open profit is stored for each strategy, not for each position.</p>
+{% else %}
+<p class="empty">No open positions.</p>
+{% endif %}

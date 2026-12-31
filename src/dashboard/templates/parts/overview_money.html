@@ -1,0 +1,27 @@
+{% import "macros.html" as ui %}
+{% call ui.card("Capital and positions", account.label, account.mode) %}
+  {% for problem in money.problems %}
+  {% call ui.notice() %}<p>{{ problem }}</p>{% endcall %}
+  {% endfor %}
+  {% if money.total %}
+  <p class="muted">As of {{ money.day }}.</p>
+  <dl class="figures figures-grid figures-tight">{% for label, value, note in money.total %}{{ ui.figure(label, value, note) }}{% endfor %}</dl>
+  {% endif %}
+  {% if money.shares %}
+  <h3>Capital by strategy</h3>
+  <ul class="shares">
+    {% for share in money.shares %}
+    <li>
+      <a href="/trading/{{ account.mode }}/strategy/{{ share.name | urlencode }}">{{ share.name }}</a>
+      <span class="muted">Allocated {{ share.allocated }}, in positions {{ share.in_use }}, cash {{ share.cash }}</span>
+      {# The wide part is what the strategy may use, the filled part what its positions use. #}
+      <span class="bar" aria-hidden="true"><span class="bar-allocated" style="width: {{ share.allocated_bar }}%"></span><span class="bar-used" style="width: {{ share.in_use_bar }}%"></span></span>
+    </li>
+    {% endfor %}
+  </ul>
+  <p class="muted">The pale part of a bar is what a strategy may use of the account, the strong part what its positions use.</p>
+  {% endif %}
+  <h3>Positions</h3>
+  {% if money.positions_note %}<p class="muted">{{ money.positions_note }}</p>{% endif %}
+  {% with rows=money.positions, mode=account.mode %}{% include "parts/position_table.html" %}{% endwith %}
+{% endcall %}

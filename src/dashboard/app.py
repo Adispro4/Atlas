@@ -28,8 +28,10 @@ from src.dashboard import (
     preview_routes,
     promote_routes,
     research_routes,
+    signal_routes,
     step_pages,
     step_routes,
+    strategy_page_routes,
     strategy_routes,
     system_routes,
     trading_routes,
@@ -123,7 +125,9 @@ def create_app(settings: Settings) -> FastAPI:
         research_routes,
         data_routes,
         trading_routes,
+        signal_routes,
         account_routes,
+        strategy_page_routes,
         system_routes,
     ):
         app.include_router(module.router)

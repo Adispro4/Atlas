@@ -47,6 +47,8 @@ __all__: list[str] = [
     "read_account",
     "read_drift",
     "read_holdings",
+    "table_columns",
+    "table_rows",
 ]
 
 _TIMEOUT_SECONDS = 1.0
@@ -427,6 +429,20 @@ def _last_equity(path: Path, currency: str) -> EquityRecord | None:
     if row is None:
         return None
     return EquityRecord(date.fromisoformat(str(row[0])), _moment(row[1]), _amount(row[2]), str(row[3]), old)
+
+
+def table_columns(path: Path, table: str) -> frozenset[str]:
+    """The columns of *table*, none while the file or the table is not there."""
+    if not path.exists():
+        return frozenset()
+    with closing(_connect(path)) as connection:
+        found = connection.execute("SELECT * FROM pragma_table_info(?)", (table,))
+        return frozenset(str(row[1]) for row in found)
+
+
+def table_rows(path: Path, table: str, query: str, parameters: tuple[object, ...] = ()) -> list[tuple[object, ...]]:
+    """Every row of *query*, none while the file or *table* is not there yet."""
+    return _all_rows(path, table, query, parameters)
 
 
 def _connect(path: Path) -> sqlite3.Connection:

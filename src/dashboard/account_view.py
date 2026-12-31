@@ -18,6 +18,8 @@ from src.core.errors import ConfigurationError
 from src.core.markets import MARKETS, US
 from src.core.releases import ReleaseError, ReleaseStore
 from src.dashboard import formatting
+from src.dashboard.figures import strategy_figures
+from src.dashboard.performance import read_equity
 from src.dashboard.store import file_facts, read_drift, read_holdings
 from src.dashboard.trading_process import ProcessState
 
@@ -47,6 +49,7 @@ __all__: list[str] = [
     "number",
     "portfolio_of",
     "release_of",
+    "stored_entry",
     "title_of",
 ]
 
@@ -133,6 +136,7 @@ class Entry:
     drift_rule: str | None = None
     """What follows if it falls further than its backtest makes likely. Only for one in the portfolio."""
     half_size: bool = False
+    figures: list[tuple[str, str, str | None]] = field(default_factory=list)
 
     @property
     def orphan(self) -> bool:
@@ -276,6 +280,10 @@ def account_page(dashboard: Dashboard, mode: str) -> AccountPage:
 
     drift = read_drift(account)
     entries = _entries(portfolio, live, holdings, store, drift.halved)
+    currency = dashboard.setting("currency", "GBP")
+    book = read_equity(account, currency)
+    for entry in entries:
+        entry.figures = strategy_figures(book.strategies.get(entry.name), currency)
     changes = _changes(account, view, portfolio, store)
     apply_blocked = None
     if live is not None and live.busy_until is not None:
@@ -312,7 +320,7 @@ def account_page(dashboard: Dashboard, mode: str) -> AccountPage:
         entries=entries,
         offers=offers,
         offers_note=offers_note,
-        problems=tuple(dict.fromkeys([*holdings.problems, *([drift.problem] if drift.problem else [])])),
+        problems=tuple(dict.fromkeys([*holdings.problems, *filter(None, [drift.problem]), *book.problems])),
     )
 
 
@@ -518,6 +526,11 @@ def _stored_entries(holdings: Holdings, wanted: set[str]) -> dict[str, Entry]:
         entry.entry_orders = orders.get(name, 0)
         entries[name] = entry
     return entries
+
+
+def stored_entry(holdings: Holdings, name: str) -> Entry:
+    """A strategy that only the databases know, as it was last recorded."""
+    return _from_record(name, holdings.strategies.get(name))
 
 
 def _from_record(name: str, record: StoredStrategy | None) -> Entry:

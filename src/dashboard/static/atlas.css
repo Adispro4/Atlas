@@ -335,3 +335,20 @@ h3 { font-size: 13px; margin: calc(var(--space) * 2) 0 var(--space); }
 .result .notice { margin-bottom: 0; }
 .holding { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space); margin-bottom: 4px; }
 .inline-input { width: 7em; padding: 4px var(--space); border: 1px solid var(--line); border-radius: var(--radius); background: var(--surface); color: var(--text); font: inherit; }
+
+/* The trading pages: the accounts side by side, and how much of the capital each strategy uses. */
+.columns { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 460px), 1fr)); gap: calc(var(--space) * 2); align-items: start; }
+.columns > * { min-width: 0; grid-template-columns: minmax(0, 1fr); }
+.card-head-wrap { flex-wrap: wrap; }
+/* Figures with long notes would else take a line each. */
+.figures-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 155px), 1fr)); align-items: start; gap: calc(var(--space) * 2); }
+.figures-grid .figure { min-width: 0; }
+/* Dates and amounts stay on one line, and the box of the table scrolls. */
+.nowrap-cells td, [id^="equity-table-"] td { white-space: nowrap; }
+.shares { margin: 0 0 var(--space); padding: 0; list-style: none; }
+.shares li { padding: 6px 0; border-bottom: 1px solid var(--line); }
+.shares a { margin-right: var(--space); }
+.bar { display: block; position: relative; height: 10px; margin-top: 4px; border: 1px solid var(--muted); border-radius: var(--radius); overflow: hidden; }
+.bar > span { position: absolute; top: 0; bottom: 0; left: 0; }
+.bar-allocated { background: color-mix(in srgb, var(--accent) 25%, transparent); }
+.bar-used { background: var(--accent); }

@@ -1,0 +1,52 @@
+{% extends "layout.html" %}
+{% block title %}{{ title }}{% endblock %}
+{% block head %}
+  <link rel="stylesheet" href="/static/signals.css?v={{ asset_version }}">
+  <script src="/static/signals.js?v={{ asset_version }}" defer></script>
+{% endblock %}
+{% block content %}
+{% import "macros.html" as ui %}
+<div class="page-head">
+  <h1>Signals and orders</h1>
+  {{ ui.account_badge(account) }}
+  <a href="/trading/{{ account.mode }}">{{ account.label.capitalize() }} trading</a>
+</div>
+{# A plain form: the filters stay in the address, so that a link such as ?strategy=NAME works. #}
+<form class="fields" method="get" action="/trading/{{ account.mode }}/signals">
+  <label for="f-day">Day</label>
+  <select id="f-day" name="day">
+    <option value="">Newest day</option>
+    <option value="all"{% if filters.day == "all" %} selected{% endif %}>All days</option>
+    {% for value, words in listing.days %}
+    <option value="{{ value }}"{% if filters.day == value %} selected{% endif %}>{{ words }}</option>
+    {% endfor %}
+  </select>
+  <label for="f-strategy">Strategy</label>
+  <select id="f-strategy" name="strategy">
+    <option value="">All</option>
+    {% for name in listing.strategies %}
+    <option value="{{ name }}"{% if filters.strategy == name %} selected{% endif %}>{{ name }}</option>
+    {% endfor %}
+  </select>
+  <label for="f-symbol">Symbol</label>
+  <select id="f-symbol" name="symbol">
+    <option value="">All</option>
+    {% for name in listing.symbols %}
+    <option value="{{ name }}"{% if filters.symbol == name %} selected{% endif %}>{{ name }}</option>
+    {% endfor %}
+  </select>
+  <label for="f-outcome">Outcome</label>
+  <select id="f-outcome" name="outcome">
+    <option value="">All</option>
+    {% for value, words in outcomes.items() %}
+    <option value="{{ value }}"{% if filters.outcome == value %} selected{% endif %}>{{ words }}</option>
+    {% endfor %}
+  </select>
+  <button type="submit" class="button button-primary">Show</button>
+</form>
+<p class="muted">Days are those of New York. Times are your local time.</p>
+<div id="signals"{% if listing.live %} hx-get="/parts/trading/{{ account.mode }}/signals?{{ filters.query() }}"
+     hx-trigger="every 15s" hx-swap="innerHTML" hx-request='{"timeout": 10000}'{% endif %}>
+  {% include "parts/signals.html" %}
+</div>
+{% endblock %}
