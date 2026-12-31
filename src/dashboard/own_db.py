@@ -16,14 +16,23 @@ from src.core.errors import ConfigurationError
 
 
 if TYPE_CHECKING:
-    from collections.abc import Iterator, Mapping
+    from collections.abc import Collection, Iterator, Mapping
     from pathlib import Path
 
 
-__all__: list[str] = ["ActionRecord", "ConfigChange", "OwnDatabase", "StoredComparison", "Wish"]
+__all__: list[str] = [
+    "ActionRecord",
+    "ConfigChange",
+    "NewFinding",
+    "OwnDatabase",
+    "StoredComparison",
+    "StoredIncident",
+    "StoredReport",
+    "Wish",
+]
 
 SCHEMA_VERSION = 3
-"""2: ``config_changes``. 3: ``comparisons``."""
+"""2: ``config_changes``. 3: ``comparisons``, ``reports`` and ``incidents``."""
 _TIMEOUT_SECONDS = 5.0
 _SHORT_TIMEOUT_SECONDS = 1.0
 """For a record that somebody waits for in a hurry."""
@@ -102,6 +111,40 @@ _DDL: tuple[str, ...] = (
         PRIMARY KEY (account, release_id, last_day)
     )
     """,
+    """
+    CREATE TABLE IF NOT EXISTS reports (
+        account TEXT NOT NULL,
+        day TEXT NOT NULL,
+        at TEXT NOT NULL,
+        notes TEXT NOT NULL,
+        complete INTEGER NOT NULL,
+        PRIMARY KEY (account, day)
+    )
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS incidents (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        account TEXT NOT NULL,
+        day TEXT NOT NULL,
+        key TEXT NOT NULL,
+        check_name TEXT NOT NULL,
+        strategy TEXT NOT NULL,
+        symbol TEXT NOT NULL,
+        serious INTEGER NOT NULL,
+        expected TEXT NOT NULL,
+        happened TEXT NOT NULL,
+        why TEXT NOT NULL,
+        action TEXT NOT NULL,
+        evidence TEXT NOT NULL,
+        status TEXT NOT NULL CHECK (status IN ('open', 'solved', 'closed')),
+        first_seen TEXT NOT NULL,
+        last_seen TEXT NOT NULL,
+        closed_reason TEXT,
+        note TEXT,
+        told_at TEXT,
+        UNIQUE (account, key)
+    )
+    """,
 )
 
 
@@ -149,6 +192,67 @@ class StoredComparison:
     counts: Mapping[str, Any]
     differences: list[Mapping[str, Any]]
     problem: str | None
+
+
+CLOSED_REASON = "A later look at this day no longer found it."
+
+_INCIDENT = (
+    "id, account, day, key, check_name, strategy, symbol, serious, expected, happened, why, action, evidence, "
+    "status, first_seen, last_seen, closed_reason, note, told_at"
+)
+
+
+@dataclass(frozen=True)
+class StoredIncident:
+    """One finding of a report, with what became of it."""
+
+    id: int
+    account: str
+    day: str
+    key: str
+    check: str
+    strategy: str
+    symbol: str
+    serious: bool
+    expected: str
+    happened: str
+    why: str
+    action: str
+    evidence: list[str]
+    status: str
+    first_seen: str
+    last_seen: str
+    closed_reason: str | None
+    note: str | None
+    told_at: str | None
+
+
+@dataclass(frozen=True)
+class StoredReport:
+    """That an account and a day were looked at."""
+
+    account: str
+    day: str
+    at: str
+    notes: list[str]
+    complete: bool
+    """The comparison with the backtest of that day was there."""
+
+
+@dataclass(frozen=True)
+class NewFinding:
+    """A finding to keep. See ``src.core.incident_checks.Finding``."""
+
+    key: str
+    check: str
+    strategy: str
+    symbol: str
+    serious: bool
+    expected: str
+    happened: str
+    why: str
+    action: str
+    evidence: list[str]
 
 
 _COMPARISON = "account, strategy, release_id, first_day, last_day, bars_day, at, run_id, counts, differences, problem"
@@ -370,6 +474,124 @@ class OwnDatabase:
             for row in rows
         ]
 
+    # ── Incident reports ─────────────────────────────────────────────────
+
+    def save_report(
+        self,
+        account: str,
+        day: str,
+        findings: Collection[NewFinding],
+        *,
+        judged: Collection[str],
+        notes: Collection[str],
+        complete: bool,
+    ) -> None:
+        """Keep a look at *day*.
+
+        A finding that is there already is updated, with its note and its state. One that was closed by
+        itself opens again. An open one of a check in *judged* that is no longer found is closed.
+        """
+        now = _now()
+        with self.connect() as connection:
+            connection.execute(
+                "INSERT OR REPLACE INTO reports (account, day, at, notes, complete) VALUES (?, ?, ?, ?, ?)",
+                (account, day, now, json.dumps(list(notes)), int(complete)),
+            )
+            for found in findings:
+                connection.execute(
+                    "INSERT INTO incidents (account, day, key, check_name, strategy, symbol, serious, expected, "
+                    "happened, why, action, evidence, status, first_seen, last_seen) "
+                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'open', ?, ?) "
+                    "ON CONFLICT (account, key) DO UPDATE SET serious = excluded.serious, "
+                    "expected = excluded.expected, happened = excluded.happened, why = excluded.why, "
+                    "action = excluded.action, evidence = excluded.evidence, last_seen = excluded.last_seen, "
+                    "status = CASE status WHEN 'closed' THEN 'open' ELSE status END, closed_reason = NULL",
+                    (
+                        account,
+                        day,
+                        found.key,
+                        found.check,
+                        found.strategy,
+                        found.symbol,
+                        int(found.serious),
+                        found.expected,
+                        found.happened,
+                        found.why,
+                        found.action,
+                        json.dumps(found.evidence),
+                        now,
+                        now,
+                    ),
+                )
+            keys = {found.key for found in findings}
+            rows = connection.execute(
+                "SELECT id, key, check_name FROM incidents WHERE account = ? AND day = ? AND status = 'open'",
+                (account, day),
+            ).fetchall()
+            connection.executemany(
+                "UPDATE incidents SET status = 'closed', closed_reason = ? WHERE id = ?",
+                [(CLOSED_REASON, number) for number, key, check in rows if check in judged and key not in keys],
+            )
+
+    def reports(self, account: str, limit: int = 100) -> list[StoredReport]:
+        """The newest days first."""
+        with closing(self._connect()) as connection:
+            rows = connection.execute(
+                "SELECT account, day, at, notes, complete FROM reports WHERE account = ? ORDER BY day DESC LIMIT ?",
+                (account, limit),
+            ).fetchall()
+        return [StoredReport(a, day, at, json.loads(notes), bool(done)) for a, day, at, notes, done in rows]
+
+    def report(self, account: str, day: str) -> StoredReport | None:
+        with closing(self._connect()) as connection:
+            row = connection.execute(
+                "SELECT account, day, at, notes, complete FROM reports WHERE account = ? AND day = ?", (account, day)
+            ).fetchone()
+        return None if row is None else StoredReport(row[0], row[1], row[2], json.loads(row[3]), bool(row[4]))
+
+    def incidents(self, account: str, *, day: str | None = None, open_only: bool = False) -> list[StoredIncident]:
+        """Open ones first, then the serious ones, then the newest day."""
+        where, values = "account = ?", [account]
+        if day is not None:
+            where, values = f"{where} AND day = ?", [*values, day]
+        if open_only:
+            where = f"{where} AND status = 'open'"
+        with closing(self._connect()) as connection:
+            rows = connection.execute(
+                f"SELECT {_INCIDENT} FROM incidents WHERE {where} "  # noqa: S608 - fixed names
+                "ORDER BY status != 'open', serious DESC, day DESC, id",
+                values,
+            ).fetchall()
+        return [_incident(row) for row in rows]
+
+    def incident(self, number: int) -> StoredIncident | None:
+        with closing(self._connect()) as connection:
+            row = connection.execute(f"SELECT {_INCIDENT} FROM incidents WHERE id = ?", (number,)).fetchone()  # noqa: S608
+        return None if row is None else _incident(row)
+
+    def set_incident_note(self, number: int, note: str) -> bool:
+        with self.connect() as connection:
+            cursor = connection.execute("UPDATE incidents SET note = ? WHERE id = ?", (note or None, number))
+        return cursor.rowcount == 1
+
+    def solve_incident(self, number: int) -> bool:
+        """``False`` if there is no open one with this number."""
+        with self.connect() as connection:
+            cursor = connection.execute(
+                "UPDATE incidents SET status = 'solved' WHERE id = ? AND status = 'open'", (number,)
+            )
+        return cursor.rowcount == 1
+
+    def mark_incident_told(self, number: int) -> None:
+        with self.connect() as connection:
+            connection.execute("UPDATE incidents SET told_at = ? WHERE id = ?", (_now(), number))
+
+    def newest_comparison(self, account: str) -> str | None:
+        """When a comparison of this account was saved last."""
+        with closing(self._connect()) as connection:
+            row = connection.execute("SELECT MAX(at) FROM comparisons WHERE account = ?", (account,)).fetchone()
+        return None if row[0] is None else str(row[0])
+
     def recent_actions(self, limit: int = 50) -> list[ActionRecord]:
         """The newest actions first."""
         with closing(self._connect()) as connection:
@@ -379,6 +601,13 @@ class OwnDatabase:
                 (limit,),
             ).fetchall()
         return [ActionRecord(*row) for row in rows]
+
+
+def _incident(row: tuple[Any, ...]) -> StoredIncident:
+    values = list(row)
+    values[7] = bool(values[7])
+    values[12] = json.loads(values[12])
+    return StoredIncident(*values)
 
 
 def _now() -> str:

@@ -33,11 +33,13 @@ __all__: list[str] = [
     "LogLine",
     "LogLines",
     "LogPage",
+    "LogRecords",
     "PageLine",
     "find_log_files",
     "hide_account_numbers",
     "read_log_lines",
     "read_log_page",
+    "read_log_records",
 ]
 
 MOST_LINES = 200
@@ -173,7 +175,9 @@ def _files(log_file: Path) -> list[tuple[date | None, Path]]:
     return [*rotated, (None, log_file)] if log_file.exists() else rotated
 
 
-def _read_window(files: list[tuple[date | None, Path]], start: datetime, end: datetime, reading: _Reading) -> None:
+def _read_window(
+    files: list[tuple[date | None, Path]], start: datetime, end: datetime, reading: _Reading | _Collecting
+) -> None:
     # The name has the day on the clock of the computer, which is at most a day from that of UTC.
     earliest = start.date() - timedelta(days=1)
     for day, path in files:
@@ -191,7 +195,7 @@ def _read_window(files: list[tuple[date | None, Path]], start: datetime, end: da
             _scan(handle, start, end, reading)
 
 
-def _scan(handle: BinaryIO, start: datetime, end: datetime, reading: _Reading) -> None:
+def _scan(handle: BinaryIO, start: datetime, end: datetime, reading: _Reading | _Collecting) -> None:
     while not reading.over:
         raw = handle.readline(_LONGEST_LINE)
         if not raw:
@@ -259,6 +263,83 @@ def _line(raw: bytes, at: datetime, names: re.Pattern[str]) -> LogLine | None:
         message = f"{message[:_LONGEST_MESSAGE]} (cut)"
     level = str(record.get("level", ""))
     return LogLine(at, _LEVELS.get(level, level.capitalize()), level in ("WARNING", "ERROR", "CRITICAL"), message)
+
+
+# ── The incident reports ─────────────────────────────────────────────────
+
+
+@dataclass(frozen=True)
+class LogRecords:
+    """Lines of a part of the log, the oldest first, as ``(time, level, message)``."""
+
+    lines: tuple[tuple[datetime, str, str], ...]
+    cut: bool
+    """Not all of the part was read."""
+    problem: str | None = None
+
+
+class _Collecting:
+    """The lines of one of *levels* or whose message starts with one of *starting*, or all of them."""
+
+    def __init__(
+        self, levels: frozenset[str], starting: tuple[str, ...], deadline: float, clock: Callable[[], float], most: int
+    ) -> None:
+        self.levels, self.starting = levels, starting
+        self.words = [word.encode() for word in (*levels, *starting)]
+        self.deadline, self.clock, self.most = deadline, clock, most
+        self.found: list[tuple[datetime, str, str]] = []
+        self.cut = False
+
+    @property
+    def over(self) -> bool:
+        self.cut = self.cut or self.clock() > self.deadline
+        return self.cut
+
+    def take(self, raw: bytes, at: datetime) -> None:
+        if self.words and not any(word in raw for word in self.words):
+            return
+        try:
+            record = json.loads(raw)
+            message, level = record["message"], str(record.get("level", ""))
+            if not isinstance(message, str):
+                return
+        except (ValueError, KeyError, TypeError, RecursionError):
+            return
+        message = hide_account_numbers(message.partition(_TRACE)[0].rstrip())
+        if self.words and level not in self.levels and not message.startswith(self.starting or ("\0",)):
+            return
+        if len(self.found) >= self.most:
+            self.cut = True
+            return
+        if len(message) > _LONGEST_MESSAGE:
+            message = f"{message[:_LONGEST_MESSAGE]} (cut)"
+        self.found.append((at, level[:20], message))
+
+
+def read_log_records(
+    log_file: Path,
+    start: datetime,
+    end: datetime,
+    *,
+    levels: frozenset[str] = frozenset(),
+    starting: tuple[str, ...] = (),
+    most: int = 2000,
+    seconds: float = 2.0,
+    clock: Callable[[], float] = time.monotonic,
+) -> LogRecords:
+    """The lines from *start* to *end* of one of *levels* or beginning with one of *starting*.
+
+    Without both, every line. At most *most* lines and *seconds* are used, which ``cut`` says.
+    """
+    reading = _Collecting(levels, starting, clock() + seconds, clock, most)
+    try:
+        files = _files(log_file)
+        if not files:
+            return LogRecords((), cut=False, problem="There is no log file.")
+        _read_window(files, start, end, reading)
+    except OSError as exc:
+        return LogRecords(tuple(reading.found), cut=True, problem=f"The log cannot be read: {type(exc).__name__}.")
+    return LogRecords(tuple(reading.found), reading.cut)
 
 
 # ── The Logs page ────────────────────────────────────────────────────────

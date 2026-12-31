@@ -392,3 +392,22 @@ h3 { font-size: 13px; margin: calc(var(--space) * 2) 0 var(--space); }
 .shares a, .share-name { overflow-wrap: anywhere; }
 .currencies { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 260px), 1fr)); gap: calc(var(--space) * 2); }
 .currencies h3 { margin-top: var(--space); }
+
+/* The Settings page. */
+.weight-list, .alert-list { margin: var(--space) 0; padding: 0; list-style: none; }
+.alert-list { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(17em, 100%), 1fr)); gap: var(--space) calc(var(--space) * 2); }
+.order-buttons { display: flex; gap: var(--space); margin-left: auto; }
+.setting-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(13em, 100%), 1fr)); gap: calc(var(--space) * 2); align-items: start; }
+.drift-choice { margin: 0; padding: 0; border: 0; }
+.drift-choice legend { margin-bottom: 4px; padding: 0; font-weight: 600; }
+.limit-group { margin: calc(var(--space) * 2) 0 0; }
+.setting { display: grid; grid-template-columns: minmax(0, 18em) minmax(0, 1fr); gap: var(--space) calc(var(--space) * 2); padding: calc(var(--space) * 1.5) 0; border-bottom: 1px solid var(--line); }
+.setting-words p { margin: 0 0 4px; }
+.input-unit { display: flex; align-items: center; gap: var(--space); }
+.input-unit input { flex: 1; min-width: 0; }
+.input-unit span { color: var(--muted); font-size: 12px; }
+.field input:disabled { opacity: 0.6; }
+@media (max-width: 640px) { .setting { grid-template-columns: minmax(0, 1fr); } }
+.drift-choice .check { font-weight: 400; }
+.drift-choice .check input[type="radio"] { width: auto; margin: 0; padding: 0; }
+.alert-list .check { align-items: flex-start; }

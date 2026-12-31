@@ -1,0 +1,34 @@
+{% extends "layout.html" %}
+{% import "macros.html" as ui %}
+{% block title %}{{ title }}{% endblock %}
+{% block head %}
+<script src="/static/settings.js?v={{ asset_version }}" defer></script>
+{% endblock %}
+{% block content %}
+<div class="page-head">
+  <h1>Settings</h1>
+  {{ ui.account_badge(account) }}
+</div>
+{% with mode=account.mode, current="settings" %}{% include "parts/account_links.html" %}{% endwith %}
+{% set base = "/parts/trading/" ~ account.mode ~ "/settings" %}
+<div class="stack">
+  {# The answers to commands stay, whatever is drawn again. #}
+  <div>
+    <div id="result-settings" class="result" role="status"></div>
+    <div id="result-state" class="result" role="status"></div>
+  </div>
+  <div id="settings-state" class="stack" hx-get="{{ base }}"
+       hx-trigger="every 5s, trading-changed from:body, settings-saved from:body" hx-swap="innerHTML" hx-request='{"timeout": 10000}'>
+    {% include "parts/settings_state.html" %}
+  </div>
+  {# The fields are not refreshed while someone types in them. #}
+  <div id="settings-form" class="stack" hx-get="/trading/{{ account.mode }}/settings/form" hx-trigger="settings-saved from:body"
+       hx-swap="innerHTML" hx-request='{"timeout": 10000}'>
+    {% include "parts/settings_form.html" %}
+  </div>
+  <div id="settings-history" class="stack" hx-get="{{ base }}/history"
+       hx-trigger="every 15s, settings-saved from:body" hx-swap="innerHTML" hx-request='{"timeout": 10000}'>
+    {% include "parts/settings_history.html" %}
+  </div>
+</div>
+{% endblock %}

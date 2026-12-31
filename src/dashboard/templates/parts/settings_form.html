@@ -1,0 +1,96 @@
+{% import "macros.html" as ui %}
+{% if form.problem %}
+{% call ui.card("Weights and limits") %}<p>{{ form.problem }}</p>{% endcall %}
+{% else %}
+{% set account = form.account %}
+<div id="settings-stale" hidden>
+  {% call ui.notice("bad") %}<p>The portfolio file has changed since this page was loaded. Load the page again.</p>{% endcall %}
+</div>
+{# A field of a strategy that is not paused is locked. settings.js follows the state above. #}
+<form class="stack" data-settings hx-get="/trading/{{ account.mode }}/settings/confirm/change" hx-target="#dialog-area"
+      hx-request='{"timeout": 30000}' novalidate>
+  <input type="hidden" name="stamp" value="{{ form.stamp }}">
+
+  {% call ui.card("Weights", account.label, account.mode) %}
+    <p class="muted">The weight is the share of the equity that a strategy works with. If money or a limit is enough for only some of the orders of a morning, the strategies further up get it first.</p>
+    <ol class="weight-list">
+      {% for row in form.rows %}
+      <li class="entry" data-row>
+        <input type="hidden" name="order" value="{{ row.name }}">
+        <div class="entry-head">
+          <h3>{{ row.name }}</h3>
+          {{ ui.badge(row.state_words, "neutral") }}
+          <span class="order-buttons">
+            <button type="button" class="button" data-move="up" id="up-{{ row.name }}" aria-label="Move {{ row.name }} up"{% if loop.first %} disabled{% endif %}>Up</button>
+            <button type="button" class="button" data-move="down" id="down-{{ row.name }}" aria-label="Move {{ row.name }} down"{% if loop.last %} disabled{% endif %}>Down</button>
+          </span>
+        </div>
+        {% if row.note %}<p class="muted">{{ row.note }}</p>{% endif %}
+        <p class="muted" data-lock-note="{{ row.name }}"{% if not row.locked %} hidden{% endif %}>Locked until it is paused.</p>
+        <div class="setting-grid">
+          <div class="field">
+            <label for="weight-{{ row.name }}">Weight in %</label>
+            <input id="weight-{{ row.name }}" type="text" inputmode="decimal" name="weight-{{ row.name }}" value="{{ row.weight }}" autocomplete="off" data-lock="{{ row.name }}"{% if row.locked %} disabled{% endif %}>
+          </div>
+          <fieldset class="field drift-choice">
+            <legend>Drift check</legend>
+            <label class="check"><input type="radio" id="drift-alert-{{ row.name }}" name="drift-{{ row.name }}" value="alert" data-lock="{{ row.name }}"{% if not row.automatic %} checked{% endif %}{% if row.locked %} disabled{% endif %}> Only tells you</label>
+            <label class="check"><input type="radio" id="drift-auto-{{ row.name }}" name="drift-{{ row.name }}" value="automatic" data-lock="{{ row.name }}"{% if row.automatic %} checked{% endif %}{% if row.locked %} disabled{% endif %}> Acts by itself</label>
+          </fieldset>
+          <div class="field">
+            <label for="fall-{{ row.name }}">Pause at a fall of % (optional)</label>
+            <input id="fall-{{ row.name }}" type="text" inputmode="decimal" name="fall-{{ row.name }}" value="{{ row.fall }}" autocomplete="off" data-lock="{{ row.name }}"{% if row.locked %} disabled{% endif %}>
+            <small>Counts only if it acts by itself.</small>
+          </div>
+        </div>
+      </li>
+      {% else %}
+      <li class="empty">No strategy is in the portfolio.</li>
+      {% endfor %}
+    </ol>
+    <p>As saved, the weights add up to {{ form.total }}. {{ form.left }} is left.</p>
+  {% endcall %}
+
+  {% call ui.card("Limits") %}
+    <p class="muted" data-lock-note="*"{% if not form.locked %} hidden{% endif %}>All limits are locked until every strategy is paused, because each of them holds for the whole account.</p>
+    {% for group, fields in form.groups %}
+    <h3 class="limit-group">{{ group }}</h3>
+    {% for item in fields %}
+    <div class="setting">
+      <div class="field">
+        <label for="limit-{{ item.name }}">{{ item.label }}</label>
+        <span class="input-unit">
+          <input id="limit-{{ item.name }}" type="text" inputmode="decimal" name="limit-{{ item.name }}" value="{{ item.value }}" autocomplete="off"{% if item.fixed %} disabled{% else %} data-lock="*"{% if form.locked %} disabled{% endif %}{% endif %}>
+          <span>{{ item.unit }}</span>
+        </span>
+      </div>
+      <div class="setting-words">
+        <p>{{ item.words }}</p>
+        {% if item.source %}<p class="muted">{{ item.source }}</p>{% endif %}
+        {% for line in item.used %}<p class="muted">{{ line }}</p>{% endfor %}
+      </div>
+    </div>
+    {% endfor %}
+    {% endfor %}
+    <p class="muted">What is used is shown as it was when the page was loaded.</p>
+  {% endcall %}
+
+  {% call ui.card("Alerts") %}
+    <p class="muted">Which messages are sent to your phone. A change of this needs no pause.</p>
+    {% if form.alerts_note %}<p>{{ form.alerts_note }}</p>{% else %}<input type="hidden" name="alerts" value="shown">{% endif %}
+    <ul class="alert-list">
+      {% for alert in form.alerts %}
+      <li><label class="check">
+        <input type="checkbox" id="send-{{ alert.event }}"{% if not alert.always %} name="send" value="{{ alert.event }}"{% endif %}{% if alert.on %} checked{% endif %}{% if alert.always or form.alerts_note %} disabled{% endif %}>
+        <span>{{ alert.title }}{% if alert.always %} <span class="muted">(always on)</span>{% endif %}</span>
+      </label></li>
+      {% endfor %}
+    </ul>
+  {% endcall %}
+
+  <div class="form-actions">
+    <button type="submit" class="button button-primary">Check the changes</button>
+    <span class="muted">Nothing is saved before you have seen the changes.</span>
+  </div>
+</form>
+{% endif %}

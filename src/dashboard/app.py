@@ -25,11 +25,13 @@ from src.dashboard import (
     compare_routes,
     data_routes,
     drift_routes,
+    incident_routes,
     money_routes,
     path_routes,
     preview_routes,
     promote_routes,
     research_routes,
+    settings_routes,
     signal_routes,
     step_pages,
     step_routes,
@@ -41,6 +43,7 @@ from src.dashboard import (
 from src.dashboard.actions import ActionRunner
 from src.dashboard.comparer import Comparer
 from src.dashboard.drift_view import DriftCache
+from src.dashboard.incidents import IncidentKeeper
 from src.dashboard.jobs import JobQueue
 from src.dashboard.navigation import Navigation
 from src.dashboard.own_db import OwnDatabase
@@ -97,6 +100,7 @@ def create_app(settings: Settings) -> FastAPI:
         comparer.start()
         # Without a bot nobody could be told, so nothing is watched.
         notifier = create_notifier(settings.research.notifications, "DASHBOARD")
+        keeper.start(notifier)
         watcher = None
         if notifier is not None:
             watcher = Watcher(dashboard.trading, notifier, database, time_zone=settings.time_zone)
@@ -105,6 +109,7 @@ def create_app(settings: Settings) -> FastAPI:
             yield
         finally:
             comparer.close()
+            keeper.close()
             if watcher is not None:
                 watcher.close()
             if notifier is not None:
@@ -112,11 +117,13 @@ def create_app(settings: Settings) -> FastAPI:
             jobs.close()
 
     comparer = Comparer(dashboard.trading, jobs, database)
+    keeper = IncidentKeeper(dashboard.trading, database, time_zone=settings.time_zone)
 
     app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None, lifespan=lifespan)
     app.state.dashboard = dashboard
     app.state.jobs = jobs
     app.state.comparer = comparer
+    app.state.incidents = keeper
     app.state.path_cache = PathCache()
     app.state.drift_cache = DriftCache()
     app.state.data_pages = data_routes.DataPages(dashboard)
@@ -137,9 +144,11 @@ def create_app(settings: Settings) -> FastAPI:
         trading_routes,
         signal_routes,
         account_routes,
+        settings_routes,
         strategy_page_routes,
         money_routes,
         drift_routes,
+        incident_routes,
         system_routes,
     ):
         app.include_router(module.router)

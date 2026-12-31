@@ -1,0 +1,21 @@
+{% import "macros.html" as ui %}
+{% if history %}
+{% call ui.card("Earlier changes") %}
+  {% if history.note and not history.entries %}<p>{{ history.note }}</p>{% endif %}
+  {% for entry in history.entries %}
+  <div class="entry">
+    <p class="muted">{{ entry.at | local_time }}, by {{ entry.who }}</p>
+    <ul>{% for line in entry.lines %}<li>{{ line }}</li>{% endfor %}</ul>
+    {% if loop.first %}
+      {% if history.can_undo %}
+      <button type="button" id="ask-settings-undo" class="button" hx-get="/trading/{{ history.account.mode }}/settings/confirm/undo" hx-target="#dialog-area" hx-request='{"timeout": 30000}'>Undo</button>
+      {% elif history.note %}
+      <p class="muted">{{ history.note }}</p>
+      {% endif %}
+    {% endif %}
+  </div>
+  {% else %}
+  {% if not history.note %}<p class="empty">Nothing was changed from the dashboard yet.</p>{% endif %}
+  {% endfor %}
+{% endcall %}
+{% endif %}

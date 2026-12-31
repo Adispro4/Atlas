@@ -12,6 +12,7 @@ from starlette.responses import JSONResponse
 from src.dashboard.account_view import blocked_reason
 from src.dashboard.backtest_shared import day_words
 from src.dashboard.comparison_view import open_differences
+from src.dashboard.incident_view import open_words
 from src.dashboard.navigation import Page, Section
 from src.dashboard.overview_view import account_curves, account_figures, account_money, equity_table
 from src.dashboard.store import AccountSnapshot, DriftPrompt, read_account, read_drift
@@ -58,6 +59,8 @@ class _Card:
     figures: AccountFigures
     differences: list[str]
     """Strategies that differ from their backtest, a sentence each."""
+    incidents: str | None
+    """How many incidents are open, ``None`` if none."""
 
     @property
     def current(self) -> bool:
@@ -89,7 +92,8 @@ def _card(dashboard: Dashboard, entry: AccountStatus, currency: str) -> _Card:
     said = {*snapshot.problems, drift.problem}
     found = replace(found, problems=tuple(text for text in found.problems if text not in said))
     differences = open_differences(dashboard, entry.account)
-    return _Card(entry, snapshot, questions, problem, blocked_reason(entry.view), found, differences)
+    incidents = open_words(dashboard.database, entry.account.mode)
+    return _Card(entry, snapshot, questions, problem, blocked_reason(entry.view), found, differences, incidents)
 
 
 def _cards(dashboard: Dashboard, mode: str | None = None) -> list[_Card]:

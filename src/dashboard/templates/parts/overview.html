@@ -39,6 +39,9 @@
   {% for line in card.differences %}
   <p><a href="/trading/{{ account.mode }}">{{ line }}</a></p>
   {% endfor %}
+  {% if card.incidents %}
+  <p><a href="/trading/{{ account.mode }}/incidents">{{ card.incidents }}</a></p>
+  {% endif %}
 
   {% if card.halted %}
   {% call ui.notice("bad") %}

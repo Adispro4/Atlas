@@ -1,0 +1,26 @@
+<dialog class="dialog" aria-labelledby="dialog-title">
+  <h2 id="dialog-title">{{ ask.title }}</h2>
+  {% for line in ask.lines %}<p>{{ line }}</p>{% endfor %}
+  {% if ask.link %}<p><a href="{{ ask.link }}">The trading page, where releases are checked again</a></p>{% endif %}
+  {% if ask.blocked %}
+  <div class="notice notice-bad" role="alert">
+    <p><strong>It cannot be saved now.</strong></p>
+    {% for line in ask.blocked %}<p>{{ line }}</p>{% endfor %}
+  </div>
+  {% endif %}
+  {% if ask.button %}
+  <form id="account-command" data-command hx-post="{{ ask.url }}" hx-target="#{{ ask.target }}" hx-swap="innerHTML"
+        hx-request='{"timeout": 60000}' hx-sync="this:drop">
+    {% for name, value in ask.values %}<input type="hidden" name="{{ name }}" value="{{ value }}">{% endfor %}
+    <input type="hidden" name="confirmed" value="yes">
+    {% if ask.tick %}
+    <label class="check"><input type="checkbox" name="larger_loss" value="yes" required> I know that this allows a larger loss than before</label>
+    {% endif %}
+    <p class="htmx-indicator" role="status">Working. This can take up to a minute.</p>
+  </form>
+  {% endif %}
+  <div class="dialog-actions">
+    <form method="dialog"><button type="submit" class="button" autofocus>{{ "Cancel" if ask.button else "Close" }}</button></form>
+    {% if ask.button %}<button type="submit" class="button button-primary" form="account-command">{{ ask.button }}</button>{% endif %}
+  </div>
+</dialog>

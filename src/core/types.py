@@ -63,6 +63,7 @@ AlertEvent = Literal[
     "crash_found",
     "unknown_order",
     "records_failed",
+    "incident",
     "limits_unchecked",
     "run_summary",
     "day_summary",

@@ -816,6 +816,14 @@ All pages of an account get a row of links at the top (`parts/account_links.html
 - **Earlier changes:** the newest 20 with time, who and what. The newest one has "Undo", which opens the same dialog with the version before.
 - Without a portfolio file (dry run) the page says where the settings stand, and has no fields. Actions: `portfolio.change`, `portfolio.undo`, both with confirmation.
 
+*As built in tasks 27 and 28:*
+
+- A pause that the operator wanted is no incident, and neither is the missing order after it. A pause by Atlas is one on the day on which it began. A strategy that was stopped after errors is one on every day, because its closing rule does not run.
+- Holidays come from `exchange_calendars`, because IBKR's calendar is not stored. Without it, missed runs are not judged and the report says so. The same holds for a log that was cut or cannot be read: a finding of a check without basis is neither made nor closed.
+- Stops and targets are judged for the newest day only, because only today's orders are known. A day reaches until the next session begins, so a weekend belongs to Friday.
+- Three kinds of lines in the log count as normal: an order that a limit made smaller, the first position of a strategy in a symbol, and IBKR's confirmation of a cancelled order without a reason.
+- A limit that stands in the config file is shown and locked on the Settings page, because it would stand in both files. The same holds for `muted_events`.
+
 **Design of the comparison with holding (R80).** For the days of a result: the traded symbol bought with everything at the first open and held, or the symbols of a list in equal parts, in the currency of the switch, without costs, beside cash at `backtest.cash_rate_pct`. It is worked out from the stored prices by `src/backtest/holding.py` when a run is saved, and stored with it, so that a later change of prices does not alter it.
 
 - For each strategy: its traded symbols, not those that it only reads. For the whole portfolio: each strategy's weight in the holding of that strategy, and the rest as money without interest.
@@ -948,8 +956,8 @@ It is merged into `SystemConfig` at load, so the code behind it keeps reading `e
 - [x] 24a. `[sonnet]` Currency page: what is used of pounds and dollars. The conversion order comes from the trading thread, `[opus]`, after Adam has approved its plan
 - [x] 25a. `[sonnet]` Comparison with the backtest by itself, progress of the paper step. R50, R93
 - [x] 25b. `[sonnet]` Drift page, live against expectation, correlation. R51, R96, R102
-- [ ] 27. `[sonnet]` Incident reports. R52 to R54
-- [ ] 28. `[opus]` Settings: weights and limits only while paused, apply, undo. R31, R32, R66
+- [x] 27. `[sonnet]` Incident reports. R52 to R54
+- [x] 28. `[opus]` Settings: weights and limits only while paused, apply, undo. R31, R32, R66
 - [x] 29. `[sonnet]` Logs, database viewer, clean-up
 - [ ] 30. `[opus]` End to end, review, rules, roadmap and requirements updated
 

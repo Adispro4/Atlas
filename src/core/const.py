@@ -21,6 +21,7 @@ __all__: list[str] = [
     "NAME_MAX_LENGTH",
     "NAME_PATTERN",
     "ORPHAN_STRATEGY_NAME",
+    "PAUSED_BY_OPERATOR",
     "RANKING_DEFAULT_LOOKBACK",
     "RANKING_MAX_LOOKBACK",
     "RANKING_VALID_LOOKBACK_KEYS",
@@ -316,3 +317,6 @@ right one. IBKR's IDs are signed 32-bit, so there is room for a billion more.
 
 WORKING_ORDER_STATUSES: Final[tuple[str, ...]] = ("PENDING_SUBMIT", "SUBMITTED", "PARTIAL_FILL", "PENDING_CANCEL")
 """Order statuses in ``order_audit`` that can still lead to a fill."""
+
+PAUSED_BY_OPERATOR = "paused by the operator"
+"""Reason that is stored when the operator pauses a strategy. The incident reports know it."""

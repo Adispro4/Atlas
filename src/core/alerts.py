@@ -44,6 +44,7 @@ TITLES: dict[AlertEvent, str] = {
     "run_summary": "Morning run",
     "day_summary": "The day",
     "process_lost": "Atlas has gone or does not respond",
+    "incident": "Trading differs from its backtest",
 }
 """Every event, in the words of the message."""
 

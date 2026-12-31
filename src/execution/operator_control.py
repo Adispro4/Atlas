@@ -13,7 +13,7 @@ import os
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Protocol
 
-from src.core.const import ORPHAN_STRATEGY_NAME
+from src.core.const import ORPHAN_STRATEGY_NAME, PAUSED_BY_OPERATOR
 from src.core.drift import DRIFT_PAUSE
 from src.core.errors import StateError, StateTransitionError
 from src.core.live_api import (
@@ -53,7 +53,6 @@ __all__: list[str] = ["OperatorControl", "StrategyRunner"]
 logger = logging.getLogger(__name__)
 _DOMAIN: dict[str, str] = {"domain": "[STRATEGY.EXEC]"}
 
-PAUSED_BY_OPERATOR = "paused by the operator"
 REMOVED_BY_OPERATOR = "removed by the operator"
 NO_STOP = "position_without_stop"
 _START_TIMEOUT_SECONDS: float = 25.0

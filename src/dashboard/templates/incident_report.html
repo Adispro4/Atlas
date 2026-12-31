@@ -1,0 +1,56 @@
+{% extends "layout.html" %}
+{% import "macros.html" as ui %}
+{% block title %}{{ title }}{% endblock %}
+{% block content %}
+<p class="crumb"><a href="/trading/{{ account.mode }}/incidents">Incidents</a></p>
+<div class="page-head">
+  <h1>{{ title }}</h1>
+  {{ ui.account_badge(account) }}
+</div>
+{% with mode=account.mode, current="incidents" %}{% include "parts/account_links.html" %}{% endwith %}
+<p class="muted">Looked at last: {{ report.at | local_time }}.</p>
+<div class="form-actions">
+  <a class="button" href="/trading/{{ account.mode }}/incidents/{{ report.day }}/text" download>Save as text</a>
+  <button type="button" class="button" id="make-report" hx-post="/trading/{{ account.mode }}/incidents/make" hx-swap="none" hx-request='{"timeout": 60000}'>Make a report now</button>
+</div>
+<div class="stack">
+  {% for note in report.notes %}{% call ui.notice() %}<p>{{ note }}</p>{% endcall %}{% endfor %}
+  {% if not findings %}
+  <section class="card"><p>No findings</p></section>
+  {% endif %}
+  {% for item in findings %}
+  <section class="card" id="incident-{{ item.id }}">
+    <div class="entry-head">
+      <h2>{{ item.check.replace("_", " ") | capitalize }}{% if item.strategy %}: {{ item.strategy }}{% endif %}{% if item.symbol %} {{ item.symbol }}{% endif %}</h2>
+      {{ ui.badge("Serious" if item.serious else "To know", "live" if item.serious else "neutral") }}
+      {{ ui.badge(states[item.status], "neutral") }}
+    </div>
+    {% if item.closed_reason %}<p class="muted">{{ item.closed_reason }}</p>{% endif %}
+    <dl class="facts">
+      <dt>Expected</dt><dd>{{ item.expected }}</dd>
+      <dt>What happened</dt><dd class="pre">{{ item.happened }}</dd>
+      <dt>Why</dt><dd class="pre">{{ item.why }}</dd>
+      <dt>What to do</dt><dd>{{ item.action }}</dd>
+    </dl>
+    {% if item.evidence %}
+    <details id="evidence-{{ item.id }}">
+      <summary>Evidence: {{ item.evidence | length }} {{ "line" if item.evidence | length == 1 else "lines" }}</summary>
+      <ul>{% for line in item.evidence %}<li class="log-message">{{ line }}</li>{% endfor %}</ul>
+    </details>
+    {% endif %}
+    <form hx-post="/incidents/{{ item.id }}/note" hx-swap="none">
+      <p class="field">
+        <label for="note-{{ item.id }}">Your note</label>
+        <textarea id="note-{{ item.id }}" name="note" rows="2" maxlength="2000">{{ item.note or "" }}</textarea>
+      </p>
+      <div class="form-actions">
+        <button type="submit" class="button">Save the note</button>
+        {% if item.status == "open" %}
+        <button type="button" class="button button-primary" id="solve-{{ item.id }}" hx-post="/incidents/{{ item.id }}/solve" hx-swap="none">Solved</button>
+        {% endif %}
+      </div>
+    </form>
+  </section>
+  {% endfor %}
+</div>
+{% endblock %}

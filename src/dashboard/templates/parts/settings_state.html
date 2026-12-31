@@ -1,0 +1,32 @@
+{% import "macros.html" as ui %}
+{% if state %}
+{% set base = "/trading/" ~ account.mode %}
+<div id="settings-locks" data-stamp="{{ state.stamp }}" data-locked='{{ state.locked | list | tojson }}' hidden></div>
+{% if state.stopped %}
+{% call ui.notice() %}<p>Atlas is stopped, so everything can be changed. At its next start it pauses each active strategy whose weight, drift check or limits changed.</p>{% endcall %}
+{% endif %}
+{% if state.locked %}
+{% call ui.card("Pause before you change") %}
+  <p>Weights and limits can be changed only while the strategies that they concern are paused.</p>
+  <ul>{% for name, why in state.locked.items() %}<li>{{ name }}: {{ why }}.</li>{% endfor %}</ul>
+  <p class="muted">Their weights and drift checks are locked, and so are all limits. The order and the alerts can be changed.</p>
+  {% if state.silent %}
+  <p>{{ state.silent }} So they cannot be paused from here.</p>
+  {% else %}
+  <div class="form-actions">
+    <button type="button" id="ask-settings-pause" class="button button-primary" hx-get="{{ base }}/settings/confirm/pause" hx-target="#dialog-area">Pause them</button>
+  </div>
+  {% endif %}
+{% endcall %}
+{% endif %}
+{% if state.changes %}
+{% call ui.card("Changes wait for a restart") %}
+  <ul>{% for change in state.changes %}<li>{{ change }}</li>{% endfor %}</ul>
+  <p>Apply stops Atlas and starts it again. Stops and targets stay at IBKR. Strategies that are paused stay paused until you resume them on the <a href="{{ base }}">trading page</a>.</p>
+  <div class="form-actions">
+    <button type="button" id="ask-restart-settings" class="button button-primary" hx-get="{{ base }}/confirm/restart" hx-target="#dialog-area"{% if state.apply_blocked %} disabled{% endif %}>Apply</button>
+  </div>
+  {% if state.apply_blocked %}<p class="muted">{{ state.apply_blocked }}</p>{% endif %}
+{% endcall %}
+{% endif %}
+{% endif %}

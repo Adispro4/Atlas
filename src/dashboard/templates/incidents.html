@@ -1,0 +1,48 @@
+{% extends "layout.html" %}
+{% import "macros.html" as ui %}
+{% block title %}{{ title }}{% endblock %}
+{% block content %}
+<div class="page-head">
+  <h1>Incidents</h1>
+  {{ ui.account_badge(account) }}
+</div>
+{% with mode=account.mode, current="incidents" %}{% include "parts/account_links.html" %}{% endwith %}
+<p class="muted">After each morning run and after each close, Atlas compares what should have happened with what did.</p>
+<div class="stack">
+{% if not compared %}
+  <p class="empty">A dry run gets no incident reports, because its fills are invented.</p>
+{% else %}
+  <div class="form-actions">
+    <button type="button" class="button button-primary" id="make-report" hx-post="/trading/{{ account.mode }}/incidents/make" hx-swap="none" hx-request='{"timeout": 60000}'>Make a report now</button>
+  </div>
+  {% if problem %}{% call ui.notice("bad") %}<p>{{ problem }}</p>{% endcall %}{% else %}
+  {% call ui.card("Open", none) %}
+    {% for item, day in listing.open %}
+    <div class="entry">
+      <div class="entry-head">
+        <h3><a href="/trading/{{ account.mode }}/incidents/{{ item.day }}#incident-{{ item.id }}">{{ item.happened | truncate(160) }}</a></h3>
+        {{ ui.badge("Serious" if item.serious else "To know", "live" if item.serious else "neutral") }}
+        <span class="muted">{{ day }}{% if item.strategy %}, {{ item.strategy }}{% endif %}{% if item.symbol %}, {{ item.symbol }}{% endif %}</span>
+      </div>
+    </div>
+    {% else %}
+    <p class="empty">Nothing is open.</p>
+    {% endfor %}
+  {% endcall %}
+  {% call ui.card("Days", none) %}
+    {% for line in listing.days %}
+    <div class="entry">
+      <div class="entry-head">
+        <h3><a href="/trading/{{ account.mode }}/incidents/{{ line.day }}">{{ line.words }}</a></h3>
+        <span>{{ line.result }}</span>
+      </div>
+      {% for note in line.notes %}<p class="muted">{{ note }}</p>{% endfor %}
+    </div>
+    {% else %}
+    <p class="empty">No report has been made yet.</p>
+    {% endfor %}
+  {% endcall %}
+  {% endif %}
+{% endif %}
+</div>
+{% endblock %}
