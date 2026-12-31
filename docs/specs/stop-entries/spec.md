@@ -119,10 +119,10 @@ S6 was a documented simplification (EC-6 of the simulator spec), the others are 
 | Worst price | known before the order is sent, so size, capital and the risk gates are exact | unknown, so the gates add a reserve |
 | Cost | misses the largest gaps, which are sometimes the best trades | overpays on them |
 
-**Shared fill rule**, `src/core/entry_fills.py`, `float64`, no I/O:
+**Shared fill rule**, `src/core/entry_fills.py`, no I/O. In `Decimal`, because the strategy backtest, which came after this plan, fills in `Decimal`:
 
 ```python
-def stop_entry_fill(side: Literal["LONG", "SHORT"], stop: float, limit: float | None, bar: Bar) -> EntryFill | None:
+def stop_entry_fill(action: str, stop: Decimal, limit: Decimal | None, *, opens: Decimal, high: Decimal, low: Decimal, slippage: Decimal) -> EntryFill | None:
     """Price and whether it was the open, or None."""
 ```
 
@@ -186,8 +186,8 @@ class SimulationConfig(BaseModel):
 - [ ] 4. `[opus]` Weekly entries sent again. R11. `daily_runner.py`, `execution.py`. E6
 - [ ] 5. `[opus]` Dry run and theoretical monitor. R9, R13. E8
 - [x] 6. `[sonnet]` `highest` and `lowest`. R20. `src/indicators/core.py`
-- [ ] 7a. `[sonnet]` Simulator, fills: S6, S8, S9, S12, S14, S17. R17, R18, R21, R22, R25. `portfolio_simulator.py`
-- [ ] 7b. `[sonnet]` Simulator, sizes, equity and metrics: S5, S7, S13, S15, S16, S18. R23, R24, R26, R27. `portfolio_simulator.py`
+- [x] 7a. `[sonnet]` Simulator, fills: S6, S8, S9, S12, S14, S17. R17, R18, R21, R22, R25. `portfolio_simulator.py`
+- [x] 7b. `[sonnet]` Simulator, sizes, equity and metrics: S5, S7, S13, S15, S16, S18. R23, R24, R26, R27. `portfolio_simulator.py`
 - [x] 7c. `[sonnet]` Sweep engine and sensitivity: S19 to S21. R28. `vectorbt_screener.py`, `_numpy_fallback.py`, `pipeline.py`, `sensitivity.py`
 - [ ] 8. `[sonnet]` `STOP` fill model, same-bar exits, CLI config example, refusal in the other engines. R15, R16, R19, R29. `portfolio_simulator.py`, `trade_analysis.py`, `zipline_engine.py`, `universe_adapter.py`
 - [ ] 9. `[opus]` Paper TWS tests L1 to L5

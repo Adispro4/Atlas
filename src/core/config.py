@@ -295,6 +295,10 @@ class BacktestConfig(BaseModel):
     model_config = {"frozen": True}
 
     default_slippage_bps: int = Field(default=2, ge=0)
+    end_of_data_haircut_pct: float = Field(default=0.0, ge=0.0, lt=100.0)
+    """Portfolio simulator: how far below its last close a position closes whose data ends before the run."""
+    short_borrow_pct: float = Field(default=1.0, ge=0.0, le=100.0)
+    """Portfolio simulator: what borrowing shares for a short position costs a year, on their value."""
     transaction_cost_model: str = "tiered"
     oos_split_ratio: float = Field(default=0.3, gt=0, lt=1)
     data_split_method: str = "temporal"

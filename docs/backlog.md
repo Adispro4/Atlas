@@ -84,6 +84,14 @@ Left out of that work:
 - [ ] **Sweeps charge London symbols the US costs**, and count a day as 390 minutes in London too. The strategy backtest is right in both.
 - [ ] `src/cli/research/advanced_commands.py` (line 642) calls `VectorbtAdapter.execute_vectorized()` with parameters that it does not have, so that part of the trade analysis always fails.
 
+## Portfolio simulator (found 31 December 2026)
+
+- [ ] **`fixed_fractional` and `atr_scaled` sizes never trade unless the stop-loss or target uses the ATR too.** The ATR is worked out only for those, so the size is 0. No warning is shown.
+- [ ] **An entry before the ATR has enough bars gets no stop-loss or target** if these are set by the ATR. Such a signal should not trade.
+- [ ] The simulator charges London symbols the US costs (`backtest.london_costs` is read only by the strategy backtest), and adds up amounts in different currencies.
+- [ ] In a run with several exchanges, a symbol whose own last session comes before the last one of the run (a holiday) counts as one whose data ended.
+- [ ] `docs/specs/realtest-portfolio-simulator/` describes the old fills (EC-6: a stop-loss fills at its price after a gap). `docs/specs/stop-entries/spec.md` replaces them.
+
 ## Live prices for London (deferred by Adam, 31 December 2026)
 
 - [ ] **Subscribe to live LSE prices, then repeat the London paper tests.** Paper TWS leaves sells of London funds unfilled for minutes (`docs/ibkr-market-data.md`). The missing subscription is the likely cause, not a proven one. **Until then, paper results of London strategies do not count as a fair test before live trading.**
@@ -377,8 +385,6 @@ From running the live tests that place no orders on paper TWS: 47 of 65 passed.
 
 ### T3: Consider for Future
 
-- [ ] `src/backtest/portfolio_simulator.py` / `_process_exits()` line ~1377 — **EFF-01**: `_extract_bar_data` called per-position per-bar (5 `df.iloc[bar_idx]` calls per position). With 20 positions and 50k bars, that's 5M pandas iloc calls. **Consider**: Precompute bar data once per (symbol, bar_idx) pair at the start of the exit loop and reuse the dict for all positions on that symbol.
-- [ ] `src/backtest/portfolio_simulator.py` / `_execute_simulation()` line ~1178 — **EFF-02**: Mark-to-market equity update uses `df["close"].iloc[bar_idx]` per position per bar instead of pre-extracted `_raw_close` numpy arrays already in the indicator cache. **Consider**: Index into `indicator_cache[symbol]["_raw_close"][bar_idx]` for O(1) access instead of pandas iloc.
 - [ ] `src/backtest/portfolio_simulator.py` / lines ~1234–1244 — **EFF-03**: Per-strategy metrics loop iterates the entire trade array once per strategy with string comparison. O(N×M) for N strategies × M trades. **Consider**: Single-pass grouping into a `{strategy_name: [indices]}` dict for O(M) total.
 - [ ] `src/backtest/portfolio_simulator.py` / lines 1060, 1099 — **EFF-04**: `import time` deferred inside `run()` and `_execute_simulation()` method bodies. `time` is stdlib with negligible import cost. **Consider**: Move to module-level imports for consistency with project style.
 - [ ] `src/backtest/portfolio_simulator.py` / `_compute_ranking_score()` line ~848 — **DEV-02**: Parameter type is `indicator_cache: dict[str, dict[str, NDArray]]` instead of design's `symbol_data: dict[str, pd.DataFrame]`. Intentional performance optimization (O(1) numpy lookup vs O(N) DataFrame extraction per bar). The design's own §3 mandates this pattern. **Consider**: Update design.md to align with the implemented signature.
