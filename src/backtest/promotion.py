@@ -46,11 +46,22 @@ from src.strategy.validation_gate import validate_strategy_source
 
 
 if TYPE_CHECKING:
+    from collections.abc import Mapping
+
     from src.backtest.research_steps import Evidence
     from src.core.config import SystemConfig
 
 
-__all__: list[str] = ["Stage", "check_stages", "promote", "recheck", "retire", "stress_reasons"]
+__all__: list[str] = [
+    "Examined",
+    "Stage",
+    "check_stages",
+    "examine",
+    "promote",
+    "recheck",
+    "retire",
+    "stress_reasons",
+]
 
 _ADHOC_MARK = "Auto-generated strategy from ad-hoc backtest config"
 _SEARCH_TABLES = ("strategies", "pipeline_runs", "walk_forward_results")
@@ -89,12 +100,45 @@ class _Run:
     """Whether an older engine, or a request that says so, searched the parameters of a strategy written as code."""
 
 
+@dataclass(frozen=True)
+class Examined:
+    """What ``promote()`` would find, apart from the repeated backtest."""
+
+    name: str
+    form: TestedForm | None
+    item: Mapping[str, Any]
+    """The strategy as the request of the run has it."""
+    stages: list[Stage]
+    problems: list[str]
+    """What the releases and the positions of the account stand against."""
+
+
 def check_stages(config: SystemConfig, run_id: str, strategy: str) -> list[Stage]:
     """The stages before paper trading, for the exact form that *run_id* tested.
 
     ``promote()`` adds one that takes as long as the backtest: it repeats the run.
     """
     return _stages(config, _read_run(config, run_id, strategy))
+
+
+def examine(config: SystemConfig, run_id: str, strategy: str, *, name: str | None = None) -> Examined:
+    """Everything ``promote()`` checks before it repeats the run. Writes nothing.
+
+    Raises ``ReleaseError`` as ``promote()`` does if the name or the run cannot be used.
+    """
+    name = _release_name(name, strategy)
+    run = _read_run(config, run_id, strategy)
+    stages = _stages(config, run)
+    problems: list[str] = []
+    if run.form is not None:
+        store = ReleaseStore(Path(config.storage.strategy_registry_db))
+        for check in (_check_takeover, _check_groups):
+            try:
+                check(config, store, name, run.form)
+            except ReleaseError as exc:
+                problems.append(str(exc))
+    item = next(item for item in run.request["strategies"] if item["name"] == strategy)
+    return Examined(name=name, form=run.form, item=item, stages=stages, problems=problems)
 
 
 def promote(
@@ -111,10 +155,7 @@ def promote(
     A release in use under that name is replaced, and the new one takes over
     its position. Raises ``ReleaseError`` that says everything that is missing.
     """
-    name = name or strategy
-    if len(name) > NAME_MAX_LENGTH or not NAME_PATTERN.match(name):
-        msg = f"{name!r} is not a valid name. Use small letters, digits and underscores"
-        raise ReleaseError(msg)
+    name = _release_name(name, strategy)
     run = _read_run(config, run_id, strategy)
     stages = _stages(config, run)
     if missing := [stage.text for stage in stages if not stage.passed]:
@@ -177,6 +218,15 @@ def retire(config: SystemConfig, name: str, reason: str) -> None:
         msg = f"{name} still has {_in_words(positions, orders)}. Close them first"
         raise ReleaseError(msg)
     store.retire(name, reason)
+
+
+def _release_name(name: str | None, strategy: str) -> str:
+    """The name under which it would trade. Raises ``ReleaseError`` if it cannot be one."""
+    name = name or strategy
+    if len(name) > NAME_MAX_LENGTH or not NAME_PATTERN.match(name):
+        msg = f"{name!r} is not a valid name. Use small letters, digits and underscores"
+        raise ReleaseError(msg)
+    return name
 
 
 # ── Stages ───────────────────────────────────────────────────────────────────

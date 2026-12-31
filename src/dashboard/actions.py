@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import logging
 import secrets
+import sqlite3
 from dataclasses import dataclass
 from functools import partial
 from typing import TYPE_CHECKING
@@ -24,6 +25,7 @@ if TYPE_CHECKING:
 __all__: list[str] = [
     "ACTIONS",
     "Action",
+    "ActionFailed",
     "ActionOutcome",
     "ActionRefused",
     "ActionRunner",
@@ -72,6 +74,22 @@ ACTIONS: dict[str, Action] = {
         Action("strategies.delete", "Delete a built strategy.", needs_confirmation=True),
         Action("strategies.set_aside", "Set a version of a strategy aside, with the reason.", needs_confirmation=True),
         Action("strategies.take_back", "Undo setting a strategy aside.", needs_confirmation=False),
+        Action("trading.start", "Start the trading process of an account.", needs_confirmation=True),
+        Action("trading.stop", "Stop trading. Stops and targets stay at IBKR.", needs_confirmation=True),
+        Action("trading.restart", "Stop and start trading, so that changes count.", needs_confirmation=True),
+        Action(
+            "trading.kill_switch", "Cancel all orders and close all positions of an account.", needs_confirmation=True
+        ),
+        Action("trading.pause", "Let a strategy open nothing.", needs_confirmation=True),
+        Action("trading.resume", "Let a strategy trade again.", needs_confirmation=True),
+        Action("trading.close", "Close a position.", needs_confirmation=True),
+        Action("trading.reduce", "Close a part of a position.", needs_confirmation=True),
+        Action("trading.enter_price", "Enter the price of a trade that IBKR did not report.", needs_confirmation=False),
+        Action("portfolio.add", "Put a release into the portfolio of an account.", needs_confirmation=True),
+        Action("portfolio.remove", "Take a release out of the portfolio of an account.", needs_confirmation=True),
+        Action("releases.promote", "Make a tested strategy a release for paper trading.", needs_confirmation=True),
+        Action("releases.retire", "Take a release out of use.", needs_confirmation=True),
+        Action("releases.recheck", "Repeat the backtests of releases with today's code.", needs_confirmation=False),
         Action("strategies.wish", "Save what the builder cannot express yet.", needs_confirmation=False),
         Action("strategies.wish_done", "Mark a wish as done.", needs_confirmation=False),
     )
@@ -80,6 +98,10 @@ ACTIONS: dict[str, Action] = {
 
 class ActionRefused(Exception):  # noqa: N818 - it is an answer, not an error of the program
     """The action is not carried out. The message says why, in plain English."""
+
+
+class ActionFailed(Exception):  # noqa: N818 - as above
+    """The action went wrong, or nobody knows whether it was carried out. The message says so, in plain English."""
 
 
 @dataclass(frozen=True)
@@ -94,7 +116,8 @@ class RequestInfo:
 class ActionOutcome:
     """How an action ended. ``status`` is ``done``, ``failed`` or ``refused``."""
 
-    action_id: int
+    action_id: int | None
+    """``None`` if it could not be recorded."""
     status: str
     result: str
 
@@ -152,6 +175,36 @@ class ActionRunner:
         self._database.finish_action(action_id, status, result)
         return ActionOutcome(action_id, status, result)
 
+    def run_first(
+        self,
+        who: RequestInfo,
+        name: str,
+        target: str,
+        details: Mapping[str, object],
+        function: Callable[[], str],
+        *,
+        confirmed: bool = False,
+    ) -> ActionOutcome:
+        """Run *function* at once and record it after that, for the kill switch.
+
+        A database that is full or locked must not keep anybody from closing all positions.
+        """
+        status, result = self._carry_out(name, function, confirmed=confirmed)
+        try:
+            action_id = self._database.record_action(
+                who=who.who,
+                from_address=who.from_address,
+                action=name,
+                target=target,
+                details=details,
+                status=status,
+                result=result,
+            )
+        except sqlite3.Error:
+            logger.exception("Action %s was not recorded: %s (%s)", name, status, result, extra=_DOMAIN)
+            return ActionOutcome(None, status, result)
+        return ActionOutcome(action_id, status, result)
+
     def _carry_out(self, name: str, function: Callable[[], str], *, confirmed: bool) -> tuple[str, str]:
         action = self._registry.get(name)
         if action is None:
@@ -162,6 +215,9 @@ class ActionRunner:
             return "done", function()
         except ActionRefused as exc:
             return "refused", str(exc)
+        except ActionFailed as exc:
+            logger.warning("Action %s failed: %s", name, exc, exc_info=exc.__cause__, extra=_DOMAIN)
+            return "failed", str(exc)
         except Exception:
             reference = secrets.token_hex(4)
             logger.exception("Action %s failed (reference %s)", name, reference, extra=_DOMAIN)

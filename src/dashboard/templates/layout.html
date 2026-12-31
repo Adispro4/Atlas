@@ -20,8 +20,13 @@
   <header class="topbar">
     <a class="brand" href="/">Atlas</a>
     {% if not bare %}
-    <div id="status" class="status" hx-get="/parts/status" hx-trigger="every 5s" hx-swap="innerHTML">
+    <div id="status" class="status" hx-get="/parts/status" hx-trigger="every 5s" hx-swap="innerHTML" hx-request='{"timeout": 10000}'>
       {% include "parts/status.html" %}
+    </div>
+    <div class="kill-buttons">
+      {% for entry in statuses %}
+      <button type="button" class="button button-bad" data-kill-open="kill-{{ entry.account.mode }}">Kill switch {{ entry.account.label }}</button>
+      {% endfor %}
     </div>
     <div class="switches">
       <div class="switch" role="group" aria-label="Currency">
@@ -48,6 +53,12 @@
           {% for page in pages %}
           <li><a href="{{ page.path }}"{% if page.path == path %} aria-current="page"{% endif %}>{{ page.title }}</a></li>
           {% endfor %}
+          {% if not bare and section.value == "Trading" %}
+          {% for entry in statuses %}
+          {% set address = "/trading/" ~ entry.account.mode %}
+          <li><a href="{{ address }}"{% if path == address %} aria-current="page"{% endif %}>{{ entry.account.label.capitalize() }} trading</a></li>
+          {% endfor %}
+          {% endif %}
         </ul>
       </div>
       {% endfor %}
@@ -57,5 +68,11 @@
       {% block content %}{% endblock %}
     </main>
   </div>
+  {# Part of every page and outside what refreshes itself: it opens without asking anybody (R25). #}
+  {% if not bare %}
+  {% for entry in statuses %}
+  {% include "parts/kill_dialog.html" %}
+  {% endfor %}
+  {% endif %}
 </body>
 </html>

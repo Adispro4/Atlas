@@ -175,7 +175,7 @@ ranking:
 
 ### Portfolio file
 
-`storage.portfolio_file` names a second file with what changes in daily use (`src/core/portfolio.py`). `config.yaml` uses `config/portfolio_paper.yaml`, the live template `config/portfolio_live.yaml`. The dashboard will write it.
+`storage.portfolio_file` names a second file with what changes in daily use (`src/core/portfolio.py`). `config.yaml` uses `config/portfolio_paper.yaml`, the live template `config/portfolio_live.yaml`. The dashboard writes it (`src/dashboard/portfolio_file.py`).
 
 ```yaml
 strategies:                # names of releases. Those further up get what is left of a shared limit first

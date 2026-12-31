@@ -1,0 +1,131 @@
+{# What would trade, and the button. Asked again when the name or the choice changes. #}
+{% import "macros.html" as ui %}
+{# Only the name and the choice ask again. The note must not, or a click on the button right after it would be lost. #}
+{% set again %}hx-get="/parts/promote" hx-include="#promote-form" hx-target="#promote" hx-swap="outerHTML" hx-request='{"timeout": 70000}'{% endset %}
+<div id="promote" class="stack">
+  {% if preview.problem %}
+  <div class="notice notice-bad" role="alert"><p>{{ preview.problem | day_names }}</p></div>
+  {% else %}
+  <section class="card">
+    <header class="card-head"><h2>Stages</h2></header>
+    <ul class="path-criteria">
+      {% for stage in preview.stages %}
+      <li>
+        <span class="criterion-met"><span aria-hidden="true">{{ "\u2713" if stage.passed == true else ("\u2715" if stage.passed == false else "\u2026") }}</span>
+          {{ "Passed" if stage.passed == true else ("Missing" if stage.passed == false else "Later") }}</span>
+        <span><strong>{{ stage.name | capitalize }}</strong>: {{ stage.text | day_names }}</span>
+      </li>
+      {% endfor %}
+    </ul>
+    <p class="muted">No stage can be skipped.</p>
+  </section>
+
+  {% for text in preview.problems %}
+  <div class="notice notice-bad" role="alert"><p>{{ text | day_names }}</p></div>
+  {% endfor %}
+
+  {% if preview.kind %}
+  <section class="card">
+    <header class="card-head"><h2>What will trade</h2></header>
+    {% for line in preview.description %}<p class="pre">{{ line }}</p>{% endfor %}
+    <dl class="facts">
+      {% if preview.idea %}<dt>Idea</dt><dd>{{ preview.idea }}</dd>{% endif %}
+      {% if preview.version is not none %}<dt>Version</dt><dd>{{ preview.version }}</dd>{% endif %}
+      {% if preview.conditions is not none %}<dt>Conditions</dt><dd>{{ preview.conditions }}</dd>
+      <dt>Adjustable numbers</dt><dd>{{ preview.numbers }}</dd>{% endif %}
+      <dt>Trades</dt><dd>{{ preview.symbols | join(", ") }}</dd>
+      {% if preview.extra_symbols %}<dt>Also reads</dt><dd>{{ preview.extra_symbols | join(", ") }}</dd>{% endif %}
+      <dt>Decides</dt><dd>{{ preview.schedule | capitalize }}</dd>
+      {% for one in preview.settings %}<dt>{{ one.text }}</dt><dd>{{ one.value }}</dd>{% endfor %}
+      <dt>Weight</dt>
+      <dd>{% if preview.in_portfolio.weight is not none %}{{ "%.4g%%" | format(preview.in_portfolio.weight * 100) }} of the equity, as in the portfolio now
+        {% else %}You set it when you add it to paper trading.{% endif %}</dd>
+    </dl>
+  </section>
+  {% endif %}
+
+  {% if facts and facts.period %}
+  <section class="card">
+    <header class="card-head"><h2>Its backtest</h2></header>
+    <p class="muted">{{ facts.period }}{% if facts.several %}. The figures are those of all strategies of the run together.{% endif %}</p>
+    {% if facts.figures %}
+    <dl class="figures">
+      {% for label, value, note in facts.figures %}{{ ui.figure(label, value, note) }}{% endfor %}
+    </dl>
+    {% endif %}
+    {% if facts.beside %}
+    {% if facts.beside.warning %}<p class="notice">{{ facts.beside.warning }}</p>{% endif %}
+    <div class="table-box" tabindex="0" role="region" aria-label="Beside holding and cash">
+      <table class="beside">
+        <thead><tr><td></td>{% for column in facts.beside.columns %}<th scope="col" class="num">{{ column }}</th>{% endfor %}</tr></thead>
+        <tbody>
+          {% for label, values in facts.beside.rows %}
+          <tr><th scope="row">{{ label }}</th>{% for value in values %}<td class="num">{{ value }}</td>{% endfor %}</tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+    {% endif %}
+    <p><a class="button" href="/backtests/{{ run_id }}">Open the run</a></p>
+  </section>
+  {% endif %}
+
+  <section class="card">
+    <header class="card-head"><h2>What it replaces</h2></header>
+    {% if preview.replaces is none %}
+    <p>No release called {{ preview.name }} is in use.</p>
+    {% else %}
+    <p>The release {{ preview.name }}{% if preview.replaces.since %} of {{ preview.replaces.since | local_time }}{% endif %}.
+      {% if preview.replaces.run_id %}<a href="/backtests/{{ preview.replaces.run_id }}">Its backtest</a>{% endif %}</p>
+    {% if preview.replaces.note %}<p class="pre muted">Note: {{ preview.replaces.note }}</p>{% endif %}
+    <p><strong>What is different:</strong></p>
+    <ul class="plain">{% for line in preview.replaces.differences %}<li>{{ line }}</li>{% endfor %}</ul>
+    {% endif %}
+    {% if preview.holds and preview.holds.problem is defined %}
+    <div class="notice"><p>What the account holds is not known. {{ preview.holds.problem }}</p></div>
+    {% elif preview.holds and (preview.holds.positions or preview.holds.orders) %}
+    <p>The account holds under this name:
+      {% for symbol, quantity in preview.holds.positions.items() %}{{ "%g" | format(quantity) }} {{ symbol }}{% if not loop.last %}, {% endif %}{% endfor %}{% if preview.holds.orders %}{% if preview.holds.positions %} and {% endif %}{{ preview.holds.orders }} working order{{ "s" if preview.holds.orders > 1 }}{% endif %}.</p>
+    {% endif %}
+  </section>
+  {% endif %}
+
+  {% if askable %}
+  <section class="card">
+    <header class="card-head"><h2>Promote</h2></header>
+    <form id="promote-form" method="get" action="/promote"
+          {{ again }}>
+      <input type="hidden" name="run" value="{{ run_id }}">
+      <input type="hidden" name="strategy" value="{{ strategy }}">
+      <div class="form-grid">
+        <div class="field">
+          <label for="release-name">Name of the release</label>
+          <input id="release-name" {{ again }} name="name" value="{{ name }}" maxlength="64" autocomplete="off" spellcheck="false">
+          <small>Small letters, digits and underscores. Weight, orders and records use it.</small>
+        </div>
+        <div class="field">
+          <label for="release-note">Note (optional)</label>
+          <input id="release-note" name="note" value="{{ note }}" maxlength="{{ most }}" autocomplete="off">
+          <small>Kept with the release.</small>
+        </div>
+      </div>
+      {% if positions %}
+      <fieldset class="choice">
+        <legend>It holds a position. What happens to it?</legend>
+        <label class="check"><input type="radio" id="choice-close" {{ again }} name="choice" value="close"{% if not keep %} checked{% endif %}> Close it first</label>
+        <label class="check"><input type="radio" id="choice-keep" {{ again }} name="choice" value="keep"{% if keep %} checked{% endif %}> Keep it: the new release takes it over</label>
+        {% if not keep %}
+        <p>Close the position on <a href="/trading/paper">Paper trading</a>, then come back to this page. Nothing is promoted before that.</p>
+        {% endif %}
+      </fieldset>
+      {% endif %}
+      <div class="form-actions">
+        <button type="submit" class="button">Look again</button>
+        <button type="button" class="button button-primary" id="promote-button" hx-get="/promote/confirm" hx-include="#promote-form"
+                hx-target="#dialog-area" hx-swap="innerHTML" hx-request='{"timeout": 70000}'{% if preview.problem or blocker %} disabled{% endif %}>Promote…</button>
+      </div>
+      {% if blocker %}<p class="muted">{{ blocker }}</p>{% endif %}
+    </form>
+  </section>
+  {% endif %}
+</div>

@@ -106,8 +106,8 @@ def read_portfolio(path: Path) -> Portfolio:
     raise ConfigurationError(msg)
 
 
-def with_portfolio(raw: dict[str, Any]) -> dict[str, Any]:
-    """The values of a config file, with those of the portfolio file that it names.
+def with_portfolio(raw: dict[str, Any], portfolio: Portfolio | None = None) -> dict[str, Any]:
+    """The values of a config file, with those of the portfolio file that it names, or of *portfolio* in its place.
 
     Without ``storage.portfolio_file`` they stay as they are. Raises
     ``ConfigurationError`` if the file is wrong or a setting stands in both.
@@ -117,7 +117,7 @@ def with_portfolio(raw: dict[str, Any]) -> dict[str, Any]:
     if name is None:
         return raw
     path = Path(str(name)).resolve()
-    portfolio = read_portfolio(path)
+    portfolio = portfolio or read_portfolio(path)
     added: dict[str, dict[str, Any]] = {
         "execution": {"strategies": list(portfolio.strategies)},
         "capital": {"strategy_weights": {name: entry.weight for name, entry in portfolio.strategies.items()}},

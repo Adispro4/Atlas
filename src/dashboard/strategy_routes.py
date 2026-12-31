@@ -25,11 +25,12 @@ from src.core.const import NAME_PATTERN
 from src.core.definitions import DefinitionStore
 from src.dashboard.actions import ActionRefused, request_info
 from src.dashboard.navigation import Page, Section
+from src.dashboard.promote_routes import released
 from src.dashboard.security import error_response
 from src.dashboard.step_words import symbol_of
-from src.dashboard.strategy_changes import Change, changes_between
 from src.dashboard.strategy_templates import TEMPLATES, template_draft
 from src.strategy.building import check_draft, save_draft
+from src.strategy.changes import Change, changes_between
 from src.strategy.definition import components_schema
 
 
@@ -166,6 +167,7 @@ def strategies(request: Request, by: str = "", batch: str = "", deleted: str = "
     dashboard = _dashboard(request)
     wish_problem = None
     listed = _listed(dashboard, by, batch)
+    releases, release_problem = released(dashboard)
     try:
         wishes = dashboard.database.wishes()
     except sqlite3.Error:
@@ -176,6 +178,8 @@ def strategies(request: Request, by: str = "", batch: str = "", deleted: str = "
         deleted=deleted if NAME_PATTERN.fullmatch(deleted) else "",
         wishes=wishes,
         wish_problem=wish_problem,
+        releases=releases,
+        release_problem=release_problem,
         stands=None,
         stands_query=urlencode({"by": by, "batch": batch}),
         **listed,

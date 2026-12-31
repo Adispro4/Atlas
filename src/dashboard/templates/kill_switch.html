@@ -1,0 +1,14 @@
+{% extends "layout.html" %}
+{% block title %}Kill switch, {{ title | lower }}{% endblock %}
+{% block content %}
+{% import "macros.html" as ui %}
+<p class="crumb"><a href="/trading/{{ page.account.mode }}">{{ title }}</a></p>
+<div class="page-head">
+  <h1>Kill switch</h1>
+  {{ ui.account_badge(page.account) }}
+</div>
+<div id="kill-status" class="stack" hx-get="/parts/trading/{{ page.account.mode }}/kill-switch"
+     hx-trigger="every 2s" hx-swap="innerHTML" hx-request='{"timeout": 10000}'>
+  {% include "parts/kill_switch.html" %}
+</div>
+{% endblock %}

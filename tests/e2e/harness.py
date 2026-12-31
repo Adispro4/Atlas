@@ -440,6 +440,18 @@ class Workspace:
             connection.close()
 
 
+def hurry(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Shorten the waits that the real IBKR needs."""
+    # The test moves the clock, so look at it often. The simulated broker has no request limit.
+    monkeypatch.setattr(waiting, "MAX_NAP_SECONDS", 0.05)
+    monkeypatch.setattr(broker_requests, "HISTORY_PACING_SECONDS", 0.0)
+    monkeypatch.setattr(schedule, "RETRY_SECONDS", 0.2)
+
+    # Nothing arrives late from the simulated broker, so do not wait for it.
+    monkeypatch.setitem(BootReconciler.__init__.__kwdefaults__, "position_grace_period_sec", 0.1)
+    monkeypatch.setattr(position_monitor, "SETTLE_SECONDS", 0.1)
+
+
 class Harness(Workspace):
     """A workspace with a simulated broker and a clock that the test moves."""
 
@@ -454,15 +466,7 @@ class Harness(Workspace):
         self.broker = SimBroker()
         self.broker.install(monkeypatch)
         self._clock = clock
-
-        # The test moves the clock, so look at it often. The simulated broker has no request limit.
-        monkeypatch.setattr(waiting, "MAX_NAP_SECONDS", 0.05)
-        monkeypatch.setattr(broker_requests, "HISTORY_PACING_SECONDS", 0.0)
-        monkeypatch.setattr(schedule, "RETRY_SECONDS", 0.2)
-
-        # Nothing arrives late from the simulated broker, so do not wait for it.
-        monkeypatch.setitem(BootReconciler.__init__.__kwdefaults__, "position_grace_period_sec", 0.1)
-        monkeypatch.setattr(position_monitor, "SETTLE_SECONDS", 0.1)
+        hurry(monkeypatch)
 
     def set_time(self, text: str, zone: ZoneInfo = ET) -> None:
         """Move the clock to *text*, an ISO date and time in *zone*, which is New York."""

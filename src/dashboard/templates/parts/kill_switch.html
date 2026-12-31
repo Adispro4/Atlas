@@ -1,0 +1,60 @@
+{% import "macros.html" as ui %}
+{% set account = page.account %}
+{% set view = page.view %}
+{% set open = page.positions | length %}
+
+{% for problem in page.problems %}
+{% call ui.notice() %}<p>{{ problem }}</p>{% endcall %}
+{% endfor %}
+
+{% call ui.card("Now") %}
+  <p class="card-state">{{ ui.state_dot(view.state) }}</p>
+  {% if not page.on %}
+  <p><strong>The kill switch of this account is off.</strong></p>
+  {% else %}
+  <p><strong>The kill switch is on</strong>{% if page.since %} since {{ page.since | local_time }}{% endif %}.</p>
+  {% if view.state.name == "CLOSING" %}
+  <p>Closing. Atlas cancels all orders and closes all positions.</p>
+  {% elif view.running is false %}
+    {% if open %}
+    {% call ui.notice("bad") %}
+      <p><strong>Atlas has ended, and these positions were still open:</strong>
+        {% for name, holding in page.positions %}{{ holding.quantity }} {{ holding.symbol }} ({{ name }}){% if not loop.last %}, {% endif %}{% endfor %}.</p>
+      <p>Closing orders that were sent outside trading hours wait at IBKR for the next opening. TWS has the last word. Look there.</p>
+    {% endcall %}
+    {% else %}
+    <p>Atlas has ended. In its records no position is open. TWS has the last word.</p>
+    {% endif %}
+  {% elif view.running is none %}
+  <p>Nobody can tell whether Atlas runs. Check the positions in TWS.</p>
+  {% endif %}
+  {% if page.stuck %}
+  {% call ui.notice("bad") %}<p><strong>The positions do not get fewer and Atlas has given no sign for over a minute. Close them in TWS.</strong></p>{% endcall %}
+  {% endif %}
+  {% endif %}
+  <p class="muted">{% if page.written_at %}These figures were written at {{ page.written_at | local_time }} ({{ page.written_at | age }}).{% else %}Atlas has not recorded anything yet.{% endif %}</p>
+{% endcall %}
+
+{% call ui.card("Positions still open", open | string) %}
+  {% set rows = [] %}
+  {% for name, holding in page.positions %}
+  {% set _ = rows.append([name, holding.symbol, holding.quantity ~ " " ~ holding.side, holding.price]) %}
+  {% endfor %}
+  {{ ui.data_table("Positions still open", ["Strategy", "Symbol", "Shares", "Entry price"], rows, "No position is open in the records of Atlas.") }}
+{% endcall %}
+
+{% call ui.card("Orders at IBKR that may still fill", page.orders | length | string) %}
+  {{ ui.data_table("Orders that may still fill", ["Strategy", "Symbol", "Side", "Type", "Shares left", "Status"], page.orders, "No order is working in the records of Atlas.") }}
+{% endcall %}
+
+{% if page.on %}
+{% call ui.card("To trade again") %}
+  <ol>
+    <li>Check the positions and orders of this account in TWS.</li>
+    <li>Find the cause. The log is <span class="path">{{ account.log_file }}</span></li>
+    <li>Delete this file by hand: <span class="path">{{ account.kill_switch_file }}</span></li>
+    <li>Start Atlas on the <a href="/trading/{{ account.mode }}">trading page</a>.</li>
+  </ol>
+  <p class="muted">The dashboard never deletes this file.</p>
+{% endcall %}
+{% endif %}

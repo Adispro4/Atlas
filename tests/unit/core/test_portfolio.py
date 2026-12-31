@@ -9,7 +9,7 @@ import yaml
 
 from src.core.config import RiskConfig, SystemConfig, load_and_validate_config
 from src.core.errors import ConfigurationError
-from src.core.portfolio import LIMITS, read_portfolio, with_portfolio
+from src.core.portfolio import LIMITS, Portfolio, PortfolioEntry, read_portfolio, with_portfolio
 
 
 if TYPE_CHECKING:
@@ -148,3 +148,17 @@ def test_the_path_counts_from_the_working_folder(tmp_path: Path, monkeypatch: py
     path.write_text(yaml.safe_dump({"storage": {"portfolio_file": "./config/portfolio.yaml"}}), encoding="utf-8")
     monkeypatch.chdir(tmp_path)
     assert load_and_validate_config(path).execution.strategies == ["ant"]
+
+
+def test_a_portfolio_given_in_memory_counts_instead_of_the_file(file: Path) -> None:
+    file.write_text("strategies:\n  old: {weight: 0.1}\n", encoding="utf-8")
+    meant = Portfolio(strategies={"new": PortfolioEntry(weight=0.5)}, risk={"daily_loss_limit": 7})
+
+    config = with_portfolio(_config(file), meant)
+    assert (config["execution"]["strategies"], config["risk"]) == (["new"], {"daily_loss_limit": 7})
+
+    file.write_text("strategies: [", encoding="utf-8")
+    assert with_portfolio(_config(file), meant)["execution"]["strategies"] == ["new"], "the file is not read"
+    with pytest.raises(ConfigurationError, match="also stands in the config file"):
+        with_portfolio(_config(file, risk={"daily_loss_limit": 9}), meant)
+    assert with_portfolio({"storage": {}}, meant) == {"storage": {}}, "without a file in the config nothing is added"

@@ -13,6 +13,7 @@ import pytest
 
 from src.core.run_window import trading_lock
 from src.dashboard.navigation import Navigation, Page, Section
+from tests.unit.dashboard.trading_helpers import live_state
 from tests.unit.dashboard.workspace import make_databases
 
 
@@ -47,8 +48,11 @@ def test_stored_figures_of_a_stopped_account_are_marked_as_old(client: TestClien
     assert "As of just now" in text
 
 
-def test_figures_of_a_running_account(client: TestClient, settings: Settings) -> None:
+def test_figures_of_a_running_account(
+    client: TestClient, settings: Settings, dashboard: Dashboard, monkeypatch: pytest.MonkeyPatch
+) -> None:
     make_databases(settings.accounts[0].state_db, settings.accounts[0].audit_db)
+    monkeypatch.setattr(dashboard.trading["paper"].client, "state", live_state)
 
     with trading_lock("paper"):
         text = client.get("/parts/overview").text
@@ -58,7 +62,7 @@ def test_figures_of_a_running_account(client: TestClient, settings: Settings) ->
     assert "For 20 Mar 2026, recorded just now" in text
 
 
-def test_halted_account_says_what_to_do(client: TestClient, settings: Settings) -> None:
+def test_halted_account_says_what_to_do(client: TestClient, settings: Settings, dashboard: Dashboard) -> None:
     live = settings.accounts[1]
     live.kill_switch_file.write_text("", encoding="utf-8")
 
@@ -70,6 +74,7 @@ def test_halted_account_says_what_to_do(client: TestClient, settings: Settings) 
     assert "then delete it by hand" in text
     assert "The trading process does not run." in text
     assert live.kill_switch_file.exists()
+    dashboard.trading["live"]._last = None
     with trading_lock("live"):
         assert "The trading process still runs." in client.get("/parts/overview").text
 

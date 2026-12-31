@@ -45,6 +45,7 @@ __all__: list[str] = [
     "doubled_costs",
     "number_labels",
     "number_places",
+    "promotable",
     "result_line",
     "state_of",
     "symbol_of",
@@ -301,6 +302,44 @@ def check_of_run(dashboard: Dashboard, run_id: str, strategies: Sequence[str]) -
         "url": f"/steps/{step.step_id}",
         "text": result_line(step) or f"{STEP_STATES.get(step.status, step.status)}.",
     }
+
+
+@dataclass(frozen=True)
+class Promotable:
+    """What the page of a finished run says about promoting one of its strategies (R15)."""
+
+    name: str
+    built: bool
+    """Whether it has a page of steps."""
+    missing: str
+    """Why its page offers no Promote button, empty if it does."""
+
+
+def promotable(dashboard: Dashboard, run_id: str, strategies: Sequence[str]) -> list[Promotable]:
+    """Only the run of a finished check that passed is offered. ``research.py promote`` decides."""
+    found = []
+    try:
+        store = ResearchStore(database_of(dashboard))
+        definitions = DefinitionStore(database_of(dashboard))
+        for name in strategies:
+            if not NAME_PATTERN.fullmatch(name):
+                continue
+            check = next(
+                (one for one in store.steps(name) if one.step == "check" and one.run_id == run_id),
+                None,
+            )
+            if check is None or check.status != "finished" or check.result is None:
+                missing = "only the run of a finished check on unseen data can be promoted"
+            elif not check.result["passed"]:
+                missing = "its check on unseen data did not pass"
+            else:
+                missing = ""
+            versions = definitions.versions(name)
+            found.append(Promotable(name, bool(versions) and versions[0].deleted_at is None, missing))
+    except READ_ERRORS as exc:
+        logger.warning("Research steps cannot be read: %s", exc, extra=_DOMAIN)
+        return []
+    return found
 
 
 def doubled_costs(dashboard: Dashboard, queue: JobQueue, run_id: str, name: str, version: object) -> dict[str, Any]:

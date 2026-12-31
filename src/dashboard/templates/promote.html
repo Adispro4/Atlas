@@ -1,0 +1,9 @@
+{% extends "layout.html" %}
+{% block title %}Promote {{ strategy }}{% endblock %}
+{% block head %}<link rel="stylesheet" href="/static/steps.css?v={{ asset_version }}">{% endblock %}
+{% block content %}
+<p class="crumb"><a href="/strategies">Strategies</a></p>
+<h1>Promote to paper trading <span class="muted">{{ strategy }}</span></h1>
+<p>A release is a fixed copy of what was tested. Only a release can trade, and only exactly as it was tested.</p>
+{% include "parts/promote.html" %}
+{% endblock %}

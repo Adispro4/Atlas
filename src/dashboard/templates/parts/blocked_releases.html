@@ -1,0 +1,33 @@
+{# Releases that would open no new positions (R18). Include it in a page: it loads itself. #}
+{% if blocked is not defined %}
+<div id="blocked-releases" hx-get="/parts/releases/blocked" hx-trigger="load" hx-swap="outerHTML" hx-request='{"timeout": 130000}'></div>
+{% elif blocked_problem %}
+<div id="blocked-releases">
+  <div class="notice notice-bad" role="alert"><p>Whether every release may open positions is not known. {{ blocked_problem }}</p></div>
+</div>
+{% elif blocked %}
+<div id="blocked-releases">
+  <section class="card">
+    <header class="card-head"><h2>Releases that open no new positions</h2></header>
+    <p class="muted">Their positions keep their stop-loss, target and closing rule. "Recheck" repeats the backtest with today's code and settings.</p>
+    <ul class="blocked-list">
+      {% for item in blocked %}
+      <li>
+        <p><strong>{{ item.name }}</strong></p>
+        <p class="pre">{{ item.reason[:1] | upper }}{{ item.reason[1:] | day_names }}</p>
+        <button type="button" class="button" id="recheck-{{ item.name }}" hx-post="/releases/recheck"
+                hx-vals='{"name": "{{ item.name }}"}' hx-swap="none" aria-label="Recheck {{ item.name }}">Recheck</button>
+      </li>
+      {% endfor %}
+    </ul>
+    {% if blocked | length > 1 %}
+    <form hx-post="/releases/recheck" hx-swap="none">
+      {% for item in blocked %}<input type="hidden" name="name" value="{{ item.name }}">{% endfor %}
+      <button type="submit" class="button" id="recheck-all">Recheck all</button>
+    </form>
+    {% endif %}
+  </section>
+</div>
+{% else %}
+<div id="blocked-releases" hidden></div>
+{% endif %}

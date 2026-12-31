@@ -10,6 +10,7 @@ from typing import TYPE_CHECKING
 import pytest
 
 from src.core.errors import ConfigurationError
+from src.dashboard import own_db
 from src.dashboard.actions import ACTIONS, Action, ActionRefused, ActionRunner, RequestInfo, set_currency, set_theme
 from src.dashboard.own_db import OwnDatabase
 
@@ -110,16 +111,16 @@ def test_database_keeps_its_content_and_newest_actions_come_first(database: OwnD
     assert len(again.recent_actions()) == 50
     with sqlite3.connect(database.path) as connection:
         assert connection.execute("PRAGMA journal_mode").fetchone()[0] == "wal"
-        assert connection.execute("SELECT version FROM schema_version").fetchall() == [(1,)]
+        assert connection.execute("SELECT version FROM schema_version").fetchall() == [(2,)]
     connection.close()
 
 
 def test_database_of_a_newer_atlas_is_refused(database: OwnDatabase) -> None:
     with sqlite3.connect(database.path) as connection:
-        connection.execute("UPDATE schema_version SET version = 2")
+        connection.execute("UPDATE schema_version SET version = 3")
     connection.close()
 
-    with pytest.raises(ConfigurationError, match="schema version 2"):
+    with pytest.raises(ConfigurationError, match="schema version 3"):
         OwnDatabase(database.path)
 
 
@@ -129,3 +130,66 @@ def test_damaged_database_is_refused_by_name(tmp_path: Path) -> None:
 
     with pytest.raises(ConfigurationError, match="dashboard.sqlite"):
         OwnDatabase(path)
+
+
+def test_a_database_of_version_1_keeps_its_content_and_gets_the_new_table(database: OwnDatabase) -> None:
+    database.set_setting("theme", "dark")
+    database.add_wish("a wish", "trend")
+    database.start_action(who="w", from_address="a", action="x", target="t", details={})
+    with sqlite3.connect(database.path) as connection:
+        connection.execute("DROP TABLE config_changes")
+        connection.execute("UPDATE schema_version SET version = 1")
+    connection.close()
+
+    upgraded = OwnDatabase(database.path)
+
+    assert upgraded.get_setting("theme") == "dark"
+    assert [wish.text for wish in upgraded.wishes()] == ["a wish"]
+    assert [action.action for action in upgraded.recent_actions()] == ["x"]
+    assert upgraded.config_changes(database.path) == []
+    with sqlite3.connect(database.path) as connection:
+        assert connection.execute("SELECT version FROM schema_version").fetchall() == [(2,)]
+    connection.close()
+
+
+_STOP = {"test.stop": Action("test.stop", "Stop.", needs_confirmation=True)}
+
+
+@pytest.mark.parametrize("broken", ["locked", "missing", "damaged"])
+def test_run_first_acts_although_the_database_cannot_record(
+    database: OwnDatabase, broken: str, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    ran: list[bool] = []
+    other = sqlite3.connect(database.path)
+    if broken == "locked":
+        monkeypatch.setattr(own_db, "_SHORT_TIMEOUT_SECONDS", 0.0)
+        other.execute("BEGIN EXCLUSIVE")
+        other.execute("INSERT INTO settings (key, value) VALUES ('a', 'b')")
+    else:
+        other.close()
+        database.path.unlink()
+        if broken == "damaged":
+            database.path.write_bytes(b"not a database " * 500)
+
+    with caplog.at_level(logging.ERROR):
+        outcome = ActionRunner(database, _STOP).run_first(
+            _WHO, "test.stop", "x", {}, lambda: ran.append(True) or "Stopped.", confirmed=True
+        )
+    other.close()
+
+    assert (ran, outcome.status, outcome.result, outcome.action_id) == ([True], "done", "Stopped.", None)
+    assert "was not recorded" in caplog.text
+
+
+def test_run_first_records_after_it_ran_and_still_wants_confirmation(database: OwnDatabase) -> None:
+    runner = ActionRunner(database, _STOP)
+
+    def function() -> str:
+        assert database.recent_actions() == []
+        return "Stopped."
+
+    assert runner.run_first(_WHO, "test.stop", "x", {}, function, confirmed=True).status == "done"
+    refused = runner.run_first(_WHO, "test.stop", "x", {}, function)
+
+    assert refused.status == "refused"
+    assert [action.status for action in database.recent_actions()] == ["refused", "done"]

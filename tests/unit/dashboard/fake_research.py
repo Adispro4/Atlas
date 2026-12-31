@@ -43,6 +43,10 @@ def main(arguments: list[str]) -> int:  # noqa: PLR0912 - one branch for each be
         sys.stdout.write('xt": "whole", "share": 0.25}\n{"last": "no newline"}')
     elif mode == "log":
         say(timestamp="2026-01-01T12:00:00+00:00", level="INFO", domain="[X]", message="update: complete")
+    elif mode == "lines":  # an exit code and then the lines to write, as the commands of releases do
+        for line in arguments[2:]:
+            print(line, flush=True)
+        return int(arguments[1])
     elif mode == "exit":
         print("something went wrong", flush=True)
         return int(arguments[1])

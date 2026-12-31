@@ -441,7 +441,9 @@ def test_the_button_of_the_check_asks_before_it_starts(
     assert "Show the unseen days" in response.text
 
 
-def test_promotion_has_no_button_but_the_command(client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_promotion_has_a_button_to_the_promote_page_and_keeps_the_command(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
     one(
         monkeypatch,
         next={"action": "promote", "text": "Promote it"},
@@ -450,7 +452,7 @@ def test_promotion_has_no_button_but_the_command(client: TestClient, monkeypatch
 
     text = part(client)
 
-    assert "button-primary" not in text
+    assert 'class="button button-primary" id="path-next" href="/promote?run=run42&amp;strategy=dip"' in text
     assert "research.py promote --run run42 --strategy dip" in text
 
 
@@ -721,3 +723,47 @@ def test_a_database_without_the_table_reads_as_not_set_aside(client: TestClient)
 
     assert "strategies_set_aside" not in tables
     assert decided() is None
+
+
+# ── What the newest version is (R17) ─────────────────────────────────────
+
+
+@pytest.mark.parametrize(
+    ("values", "words"),
+    [
+        ({"state": "draft"}, "Newest version: Untested"),
+        ({"state": "tested"}, "Newest version: Tested"),
+        ({"state": "on_paper", "releases": [made.release("dip_uk")]}, "Newest version: The same as release dip_uk"),
+        (
+            {"state": "draft", "releases": [made.release(same_form=False)]},
+            "Newest version: Untested, changed since release dip",
+        ),
+        (
+            {"state": "ready", "releases": [made.release(same_form=False)]},
+            "Newest version: Tested, changed since release dip",
+        ),
+        (
+            {"state": "draft", "releases": [made.release(retired_at="2026-04-01T09:00:00+00:00", retired_reason="x")]},
+            "Newest version: Untested",
+        ),
+    ],
+)
+def test_the_list_marks_what_the_newest_version_is(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch, values: dict[str, Any], words: str
+) -> None:
+    one(monkeypatch, **values)
+
+    assert words in text_of(part(client, LIST_PART))
+
+
+def test_the_next_thing_of_a_ready_strategy_is_the_promote_page(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    one(
+        monkeypatch,
+        state="ready",
+        next={"action": "promote", "text": "Promote it"},
+        steps=made.steps(check={"link": {"kind": "run", "id": "run42"}}),
+    )
+
+    assert 'href="/promote?run=run42&amp;strategy=dip">Promote it</a>' in part(client, LIST_PART)

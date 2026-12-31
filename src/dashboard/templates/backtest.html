@@ -37,6 +37,15 @@
     {% if status == "stopped" %}<p>The run was stopped, so there are no results.</p>{% endif %}
     {% if no_figures is defined %}<p class="notice">{{ no_figures }}</p>{% endif %}
     {% if checked %}<p class="notice notice-good">This run was made by a check on unseen data: {{ checked.text }} <a href="{{ checked.url }}">Open the check</a></p>{% endif %}
+    {% for one in promotable %}
+    {% if one.missing %}
+    <p>{{ one.name }} cannot be promoted from here: {{ one.missing }}.
+      {% if one.built %}<a href="/strategies/{{ one.name }}/steps">Steps of {{ one.name }}</a>{% else %}The command is <span class="path">research.py step check {{ one.name }}</span>.{% endif %}
+      · <a href="/promote?run={{ run.run_id }}&amp;strategy={{ one.name }}" aria-label="What {{ one.name }} is missing">What is missing</a></p>
+    {% else %}
+    <p><a class="button button-primary" href="/promote?run={{ run.run_id }}&amp;strategy={{ one.name }}">Promote {{ one.name }}…</a></p>
+    {% endif %}
+    {% endfor %}
   </section>
 
   {% if running %}{% include "parts/backtest_progress.html" %}{% endif %}

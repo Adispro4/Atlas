@@ -83,3 +83,18 @@ def test_what_goes_wrong_is_one_line_and_exit_code_1(atlas: Any) -> None:
     ):
         code, [answer] = atlas(*arguments)
         assert (code, answer["status"]) == (1, "failed")
+
+
+def test_the_dry_run_answers_with_one_line_and_records_nothing(atlas: Any, folder: Folder) -> None:  # noqa: F811
+    _, events = atlas("strategy-backtest", "--strategy", "buyer", "--symbol", "AAA", "--start", "20260202")
+    run_id = events[0]["run_id"]
+    before = folder.database.read_bytes()
+
+    code, [answer] = atlas("promote", "--run", run_id, "--strategy", "buyer", "--as", "buyer_aaa", "--dry-run")
+
+    assert (code, answer["ok"], answer["name"], answer["can_promote"]) == (0, True, "buyer_aaa", False)
+    assert [stage["name"] for stage in answer["stages"]][-1] == "repeated"
+    assert folder.database.read_bytes() == before  # not even the criteria
+    code, [answer] = atlas("promote", "--run", "nothing", "--strategy", "buyer", "--dry-run")
+    assert (code, answer["ok"]) == (1, False)
+    assert answer["problems"] == [{"field": "", "text": "there is no run nothing"}]

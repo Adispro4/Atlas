@@ -37,6 +37,7 @@
             <span class="path-state"><span aria-hidden="true">{{ item.shape }}</span> {{ item.word }}</span>
             {% if item.next.url %}<a class="stands-next" id="next-{{ row.name }}" href="{{ item.next.url }}">{{ item.next.text }}</a>
             {% else %}<span class="stands-next muted">{{ item.next.text }}</span>{% endif %}
+            <span class="stands-version muted">Newest version: {{ item.newest_version }}</span>
             {% endif %}
           </td>
           <td>{{ row.symbol }}</td>

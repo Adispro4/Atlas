@@ -16,6 +16,6 @@ accounts:
   - config/config.yaml
   # - config/config_live.yaml
 
-# Stays false until you enable it by hand: the dashboard may then start an account in live mode.
-# Stored for a later version, which has a start button. Nothing uses it yet.
+# Stays false until you enable it by hand. While it is false, the dashboard refuses to start or restart
+# an account in live mode. Stop and the kill switch work for every account either way.
 allow_live_start: false

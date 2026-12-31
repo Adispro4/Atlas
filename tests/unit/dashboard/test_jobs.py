@@ -15,7 +15,7 @@ import pytest
 
 from src.core.file_lock import is_locked
 from src.dashboard.actions import ActionRefused
-from src.dashboard.jobs import UPDATE_PRICES, JobStatus
+from src.dashboard.jobs import RELEASE_RECHECK, UPDATE_PRICES, JobStatus
 from src.dashboard.own_db import OwnDatabase
 from src.dashboard.store import backtest_run_status
 from tests.unit.dashboard.job_helpers import add, end_processes, job, make_queue, until, until_ended, until_said
@@ -25,7 +25,7 @@ if TYPE_CHECKING:
     from collections.abc import Iterator
     from pathlib import Path
 
-    from src.dashboard.jobs import JobQueue
+    from src.dashboard.jobs import Job, JobQueue
 
 
 _KILL = getattr(signal, "SIGKILL", signal.SIGTERM)
@@ -429,3 +429,45 @@ def test_the_table_is_added_to_a_database_that_is_there(database: OwnDatabase) -
     again = OwnDatabase(database.path)
 
     assert make_queue(again).queued() == []
+
+
+# ── The answers of promote and recheck ───────────────────────────────────
+
+
+def _answer(status: str, name: str, text: str) -> str:
+    return json.dumps({"status": status, "name": name, "text": text})
+
+
+def _release_job(queue: JobQueue, code: int, *lines: str) -> Job:
+    number = queue.add(RELEASE_RECHECK.name, "Recheck releases", ["lines", str(code), *lines], None)
+    return until_ended(queue, number)
+
+
+def test_a_good_answer_is_the_text_of_the_job(queue: JobQueue) -> None:
+    done = _release_job(queue, 0, _answer("identical", "dip", "same result"), _answer("identical", "two", "same"))
+
+    assert (done.status, done.progress_text, done.error, done.result) == (
+        JobStatus.FINISHED,
+        "dip: same result\ntwo: same",
+        None,
+        None,
+    )
+
+
+def test_a_refusal_is_the_error_of_the_job(queue: JobQueue) -> None:
+    log = json.dumps({"timestamp": "t", "level": "ERROR", "domain": "d", "message": "m"})
+    done = _release_job(
+        queue, 1, log, _answer("identical", "dip", "same result"), _answer("different", "two", "differs: a trade")
+    )
+
+    assert done.status is JobStatus.FAILED
+    assert done.error == "two: differs: a trade"
+    assert done.progress_text == "dip: same result"
+
+
+def test_such_lines_of_other_work_are_a_result_as_before(queue: JobQueue) -> None:
+    number = add(queue, "lines", "0", _answer("failed", "x", "y"))
+
+    done = until_ended(queue, number)
+
+    assert (done.status, done.error, done.result) == (JobStatus.FINISHED, None, _answer("failed", "x", "y"))

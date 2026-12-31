@@ -10,7 +10,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -169,6 +169,17 @@ class StrategyPath:
     next: Next | None = None
     promote_command: str | None = None
 
+    @property
+    def newest_version(self) -> str:
+        """Whether the newest version is untested, tested, or what a release trades (R17)."""
+        in_use = [item for item in self.releases if item.retired is None]
+        if same := [item.name for item in in_use if item.same_form]:
+            return f"The same as release {', '.join(same)}"
+        tested = "Tested" if self.state in ("tested", "ready") else "Untested"
+        if changed := [item.name for item in in_use if not item.same_form]:
+            return f"{tested}, changed since release {', '.join(changed)}"
+        return tested
+
 
 @dataclass(frozen=True)
 class CriterionToday:
@@ -322,13 +333,13 @@ def _release(found: Mapping[str, Any]) -> ReleaseView:
     )
 
 
-def _promote_command(name: str, steps: Sequence[Step]) -> str:
-    run = next(
+def _check_run(steps: Sequence[Step]) -> str | None:
+    """The run of the check on unseen data, which is the one that can be promoted."""
+    return next(
         (step.link.url.rsplit("/", 1)[1] for step in steps if step.key == "check" and step.link is not None
          and step.link.url.startswith("/backtests/")),
-        "ID",
+        None,
     )  # fmt: skip
-    return f"research.py promote --run {run} --strategy {name}"
 
 
 def _strategy(found: Mapping[str, Any]) -> StrategyPath:
@@ -339,6 +350,12 @@ def _strategy(found: Mapping[str, Any]) -> StrategyPath:
     word, shape = _STATES[state]
     steps = tuple(_step(item) for item in found["steps"])
     following = _next(name, found["next"])
+    run = _check_run(steps)
+    command = None
+    if following.action == "promote":
+        command = f"research.py promote --run {run or 'ID'} --strategy {name}"
+        if run is not None:
+            following = replace(following, url=f"/promote?run={run}&strategy={name}", button="Promote\u2026")
     return StrategyPath(
         name=name,
         problem=None,
@@ -351,7 +368,7 @@ def _strategy(found: Mapping[str, Any]) -> StrategyPath:
         releases=tuple(_release(item) for item in found["releases"]),
         steps=steps,
         next=following,
-        promote_command=_promote_command(name, steps) if following.action == "promote" else None,
+        promote_command=command,
     )
 
 
@@ -391,7 +408,7 @@ def _stamp(path: Path) -> tuple[int, int] | None:
     return found.st_mtime_ns, found.st_size
 
 
-def _state_of_files(database: Path, *configs: Path) -> tuple[object, ...]:
+def state_of_files(database: Path, *configs: Path) -> tuple[object, ...]:
     """What the answer depends on. Equal as long as none of these files changed."""
     sources = sorted((str(path.relative_to(_SOURCES)), _stamp(path)) for path in _SOURCES.rglob("*.py"))
     of_database = _stamp(database), _stamp(database.with_name(f"{database.name}-wal"))
@@ -414,7 +431,7 @@ class PathCache:
         async with self._lock:
             try:
                 # Taken before the command runs: what changes meanwhile is worked out again next time.
-                files = await run_in_threadpool(_state_of_files, database, *configs)
+                files = await run_in_threadpool(state_of_files, database, *configs)
             except OSError as exc:
                 logger.warning("Cannot look at the files of the overview: %s", exc, extra=_DOMAIN)
                 return _failed("The research database or the config cannot be read.")

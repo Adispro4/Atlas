@@ -1,0 +1,15 @@
+{% extends "layout.html" %}
+{% block title %}{{ title }}{% endblock %}
+{% block content %}
+{% import "macros.html" as ui %}
+<div class="page-head">
+  <h1>{{ title }}</h1>
+  {{ ui.account_badge(page.account) }}
+</div>
+{# Loads itself once, outside the part that is drawn again (R18). #}
+{% include "parts/blocked_releases.html" %}
+<div id="account" class="stack" hx-get="/parts/trading/{{ page.account.mode }}"
+     hx-trigger="every 5s, trading-changed from:body" hx-swap="innerHTML" hx-request='{"timeout": 10000}'>
+  {% include "parts/account.html" %}
+</div>
+{% endblock %}

@@ -543,6 +543,7 @@ def _build_parser() -> argparse.ArgumentParser:
     pr.add_argument("--as", dest="release_name", help="Name under which it trades (default: the strategy's)")
     pr.add_argument("--primary-exchange", default="", help="Listing exchange, if IBKR finds several contracts")
     pr.add_argument("--note", help="Kept with the release")
+    pr.add_argument("--dry-run", action="store_true", help="Only say what would happen, and write nothing")
     rc = subparsers.add_parser("recheck", help="Repeat the backtests of releases after a change of code or settings")
     rc.add_argument("names", nargs="*", metavar="NAME", help="Releases (default: all in use)")
     rc.add_argument("--dry-run", action="store_true", help="Only list which would open no positions, and why")

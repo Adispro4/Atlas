@@ -1,21 +1,28 @@
 {% import "macros.html" as ui %}
 {% for card in cards %}
 {% set account = card.entry.account %}
-{% set status = card.entry.status %}
+{% set view = card.entry.view %}
 {% set equity = card.snapshot.equity %}
 {% call ui.card(account.label.capitalize() ~ " account", account.label, account.mode) %}
-  <p class="card-state">{{ ui.state_dot(status.state) }}</p>
+  <p class="card-state">{{ ui.state_dot(view.state) }}</p>
+  <p><a href="/trading/{{ account.mode }}">{{ account.label.capitalize() }} trading page</a></p>
 
-  {% if status.state.name == "HALTED" %}
+  {% if card.halted %}
   {% call ui.notice("bad") %}
     <p><strong>The kill switch has halted this account.</strong>
-      {% if status.process_running %}The trading process still runs.{% else %}The trading process does not run.{% endif %}</p>
+      {% if view.running %}The trading process still runs.{% else %}The trading process does not run.{% endif %}</p>
     <p>Its file is:</p>
     <p class="path">{{ account.kill_switch_file }}</p>
     <p>Atlas never deletes this file. Check the positions and orders of the account at IBKR, then delete it by hand.</p>
+    <p><a href="/trading/{{ account.mode }}/kill-switch">What is still open</a></p>
   {% endcall %}
-  {% elif status.state.name == "UNKNOWN" %}
+  {% elif view.state.name == "UNKNOWN" %}
   {% call ui.notice() %}<p>The files that tell whether this account trades cannot be read.</p>{% endcall %}
+  {% elif view.state.name == "SILENT" %}
+  {% call ui.notice("bad") %}<p>Atlas runs but does not respond. What is shown below is what it last recorded.</p>{% endcall %}
+  {% endif %}
+  {% if view.problem %}
+  {% call ui.notice("bad") %}<p>Why it ended: <span class="pre">{{ view.problem }}</span></p>{% endcall %}
   {% endif %}
 
   {% for problem in card.snapshot.problems %}

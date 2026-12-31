@@ -42,6 +42,8 @@ __all__: list[str] = [
     "INPUT_PLACEHOLDER",
     "JOB_KINDS",
     "REFERENCE_CHECK",
+    "RELEASE_PROMOTE",
+    "RELEASE_RECHECK",
     "RESEARCH_CYCLE",
     "RESEARCH_STEP",
     "STRATEGY_BACKTEST",
@@ -75,6 +77,8 @@ _RESULT_CHARS = 100_000
 _ERROR_LINES = 15
 _EVENTS = frozenset({"started", "notice", "progress", "finished", "failed", "stopped"})
 """The ``kind`` of the lines that ``strategy-backtest --json`` writes."""
+_ANSWERS = {"promoted": True, "identical": True, "failed": False, "different": False}
+"""The ``status`` of the lines that ``promote --json`` and ``recheck --json`` write, and whether it is good news."""
 _LOST = "The process ended without a result, for example because the PC restarted or it was closed."
 
 
@@ -152,6 +156,20 @@ def _describe_reference_check(arguments: Sequence[str]) -> str:  # noqa: ARG001
     return "Repeat every reference run with today's code and stored prices, and list what differs."
 
 
+def _describe_promote(arguments: Sequence[str]) -> str:
+    return (
+        f"Promote {_option(arguments, '--strategy')} to paper trading as {_option(arguments, '--as')}, "
+        f"from run {_option(arguments, '--run')}. Its backtest is repeated first."
+    )
+
+
+def _describe_recheck(arguments: Sequence[str]) -> str:
+    words = command_of(arguments)
+    names = [word for word in words[1:] if not word.startswith("-")]
+    which = ", ".join(names) if names else "every release"
+    return f"Repeat the backtest of {which} with today's code and settings."
+
+
 def command_of(arguments: Sequence[str]) -> list[str]:
     """The arguments of ``research.py`` from the command on, without ``--config`` before it."""
     return list(arguments[1:] if arguments[:1] and arguments[0].startswith("--config=") else arguments)
@@ -198,6 +216,10 @@ REFERENCE_CHECK = JobKind("reference_check", "Check reference runs", _describe_r
 RESEARCH_STEP = JobKind("research_step", "Research step", _describe_step)
 RESEARCH_CYCLE = JobKind("research_cycle", "Full cycle", _describe_cycle)
 
+RELEASE_PROMOTE = JobKind("release_promote", "Promote to paper", _describe_promote)
+RELEASE_RECHECK = JobKind("release_recheck", "Recheck releases", _describe_recheck)
+_RELEASE_KINDS = frozenset({RELEASE_PROMOTE.name, RELEASE_RECHECK.name})
+
 JOB_KINDS: dict[str, JobKind] = {
     kind.name: kind
     for kind in (
@@ -208,6 +230,8 @@ JOB_KINDS: dict[str, JobKind] = {
         REFERENCE_CHECK,
         RESEARCH_STEP,
         RESEARCH_CYCLE,
+        RELEASE_PROMOTE,
+        RELEASE_RECHECK,
     )
 }
 
@@ -244,6 +268,9 @@ _COLUMNS = (
 class _Follow:
     """How far the output of a running job is read."""
 
+    releases: bool = False
+    """Whether its answers are lines about releases."""
+    answers: list[tuple[bool, str]] = field(default_factory=list)
     offset: int = 0
     last_event: str | None = None
     updates: dict[str, object] = field(default_factory=dict)
@@ -539,7 +566,7 @@ class JobQueue:
         if ended and process is not None and process.returncode is None and end is None:
             process.kill()  # it never took the lock
 
-        follow = self._follows.setdefault(job.id, _Follow())
+        follow = self._follows.setdefault(job.id, _Follow(releases=job.kind in _RELEASE_KINDS))
         self._read_output(job.id, follow, final=ended)
         updates = dict(follow.updates)
         follow.updates.clear()
@@ -661,6 +688,8 @@ def _take_line(follow: _Follow, raw: bytes) -> None:
     values = _object(text)
     if values is None:
         return
+    if follow.releases and _take_answer(follow, values):
+        return
     kind = values.get("kind")
     if isinstance(kind, str) and kind in _EVENTS:
         follow.last_event = kind
@@ -673,6 +702,18 @@ def _take_line(follow: _Follow, raw: bytes) -> None:
             follow.updates["error" if kind == "failed" else "progress_text"] = message[:_PROGRESS_CHARS]
     elif "kind" not in values and not _is_log_line(values) and len(text) <= _RESULT_CHARS:
         follow.updates["result"] = text
+
+
+def _take_answer(follow: _Follow, values: Mapping[str, object]) -> bool:
+    """Note a line about a release: what is good as the text of the job, a refusal as its error."""
+    status, name, text = values.get("status"), values.get("name"), values.get("text")
+    if not (isinstance(status, str) and status in _ANSWERS and isinstance(name, str) and isinstance(text, str)):
+        return False
+    follow.answers.append((_ANSWERS[status], f"{name}: {text}"))
+    for column, good in (("progress_text", True), ("error", False)):
+        if said := [line for was_good, line in follow.answers if was_good is good]:
+            follow.updates[column] = "\n".join(said)[:_ERROR_CHARS]
+    return True
 
 
 def _object(text: str) -> dict[str, object] | None:

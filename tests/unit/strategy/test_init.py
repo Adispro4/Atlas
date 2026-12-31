@@ -219,6 +219,7 @@ def test_package_init_has_no_logic_symbols() -> None:
         "base",
         "base_universe",
         "building",
+        "changes",
         "components",
         "decision",
         "definition",

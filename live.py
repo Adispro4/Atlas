@@ -33,7 +33,7 @@ from typing import TYPE_CHECKING, Any
 
 from src.core.config import SystemConfig, load_and_validate_config, resolve_config_path
 from src.core.const import FIRST_LIVE_REQUEST_ID, KILL_SWITCH_DIR
-from src.core.errors import ConfigurationError
+from src.core.errors import ConfigurationError, IBKRConnectionError
 from src.core.logging import configure_logging
 from src.core.markets import MARKETS, US, Market, first_to_open
 
@@ -87,6 +87,13 @@ def _build_parser() -> argparse.ArgumentParser:
         default=None,
         help="Path to config.yaml (default: config/config.yaml)",
     )
+    parser.add_argument(
+        "--wait-for-previous",
+        type=int,
+        default=0,
+        metavar="SECONDS",
+        help="Let a trading process of this account that is stopping end first. The dashboard uses it for a restart",
+    )
     subparsers = parser.add_subparsers(dest="command")
 
     # flatten subcommand
@@ -121,6 +128,21 @@ def _build_parser() -> argparse.ArgumentParser:
     price_parser.add_argument("--config", type=str, default=None, dest="config_override", help="Config path override")
 
     return parser
+
+
+def _wait_for_previous(trading_mode: str, seconds: int) -> None:
+    """Return once no process trades *trading_mode*. Exit 1 if one still does after *seconds*."""
+    import time
+
+    from src.core.file_lock import is_locked
+    from src.core.run_window import trading_lock
+
+    deadline = time.monotonic() + seconds
+    while is_locked(trading_lock(trading_mode).path):
+        if time.monotonic() >= deadline:
+            print(f"Fatal: the {trading_mode} trading before this one still runs after {seconds} s", file=sys.stderr)
+            sys.exit(1)
+        time.sleep(0.5)
 
 
 def _check_kill_switch(config: SystemConfig) -> None:
@@ -906,10 +928,10 @@ async def _run_gateway(config: SystemConfig, config_path: Path) -> None:  # noqa
     rate_limiter.close()
     janus_queue.close()
     await janus_queue.wait_closed()
-    logger.info("Live system stopped", extra=_DOMAIN)
-
     if exit_code != 0:
+        logger.info("Live system ended after a failure (exit code %d)", exit_code, extra=_DOMAIN)
         sys.exit(exit_code)
+    logger.info("Live system stopped", extra=_DOMAIN)
 
 
 def _markets_in_use(config: SystemConfig, releases: LoadedReleases, ledger: VirtualLedger) -> list[Market]:
@@ -952,6 +974,9 @@ def main() -> None:
         config_arg = getattr(args, "config_override", None) or args.config
         config_path = resolve_config_path(config_arg)
         config = load_and_validate_config(config_path)
+        if args.command is None and args.wait_for_previous > 0:
+            _wait_for_previous(config.ibkr.trading_mode, args.wait_for_previous)
+            config = load_and_validate_config(config_path)  # the files may have changed meanwhile
     except SystemExit:
         raise
     except Exception as exc:
@@ -989,11 +1014,13 @@ def main() -> None:
     # Check kill switch lockfile for gateway mode (Req 13.3)
     _check_kill_switch(config)
 
+    from src.core.live_api import remove_token
     from src.execution.account_files import AccountFiles
 
     account_files = AccountFiles(config)
     try:
         account_files.claim()
+        remove_token(Path(config.storage.live_state_db).resolve())  # left by a crash
     except ConfigurationError as exc:
         logger.critical("Refusing to start: %s", exc, extra=_DOMAIN)
         print(f"Fatal: {exc}", file=sys.stderr)
@@ -1009,9 +1036,30 @@ def main() -> None:
         extra=_DOMAIN,
     )
     try:
-        asyncio.run(_run_gateway(config, config_path))
+        _run_until_stopped(config, config_path)
     finally:
         account_files.release()
+
+
+def _run_until_stopped(config: SystemConfig, config_path: Path) -> None:
+    """Run the gateway lifecycle, and say in the log why it failed if it does."""
+    try:
+        asyncio.run(_run_gateway(config, config_path))
+    except IBKRConnectionError as exc:
+        logger.critical(
+            "Trading did not start: TWS does not answer at %s:%d. Start TWS, log in to the %s account, and try again. "
+            "TWS must allow connections of other programs, and nothing else may use client ID %d. (%s)",
+            config.ibkr.host,
+            config.ibkr.port,
+            config.ibkr.trading_mode,
+            config.ibkr.active_client_id,
+            exc,
+            extra=_DOMAIN,
+        )
+        sys.exit(1)
+    except Exception as exc:
+        logger.critical("Trading ended because of an error: %s: %s", type(exc).__name__, exc, extra=_DOMAIN)
+        raise
 
 
 if __name__ == "__main__":

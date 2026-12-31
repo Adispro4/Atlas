@@ -153,9 +153,13 @@ main { min-width: 0; padding: calc(var(--space) * 3); }
 .state { display: inline-flex; align-items: center; gap: 6px; font-weight: 600; white-space: nowrap; }
 .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--muted); }
 .state-running .dot { background: var(--good); }
-.state-halted { color: var(--bad); }
-.state-halted .dot { background: var(--bad); }
-.state-unknown .dot { background: var(--warning); }
+.state-stopped .dot { background: transparent; border: 2px solid var(--muted); }
+.state-starting .dot, .state-stopping .dot { background: transparent; border: 2px dotted var(--text); }
+.state-halted, .state-closing { color: var(--bad); }
+.state-halted .dot, .state-closing .dot { border-radius: 0; background: var(--bad); }
+.state-silent, .state-no_connection { color: var(--bad); }
+.state-silent .dot, .state-no_connection .dot { border-radius: 0; background: var(--bad); transform: rotate(45deg); }
+.state-unknown .dot { border-radius: 0; background: var(--warning); transform: rotate(45deg); }
 
 .notice {
   margin: var(--space) 0;
@@ -315,3 +319,17 @@ h3 { font-size: 13px; margin: calc(var(--space) * 2) 0 var(--space); }
   .chart-box { height: 320px; }
   .facts { grid-template-columns: minmax(0, 1fr); gap: 0; }
 }
+
+/* The kill switch, and the trading page of an account. */
+.status-link { display: flex; align-items: center; gap: var(--space); color: var(--text); text-decoration: none; }
+.status-link:hover .state { text-decoration: underline; }
+.kill-buttons { display: flex; flex-wrap: wrap; gap: var(--space); }
+.button-danger { border-color: #c62f30; background: #c62f30; color: #ffffff; }
+.kill-dialog > p { margin-bottom: var(--space); }
+.kill-live { color: var(--bad); font-size: 16px; }
+.entry + .entry { margin-top: calc(var(--space) * 2); padding-top: calc(var(--space) * 2); border-top: 1px solid var(--line); }
+.entry-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--space); margin-bottom: 4px; }
+.entry-head h3 { margin: 0; font-size: 14px; overflow-wrap: anywhere; }
+.result .notice { margin-bottom: 0; }
+.holding { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space); margin-bottom: 4px; }
+.inline-input { width: 7em; padding: 4px var(--space); border: 1px solid var(--line); border-radius: var(--radius); background: var(--surface); color: var(--text); font: inherit; }

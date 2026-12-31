@@ -10,8 +10,10 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from src.backtest.promotion import promote, recheck, retire
+from src.backtest.promotion_preview import preview
 from src.cli.shared import _DOMAIN
 from src.core.criteria import CriteriaLog
+from src.core.errors import StrategyBacktestError
 from src.core.releases import ReleaseError, ReleaseStore, why_no_entries
 
 
@@ -26,6 +28,8 @@ logger = logging.getLogger(__name__)
 
 def _cmd_promote(args: argparse.Namespace, config: SystemConfig) -> int:
     """Make a tested strategy a release for paper trading. Returns 0, or 1 if something is missing."""
+    if args.dry_run:
+        return _dry_run(args, config)
     try:
         CriteriaLog(Path(config.storage.strategy_registry_db)).record(config)
         release = promote(
@@ -58,6 +62,27 @@ def _cmd_promote(args: argparse.Namespace, config: SystemConfig) -> int:
         fingerprint=release.form.fingerprint,
     )
     return 0
+
+
+def _dry_run(args: argparse.Namespace, config: SystemConfig) -> int:
+    """Say what a promotion would do, and write nothing. Returns 0 if that can be said, else 1."""
+    try:
+        answer = {"ok": True} | preview(config, args.run, args.strategy, name=args.release_name)
+    except (ReleaseError, StrategyBacktestError, sqlite3.Error, OSError, ValueError, KeyError, TypeError) as exc:
+        logger.warning("No preview of %s of run %s: %s", args.strategy, args.run, exc, extra=_DOMAIN)
+        answer = {"ok": False, "problems": [{"field": "", "text": str(exc)}]}
+    if args.json:
+        sys.stdout.write(json.dumps(answer) + "\n")
+    elif not answer["ok"]:
+        sys.stdout.write(f"{args.strategy}: {answer['problems'][0]['text']}\n")
+    else:
+        for stage in answer["stages"]:
+            word = {True: "passed", False: "missing", None: "later"}[stage["passed"]]
+            sys.stdout.write(f"{word:8}{stage['name']}: {stage['text']}\n")
+        for text in answer["problems"]:
+            sys.stdout.write(f"problem {text}\n")
+    sys.stdout.flush()
+    return 0 if answer["ok"] else 1
 
 
 def _cmd_recheck(args: argparse.Namespace, config: SystemConfig) -> int:

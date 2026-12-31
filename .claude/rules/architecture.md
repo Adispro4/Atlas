@@ -345,6 +345,8 @@ Decomposed into 5 cohesive subpackages plus 2 cross-cutting root modules. The ro
 
 `dashboard.py` runs `app.py` as a process of its own. `security.py` checks every request, `store.py` is the only reader of trading databases (read-only), `actions.py` the only door for changes, and `own_db.py` keeps `data/dashboard.sqlite`. A route module adds its pages to the navigation by `PAGES`. `live_api.py` is the API inside `live.py`: state, pause, resume, remove, stop, flatten and reduce. It answers only requests with the token of this start (`src/core/live_api.py`), and `OperatorControl` carries them out.
 
+`trading_process.py` starts, stops and restarts `live.py` and is the only source of an account's state. `live_client.py` is the only caller of the API, and `portfolio_file.py` the only writer of a portfolio file. Pages never guess: a command without an answer raises `ActionFailed` ("nobody knows"), not `ActionRefused`.
+
 - FastAPI + HTMX, bound exclusively to `127.0.0.1`.
 - No imports from `src/backtest/`.
 - No order submission directly from route handlers — delegate to `src/execution/orders/execution.py`.

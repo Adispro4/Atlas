@@ -1,0 +1,26 @@
+{# The confirmation of the kill switch of one account. atlas.js opens it, sends it and switches its texts. #}
+{% set account = entry.account %}
+{% set variant = entry.kill_variant %}
+<dialog class="dialog kill-dialog" id="kill-{{ account.mode }}" data-mode="{{ account.mode }}"
+        data-url="/trading/{{ account.mode }}/kill-switch" aria-labelledby="kill-title-{{ account.mode }}">
+  <h2 id="kill-title-{{ account.mode }}">Close all positions of the {{ account.label }} account?</h2>
+  {% if account.mode == "live" %}
+  <p class="kill-live"><strong>This is the LIVE account. It trades real money.</strong></p>
+  {% endif %}
+  <p data-when="unknown"{% if variant != "unknown" %} hidden{% endif %}>If Atlas is running, it cancels all orders and closes all positions of this account. If it is not running, nothing is closed now. The switch then only blocks the next start, and positions stay open at IBKR.</p>
+  <p data-when="running"{% if variant != "running" %} hidden{% endif %}>Atlas is running. It cancels all orders and closes all positions of this account. Outside trading hours the closing orders wait for the next opening.</p>
+  <p data-when="offline"{% if variant != "offline" %} hidden{% endif %}>Atlas runs but has no connection to IBKR, so it may not be able to close anything now. Check TWS, and close the positions there if they stay open.</p>
+  <p data-when="silent"{% if variant != "silent" %} hidden{% endif %}>Atlas does not respond. The switch is still set. If the positions do not get fewer within a minute, close them in TWS.</p>
+  <p data-when="stopped"{% if variant != "stopped" %} hidden{% endif %}>Atlas is not running, so nothing is closed now. The switch only blocks the next start. Positions stay open at IBKR: close them in TWS.</p>
+  <p>Atlas cannot start again until you delete the switch file by hand.</p>
+  <div class="notice notice-bad" role="alert" data-kill-failed hidden>
+    <p data-kill-message></p>
+    <p>Create an empty file with this name, or close the positions in TWS:</p>
+    <p class="path">{{ account.kill_switch_file }}</p>
+  </div>
+  <p class="muted" role="status" data-kill-busy hidden>Working…</p>
+  <div class="dialog-actions">
+    <form method="dialog"><button type="submit" class="button" autofocus>Cancel</button></form>
+    <button type="button" class="button button-danger" data-kill-confirm>Close all positions</button>
+  </div>
+</dialog>

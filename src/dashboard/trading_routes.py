@@ -8,7 +8,8 @@ from typing import TYPE_CHECKING
 from fastapi import APIRouter, Request
 
 from src.dashboard.navigation import Page, Section
-from src.dashboard.store import AccountSnapshot, RunState, read_account
+from src.dashboard.store import AccountSnapshot, read_account
+from src.dashboard.trading_process import ProcessState
 
 
 if TYPE_CHECKING:
@@ -34,12 +35,16 @@ class _Card:
     @property
     def current(self) -> bool:
         """Whether the stored figures are those of a process that runs now."""
-        return self.entry.status.state is RunState.RUNNING
+        return self.entry.view.state in (ProcessState.RUNNING, ProcessState.NO_CONNECTION)
+
+    @property
+    def halted(self) -> bool:
+        return self.entry.view.state in (ProcessState.HALTED, ProcessState.CLOSING)
 
 
 def _currency(dashboard: Dashboard) -> str:
     """The currency of the switch."""
-    return dashboard.database.get_setting("currency") or "GBP"
+    return dashboard.setting("currency", "GBP")
 
 
 def _cards(dashboard: Dashboard) -> list[_Card]:

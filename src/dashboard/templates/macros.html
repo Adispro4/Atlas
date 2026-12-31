@@ -24,7 +24,7 @@
 
 {% macro account_badge(account) %}{{ badge(account.label, account.mode) }}{% endmacro %}
 
-{# The state is written out, so that it does not depend on the colour of the dot. #}
+{# The state is written out, and each kind of dot has a shape of its own, so that neither depends on colour. #}
 {% macro state_dot(state) %}<span class="state state-{{ state.name | lower }}"><span class="dot" aria-hidden="true"></span>{{ state.value }}</span>{% endmacro %}
 
 {# rows: a list of lists of cells. A cell is text or safe markup of a filter. #}

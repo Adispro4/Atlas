@@ -14,15 +14,17 @@ from typing import TYPE_CHECKING, Any
 import pytest
 import time_machine
 
-from src.backtest.strategy_runs import StrategyBacktestRequest, run_backtest
+from src.backtest.strategy_runs import StrategyBacktestRequest, StrategyRun, run_backtest
 from src.cli.research.strategy_backtest_commands import _filled
 from src.core.backtest_results import BacktestStore
 from src.core.definitions import DefinitionStore
+from src.core.research_store import NewStep, ResearchStore
 from src.dashboard.jobs import JobStatus
 from src.dashboard.settings import load_settings
 from src.strategy.building import save_draft
 from src.strategy.definition import read_draft
 from tests.unit.backtest.test_strategy_runs import TODAY, Folder, buyer, london_buyer
+from tests.unit.dashboard.step_helpers import check_result
 from tests.unit.dashboard.workspace import account_config, write_yaml
 from tests.unit.strategy.built import CLOSE, above, number, side, single
 
@@ -33,7 +35,6 @@ if TYPE_CHECKING:
     from fastapi.testclient import TestClient
     from httpx import Response
 
-    from src.backtest.strategy_runs import StrategyRun
     from src.dashboard.rendering import Dashboard
     from src.dashboard.settings import Settings
 
@@ -800,3 +801,52 @@ def test_a_run_of_a_london_fund_shows_the_costs_of_london(client: TestClient, fo
     assert "Commission for each order in London, listed in USD" in text
     assert "0.05% of the value of an order, at least 4 USD, with no maximum" in text
     assert "per share" not in text
+
+
+# ── Promote (R15) ────────────────────────────────────────────────────────
+
+
+def test_a_run_without_a_check_says_what_is_missing_instead_of_promote(client: TestClient, folder: Folder) -> None:
+    build(folder)
+    run_id = run(folder, buyer(), label="one")
+
+    page = client.get(f"/backtests/{run_id}").text
+
+    assert "only the run of a finished check on unseen data can be promoted" in page
+    assert f"/promote?run={run_id}&amp;strategy=buyer" in page
+    assert "research.py step check buyer" in page  # written as code, so it has no page of steps
+    assert "Promote buyer…" not in page
+
+
+@pytest.mark.parametrize("passed", [True, False])
+def test_the_run_of_a_finished_check_offers_promote(client: TestClient, folder: Folder, passed: bool) -> None:
+    run_id = run(folder, buyer(weight=0.5), StrategyRun(name="tuned", symbol="AAA", weight=0.5), label="two")
+    store = ResearchStore(folder.database)
+    step_id = store.begin(
+        NewStep(
+            strategy="buyer",
+            step="check",
+            version=None,
+            fingerprint="f",
+            parameters={},
+            symbol="AAA",
+            schedule="daily",
+            settings={},
+            code_version=None,
+            created_by="operator",
+            batch=None,
+            provider="ibkr",
+            start=date(2026, 2, 2),
+        )
+    )
+    store.finish(step_id, result=check_result(passed=passed), first_day=date(2026, 2, 2), last_day=date(2026, 3, 2))
+    with closing(sqlite3.connect(folder.database)) as connection, connection:
+        connection.execute("UPDATE research_steps SET run_id = ? WHERE step_id = ?", (run_id, step_id))
+
+    page = client.get(f"/backtests/{run_id}").text
+
+    assert ("Promote buyer…" in page) is passed
+    assert ("its check on unseen data did not pass" in page) is not passed
+    # One line for each strategy of the run.
+    assert f"/promote?run={run_id}&amp;strategy=buyer" in page
+    assert f"/promote?run={run_id}&amp;strategy=tuned" in page

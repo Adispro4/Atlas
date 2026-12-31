@@ -6,13 +6,15 @@ Validates: Req 13.1, 13.2, 13.3, 13.5, 13.7.
 
 from __future__ import annotations
 
+import logging
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 import pytest
-from live import _build_parser, _check_kill_switch, main
+from live import _build_parser, _check_kill_switch, _wait_for_previous, main
 
-from src.core.errors import ConfigurationError
+from src.core.errors import ConfigurationError, IBKRConnectionError
+from src.core.run_window import trading_lock
 
 
 # -- Helpers ----------------------------------------------------------------
@@ -84,6 +86,81 @@ class TestKillSwitchCheck:
 
 
 # == Main Entry Point Tests =================================================
+
+
+class TestWaitForPrevious:
+    def test_the_default_is_not_to_wait(self) -> None:
+        assert _build_parser().parse_args([]).wait_for_previous == 0
+        assert _build_parser().parse_args(["--wait-for-previous", "300"]).wait_for_previous == 300
+
+    def test_returns_at_once_when_nothing_trades(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.chdir(tmp_path)
+        _wait_for_previous("paper", 0)
+
+    def test_gives_up_while_the_other_one_still_trades(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        monkeypatch.chdir(tmp_path)
+        with trading_lock("paper"), pytest.raises(SystemExit) as exc_info:
+            _wait_for_previous("paper", 0)
+        assert exc_info.value.code == 1
+        assert "still runs after 0 s" in capsys.readouterr().err
+
+    def test_goes_on_once_the_other_one_has_ended(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.chdir(tmp_path)
+        other = trading_lock("paper")
+        other.__enter__()
+        waited: list[float] = []
+
+        def end_the_other(seconds: float) -> None:
+            waited.append(seconds)
+            other.__exit__(None, None, None)
+
+        monkeypatch.setattr("time.sleep", end_the_other)
+        _wait_for_previous("paper", 30)
+
+        assert waited == [0.5]
+
+    def test_the_config_is_read_again_after_the_wait(self) -> None:
+        order: list[str] = []
+        config = _make_config()
+        with (
+            patch("sys.argv", ["live", "--wait-for-previous", "5"]),
+            patch("live.resolve_config_path", return_value=Path("config.yaml")),
+            patch("live.load_and_validate_config", side_effect=lambda _: order.append("load") or config),
+            patch("live._wait_for_previous", side_effect=lambda *args: order.append(f"wait {args}")),
+            patch("live.configure_logging"),
+            patch("live._check_kill_switch"),
+            patch("src.execution.account_files.AccountFiles"),
+            patch("live.asyncio.run"),
+        ):
+            main()
+
+        assert order == ["load", "wait ('paper', 5)", "load"]
+
+
+class TestTwsNotReachable:
+    def test_the_message_says_what_to_do(self, caplog: pytest.LogCaptureFixture) -> None:
+        config = _make_config()
+        config.ibkr.active_client_id = 2
+        with (
+            patch("sys.argv", ["live"]),
+            patch("live.resolve_config_path", return_value=Path("config.yaml")),
+            patch("live.load_and_validate_config", return_value=config),
+            patch("live.configure_logging"),
+            patch("live._check_kill_switch"),
+            patch("src.execution.account_files.AccountFiles") as files,
+            patch("live.asyncio.run", side_effect=IBKRConnectionError("refused")),
+            caplog.at_level(logging.CRITICAL),
+            pytest.raises(SystemExit) as exc_info,
+        ):
+            main()
+
+        assert exc_info.value.code == 1
+        assert "TWS does not answer at 127.0.0.1:7497" in caplog.text
+        assert "log in to the paper account" in caplog.text
+        assert "client ID 2" in caplog.text
+        files.return_value.release.assert_called_once_with()
 
 
 class TestMain:

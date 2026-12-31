@@ -49,6 +49,9 @@ class StructuredJSONFormatter(logging.Formatter):
         return json.dumps(log_entry, default=str)
 
 
+_LAST_OWNER_ENDS_SECONDS = 5.0
+"""A process that is ending gives its other files back before its log, and a restart must not fail for that."""
+
 _name_lock: FileLock | None = None
 """Keeps the log file of this process to itself."""
 
@@ -66,7 +69,7 @@ def _claim_log_name(log_dir: Path, name: str, *, shared_name: bool) -> str:
     for number in range(1, _MAX_LOG_NAMES + 1 if shared_name else 2):
         candidate = name if number == 1 else f"{name}-{number}"
         lock = FileLock(log_dir / f".{candidate}.lock")
-        if lock.acquire():
+        if lock.acquire(0.0 if shared_name else _LAST_OWNER_ENDS_SECONDS):
             _name_lock = lock
             return candidate
     raise ConfigurationError(f"Another process writes to '{log_dir / name}.jsonl'. Is Atlas already running?")

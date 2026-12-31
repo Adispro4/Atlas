@@ -51,7 +51,7 @@ from src.dashboard.formatting import NONE, money, percent
 from src.dashboard.jobs import STRATEGY_BACKTEST, Job
 from src.dashboard.navigation import Page, Section
 from src.dashboard.price_data import READ_ERRORS, chart_time, real_bars
-from src.dashboard.step_words import check_of_run, doubled_costs, research_job_status
+from src.dashboard.step_words import check_of_run, doubled_costs, promotable, research_job_status
 from src.dashboard.store import backtest_run_status
 from src.data.historical.parquet_store import ParquetStore
 from src.strategy.building import check_draft
@@ -330,7 +330,7 @@ def _warning(own: Mapping[str, Any], holding: Mapping[str, Any], name: str) -> s
     return f"{text} Its largest drawdown was {'smaller' if fall > other else 'not smaller'}."
 
 
-def _beside_holding(
+def beside_holding(
     run: data.Run, strategies: Sequence[Mapping[str, Any]], store: data.BacktestStore, currency: str
 ) -> list[dict[str, Any]]:
     """For the portfolio, and for each strategy of several: its figures beside holding and cash."""
@@ -471,6 +471,7 @@ def result(request: Request, run_id: str) -> HTMLResponse:
         "repeat_of_release": run.release_id is not None,
         "reference": _references(dashboard).get(run_id),
         "checked": None,
+        "promotable": [],
         "doubled": None,
         "max_note": MAX_NOTE,
     }
@@ -499,6 +500,8 @@ def result(request: Request, run_id: str) -> HTMLResponse:
     view = run.metrics.get(currency)
     if run.release_id is None:
         context["checked"] = check_of_run(dashboard, run_id, run.names)
+        if status == "finished":
+            context["promotable"] = promotable(dashboard, run_id, run.names)
     if run.release_id is None and status == "finished" and len(run.entries) == 1:
         context["doubled"] = doubled_costs(dashboard, queue, run_id, run.names[0], run.entries[0].get("version"))
     if status == "finished" and isinstance(view, dict):
@@ -510,7 +513,7 @@ def result(request: Request, run_id: str) -> HTMLResponse:
             figures=figure_lines(data.summary_figures(view, equity, trades, currency), currency),
             months=_months(view, equity),
             month_names=[*_MONTHS, "Year"],
-            beside=_beside_holding(run, strategies, store, currency),
+            beside=beside_holding(run, strategies, store, currency),
             trades=_trades_context(dashboard, run_id, "", "", "", "1", trades),
             signals=_signals_context(dashboard, run_id, "", "1"),
             chart_symbols=chart_symbols,

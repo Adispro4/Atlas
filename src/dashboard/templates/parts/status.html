@@ -1,6 +1,8 @@
 {% import "macros.html" as ui %}
 <ul class="status-list" data-instance="{{ instance }}">
   {% for entry in statuses %}
-  <li>{{ ui.account_badge(entry.account) }} {{ ui.state_dot(entry.status.state) }}</li>
+  <li data-kill="{{ entry.account.mode }}" data-variant="{{ entry.kill_variant }}">
+    <a class="status-link" href="/trading/{{ entry.account.mode }}">{{ ui.account_badge(entry.account) }} {{ ui.state_dot(entry.view.state) }}</a>
+  </li>
   {% endfor %}
 </ul>

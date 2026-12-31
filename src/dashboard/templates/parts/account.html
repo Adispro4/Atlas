@@ -1,0 +1,185 @@
+{% import "macros.html" as ui %}
+{% set account = page.account %}
+{% set view = page.view %}
+{% set base = "/trading/" ~ account.mode %}
+
+{# A button that opens the dialog of a command. #}
+{% macro ask(command, label, key, values={}, disabled=false, kind="") %}
+<button type="button" id="ask-{{ command }}-{{ key }}" class="button {{ kind }}"
+        hx-get="{{ base }}/confirm/{{ command }}" hx-vals='{{ values | tojson }}' hx-target="#dialog-area"
+        {% if disabled %}disabled{% endif %}>{{ label }}</button>
+{% endmacro %}
+
+{# Where the answer to a command is shown. It stays when the part is drawn again. #}
+{% macro result(key) %}<div id="result-{{ key }}" class="result" role="status" hx-preserve="true"></div>{% endmacro %}
+
+{% for problem in page.problems %}
+{% call ui.notice() %}<p>{{ problem }}</p>{% endcall %}
+{% endfor %}
+
+{% call ui.card("Atlas") %}
+  <p class="card-state">{{ ui.state_dot(view.state) }}</p>
+  {% if page.halted %}
+  {% call ui.notice("bad") %}
+    <p><strong>The kill switch is on.</strong> <a href="{{ base }}/kill-switch">What is still open, and how to trade again</a></p>
+  {% endcall %}
+  {% endif %}
+  {% if view.state.name == "SILENT" %}
+  {% call ui.notice("bad") %}<p>Atlas runs but does not respond. What is shown below is what it last recorded, not what is true now.</p>{% endcall %}
+  {% endif %}
+  {% if view.problem %}
+  {% call ui.notice("bad") %}<p>Why it ended: <span class="pre">{{ view.problem }}</span></p>{% endcall %}
+  {% endif %}
+  <div class="form-actions">
+    {{ ask("start", "Start trading", "account", disabled=page.start_blocked is not none, kind="button-primary") }}
+    {{ ask("stop", "Stop trading", "account", disabled=page.stop_blocked is not none) }}
+  </div>
+  {% if view.running is false and page.start_blocked %}<p class="muted">{{ page.start_blocked }}</p>{% endif %}
+  {% if view.running and page.stop_blocked %}<p class="muted">{{ page.stop_blocked }}</p>{% endif %}
+  <p class="muted">Start compares orders and positions with IBKR before any strategy runs. Stop keeps stops and targets at IBKR.</p>
+  {{ result("state") }}
+{% endcall %}
+
+{% if page.changes %}
+{% call ui.card("Changes wait for a restart") %}
+  <ul>{% for change in page.changes %}<li>{{ change }}</li>{% endfor %}</ul>
+  <p>Apply stops Atlas and starts it again. Stops and targets stay at IBKR.</p>
+  <div class="form-actions">{{ ask("restart", "Apply", "account", disabled=page.apply_blocked is not none, kind="button-primary") }}</div>
+  {% if page.apply_blocked %}<p class="muted">{{ page.apply_blocked }}</p>{% endif %}
+{% endcall %}
+{% endif %}
+
+{% call ui.card("Now") %}
+  <dl class="facts">
+    <dt>Connection</dt>
+    <dd>{% if page.connection %}{{ page.connection }}, since {{ page.connected_since | local_time }}{% else %}Known only while Atlas runs.{% endif %}</dd>
+    <dt>Next runs</dt>
+    <dd>{% for city, at in page.next_runs %}<span>{{ city }}: {{ at }}</span>{% if not loop.last %}<br>{% endif %}{% else %}{{ "None planned." if view.live else "Known only while Atlas runs." }}{% endfor %}</dd>
+    <dt>Daily loss limit</dt>
+    <dd>{{ page.daily_halt }}</dd>
+    <dt>Last check of positions</dt>
+    <dd>{% if page.check %}{{ page.check_at | local_time }}<br>{% for line in page.check %}{{ line }}{% if not loop.last %}<br>{% endif %}{% endfor %}{% else %}{{ "None yet." if view.live else "Known only while Atlas runs." }}{% endif %}</dd>
+    <dt>Last difference</dt>
+    <dd>{% if page.difference %}{{ page.difference_at | local_time }}<br>{% for line in page.difference %}{{ line }}{% if not loop.last %}<br>{% endif %}{% endfor %}{% else %}{{ "None since this start." if view.live else "Known only while Atlas runs." }}{% endif %}</dd>
+  </dl>
+{% endcall %}
+
+{% if page.unpriced %}
+{% call ui.card("Trades without a price", page.unpriced | length | string, "neutral") %}
+  <p>IBKR did not report the price of these trades. An estimate counts until you enter the price from your IBKR statement.</p>
+  {% if page.commands_blocked %}
+  <p>{{ page.commands_blocked }} You can enter a price with this command:</p>
+  <p class="path">{{ page.price_command }}</p>
+  {% endif %}
+  {% for trade in page.unpriced %}
+  <div class="entry">
+    <p>Trade {{ trade.trade_id }}: {{ trade.strategy_name }}, {{ trade.side }} {{ trade.quantity | round(6) }} {{ trade.symbol }},
+      found {{ trade.at | local_time }}. Counted with {{ trade.estimate }} {{ trade.currency }} so far.</p>
+    {% if not page.commands_blocked %}
+    <form class="fields" hx-get="{{ base }}/confirm/price" hx-target="#dialog-area">
+      <input type="hidden" name="trade" value="{{ trade.trade_id }}">
+      <label for="price-{{ trade.trade_id }}">Price in {{ trade.currency }}</label>
+      <input id="price-{{ trade.trade_id }}" class="inline-input" type="text" inputmode="decimal" name="price" required autocomplete="off">
+      <button type="submit" id="ask-price-{{ trade.trade_id }}" class="button">Save price</button>
+    </form>
+    {% endif %}
+  </div>
+  {% endfor %}
+  {{ result("prices") }}
+{% endcall %}
+{% else %}
+{{ result("prices") }}
+{% endif %}
+
+{% call ui.card("Strategies") %}
+  {% if page.portfolio_note %}{% call ui.notice() %}<p>{{ page.portfolio_note }}</p>{% endcall %}{% endif %}
+  {% if page.weights %}<p class="muted">In the order of the portfolio file. Weights add up to {{ page.weights }}.</p>{% endif %}
+  {% if page.commands_blocked %}
+  <p class="muted">{{ page.commands_blocked }} Pause, resume, close and reduce are not possible now.</p>
+  {% endif %}
+  {% if not view.live %}<p class="muted">Shown as Atlas last recorded it.</p>{% endif %}
+  {{ result("strategies") }}
+  {% for entry in page.entries %}
+  <section class="entry" aria-label="{{ entry.title }}">
+    <div class="entry-head">
+      <h3>{{ entry.title }}</h3>
+      {{ ui.badge(entry.state_words, "neutral") }}
+      {% if entry.weight %}<span class="muted">Weight {{ entry.weight }}</span>{% endif %}
+    </div>
+    {% if entry.reason and entry.state != "active" %}<p class="muted">{{ entry.reason }}{% if entry.since %}, {{ entry.since | local_time }}{% endif %}</p>{% endif %}
+    {% if entry.times_stopped %}<p class="muted">Stopped after errors: {{ entry.times_stopped }} so far.</p>{% endif %}
+    {% for note in entry.notes %}<p>{{ note }}</p>{% endfor %}
+    {% if entry.no_entries %}{% call ui.notice() %}<p>It opens no positions: {{ entry.no_entries }}</p>{% endcall %}{% endif %}
+    {% if entry.release %}
+    <p class="muted">Release of {{ entry.release.day or "an unknown day" }}, strategy {{ entry.release.strategy }}.
+      <a href="/backtests/{{ entry.release.run_id | urlencode }}">Its backtest</a></p>
+    {% elif entry.release_problem %}
+    {% call ui.notice() %}<p>{{ entry.release_problem }}</p>{% endcall %}
+    {% endif %}
+    {% if entry.symbols %}<p class="muted">Trades {{ entry.symbols | join(", ") }}.</p>{% endif %}
+    {% for holding in entry.holdings %}
+    <div class="holding">
+      <span><strong>{{ holding.symbol }}</strong> {{ holding.quantity }} {{ holding.side }} at {{ holding.price }}</span>
+      {{ ask("close", "Close", entry.name ~ "-" ~ holding.symbol, {"name": entry.name, "symbol": holding.symbol}, page.commands_blocked is not none) }}
+      {% if entry.can_reduce or page.commands_blocked %}
+      {{ ask("reduce", "Reduce", entry.name ~ "-" ~ holding.symbol, {"name": entry.name, "symbol": holding.symbol}, page.commands_blocked is not none) }}
+      {% endif %}
+    </div>
+    {% else %}
+    <p class="muted">Holds nothing.</p>
+    {% endfor %}
+    {% if entry.entry_orders %}<p class="muted">Orders at IBKR that have not filled: {{ entry.entry_orders }}.</p>{% endif %}
+    {% if not entry.orphan %}
+    <div class="form-actions">
+      {% if entry.can_pause or page.commands_blocked %}{{ ask("pause", "Pause", entry.name, {"name": entry.name}, page.commands_blocked is not none) }}{% endif %}
+      {% if entry.can_resume %}{{ ask("resume", "Resume", entry.name, {"name": entry.name}, page.commands_blocked is not none) }}{% endif %}
+      {% if page.commands_blocked and not entry.can_resume %}{{ ask("resume", "Resume", entry.name, {"name": entry.name}, true) }}{% endif %}
+      {% if entry.in_portfolio %}
+        {% if entry.holds %}
+        <span class="muted">Close what it holds before you take it out.</span>
+        {% else %}
+        {{ ask("take-out", "Take out", entry.name, {"name": entry.name, "stamp": page.portfolio_stamp}) }}
+        {% endif %}
+      {% endif %}
+    </div>
+    {% endif %}
+    {{ result("s-" ~ entry.name) }}
+  </section>
+  {% else %}
+  <p class="empty">No strategy trades on this account yet.</p>
+  {% endfor %}
+{% endcall %}
+
+{% if page.portfolio_stamp %}
+{% call ui.card("Releases that are not in the portfolio") %}
+  {% if page.offers_note %}<p>{{ page.offers_note }}</p>{% endif %}
+  {% if not page.offers_note %}
+  <p class="muted">The weights in the portfolio add up to {{ page.weights }}.</p>
+  {% for offer in page.offers %}
+  <div class="entry">
+    <div class="entry-head"><h3>{{ offer.name }}</h3></div>
+    {% if offer.release %}
+    <p class="muted">Release of {{ offer.release.day or "an unknown day" }}, strategy {{ offer.release.strategy }}, {{ offer.release.symbols | join(", ") }}.
+      <a href="/backtests/{{ offer.release.run_id | urlencode }}">Its backtest</a></p>
+    {% if page.default_weight %}
+    <form class="fields" hx-get="{{ base }}/confirm/add" hx-target="#dialog-area">
+      <input type="hidden" name="name" value="{{ offer.name }}">
+      <input type="hidden" name="stamp" value="{{ page.portfolio_stamp }}">
+      <label for="weight-{{ offer.name }}">Weight in %</label>
+      <input id="weight-{{ offer.name }}" class="inline-input" type="text" inputmode="decimal" name="weight" value="{{ page.default_weight }}" required autocomplete="off">
+      <button type="submit" id="ask-add-{{ offer.name }}" class="button">Add to {{ "paper trading" if account.mode == "paper" else "the portfolio" }}</button>
+    </form>
+    {% else %}
+    <p class="muted">The weights add up to 100% already.</p>
+    {% endif %}
+    {% else %}
+    {% call ui.notice() %}<p>{{ offer.problem }}</p>{% endcall %}
+    {% endif %}
+  </div>
+  {% else %}
+  <p class="empty">Every release is in the portfolio.</p>
+  {% endfor %}
+  {% endif %}
+  {{ result("releases") }}
+{% endcall %}
+{% endif %}

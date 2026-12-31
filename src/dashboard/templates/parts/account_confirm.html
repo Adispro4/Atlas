@@ -1,0 +1,26 @@
+<dialog class="dialog" aria-labelledby="dialog-title">
+  <h2 id="dialog-title">{{ title }}</h2>
+  {% for line in lines %}<p>{{ line }}</p>{% endfor %}
+  {% if ask %}
+  {# A command can take most of a minute, far longer than a page waits for a refresh. #}
+  <form id="account-command" data-command hx-post="{{ ask.url }}" hx-target="#{{ ask.target }}" hx-swap="innerHTML"
+        hx-request='{"timeout": 60000}' hx-sync="this:drop">
+    {% for name, value in ask.values.items() %}<input type="hidden" name="{{ name }}" value="{{ value }}">{% endfor %}
+    <input type="hidden" name="confirmed" value="yes">
+    {% if ask.quantity %}
+    <div class="field">
+      <label for="command-quantity">Shares to close, of {{ ask.quantity }}</label>
+      <input id="command-quantity" type="number" name="quantity" min="0" max="{{ ask.quantity }}" step="any" required autofocus>
+    </div>
+    {% endif %}
+    {% if ask.tick %}
+    <label class="check"><input type="checkbox" name="cause_solved" value="yes" required> The cause is solved</label>
+    {% endif %}
+    <p class="htmx-indicator" role="status">Working. This can take up to a minute.</p>
+  </form>
+  {% endif %}
+  <div class="dialog-actions">
+    <form method="dialog"><button type="submit" class="button"{% if not (ask and ask.quantity) %} autofocus{% endif %}>{{ "Cancel" if ask else "Close" }}</button></form>
+    {% if ask %}<button type="submit" class="button button-primary" form="account-command">{{ ask.button }}</button>{% endif %}
+  </div>
+</dialog>

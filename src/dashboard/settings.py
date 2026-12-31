@@ -20,11 +20,11 @@ from pydantic import BaseModel, Field, ValidationError, field_validator
 from src.core.config import SystemConfig, _resolve_env_vars
 from src.core.const import KILL_SWITCH_DIR
 from src.core.errors import ConfigurationError
-from src.core.portfolio import with_portfolio
+from src.core.portfolio import Portfolio, with_portfolio
 from src.core.run_window import trading_lock
 
 
-__all__: list[str] = ["Account", "Settings", "load_settings"]
+__all__: list[str] = ["Account", "Settings", "check_account", "load_settings"]
 
 _OWN_DATABASE = Path("data/dashboard.sqlite")
 _LABELS: dict[str, str] = {"paper": "PAPER", "live": "LIVE", "dry_run": "DRY RUN"}
@@ -70,6 +70,8 @@ class Account:
     config_path: Path
     portfolio_file: Path | None
     """Which strategies trade, their weights and the limits. ``None`` if the config itself says so."""
+    releases_db: Path
+    """Where its trading process finds the releases."""
 
     @property
     def log_file(self) -> Path:
@@ -120,10 +122,18 @@ def load_settings(path: Path) -> Settings:
     )
 
 
-def _read(path: Path, model: type[_Model]) -> _Model:
+def check_account(config_path: Path, portfolio: Portfolio | None = None) -> SystemConfig:
+    """The config of an account as ``live.py`` would read it now, or with *portfolio* in place of its file.
+
+    Raises ``ConfigurationError`` if ``live.py`` would refuse it.
+    """
+    return _read(config_path, SystemConfig, portfolio)
+
+
+def _read(path: Path, model: type[_Model], portfolio: Portfolio | None = None) -> _Model:
     try:
         raw = yaml.safe_load(path.read_text(encoding="utf-8"))
-        return model.model_validate(with_portfolio(_resolve_env_vars(raw if raw is not None else {})))
+        return model.model_validate(with_portfolio(_resolve_env_vars(raw if raw is not None else {}), portfolio))
     except (OSError, UnicodeDecodeError) as exc:
         msg = f"Cannot read {path}: {exc}"
         raise ConfigurationError(msg) from exc
@@ -154,6 +164,7 @@ def _account(config_path: Path) -> Account:
         lock_file=trading_lock(mode).path,
         config_path=config_path,
         portfolio_file=Path(config.storage.portfolio_file).resolve() if config.storage.portfolio_file else None,
+        releases_db=Path(config.storage.strategy_registry_db).resolve(),
     )
 
 

@@ -43,6 +43,11 @@
   .small-field input { width: 5ch; }
 }
 
+/* The Promote page and the list of releases. */
+.choice { margin: calc(var(--space) * 2) 0 0; padding: var(--space) calc(var(--space) * 1.5); border: 1px solid var(--line); border-radius: var(--radius); }
+.blocked-list, .release-list { margin: 0; padding: 0; list-style: none; }
+.blocked-list li, .release-list li { padding: var(--space) 0; border-bottom: 1px solid var(--line); overflow-wrap: anywhere; }
+
 /* Heat map: blue above 0, red below, grey at 0. The number stands in every cell. */
 table.heat { width: auto; min-width: 0; border-collapse: separate; border-spacing: 2px; }
 .heat th, .heat td { border: 0; }

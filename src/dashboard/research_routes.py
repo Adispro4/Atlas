@@ -6,6 +6,7 @@ Every change goes through the ``ActionRunner``. The queue itself is in ``jobs.py
 from __future__ import annotations
 
 import json
+import logging
 import math
 import shlex
 from dataclasses import dataclass
@@ -18,10 +19,13 @@ from starlette.exceptions import HTTPException
 from starlette.responses import Response, StreamingResponse
 
 from src.core.const import NAME_PATTERN, SYMBOL_PATTERN
+from src.core.errors import ConfigurationError
 from src.dashboard.actions import ActionRefused, request_info
 from src.dashboard.jobs import (
     ENDED,
     REFERENCE_CHECK,
+    RELEASE_PROMOTE,
+    RELEASE_RECHECK,
     RESEARCH_CYCLE,
     RESEARCH_STEP,
     STRATEGY_BACKTEST,
@@ -32,6 +36,7 @@ from src.dashboard.jobs import (
     readable_line,
 )
 from src.dashboard.navigation import Page, Section
+from src.dashboard.promote_routes import accounts_listing
 from src.dashboard.security import error_response
 
 
@@ -46,6 +51,9 @@ if TYPE_CHECKING:
 
 
 __all__: list[str] = ["PAGES", "router"]
+
+logger = logging.getLogger(__name__)
+_DOMAIN: dict[str, str] = {"domain": "[SYSTEM.CORE]"}
 
 PAGES: tuple[Page, ...] = (Page("Runs", "/runs", Section.RESEARCH),)
 
@@ -186,7 +194,7 @@ def _flat(value: object, name: str = "") -> Iterator[tuple[str, str]]:
         yield name, value if isinstance(value, str) else json.dumps(value)
 
 
-def _next_page(job: Job) -> tuple[str, str] | None:
+def _next_page(dashboard: Dashboard, job: Job) -> tuple[str, str] | None:
     """Where the page of a job leads: its address and the words of the button."""
     if job.kind == STRATEGY_BACKTEST.name and job.run_id:
         return f"/backtests/{job.run_id}", "Open the result"
@@ -198,7 +206,26 @@ def _next_page(job: Job) -> tuple[str, str] | None:
             return f"/strategies/{name[0]}/steps", "Open the steps"
     if job.kind == REFERENCE_CHECK.name:
         return "/backtests/references", "Reference runs"
+    return _release_page(dashboard, job)
+
+
+def _release_page(dashboard: Dashboard, job: Job) -> tuple[str, str] | None:
+    if job.kind == RELEASE_PROMOTE.name and job.status is JobStatus.FINISHED:
+        return "/trading/paper", _paper_words(dashboard, job)
+    if job.kind == RELEASE_RECHECK.name and job.status not in (JobStatus.QUEUED, JobStatus.RUNNING):
+        return "/strategies", "Releases"
     return None
+
+
+def _paper_words(dashboard: Dashboard, job: Job) -> str:
+    """A release that replaced one in the portfolio needs only the restart."""
+    name = next((a.removeprefix("--as=") for a in job.arguments if a.startswith("--as=")), "")
+    try:
+        listed = "paper" in accounts_listing(dashboard, name)
+    except ConfigurationError as exc:
+        logger.warning("The portfolio cannot be read: %s", exc, extra=_DOMAIN)
+        return "Open paper trading"
+    return "Restart trading so that it counts" if listed else "Add it to paper trading"
 
 
 def _detail_context(dashboard: Dashboard, queue: JobQueue, job: Job) -> dict[str, object]:
@@ -207,7 +234,7 @@ def _detail_context(dashboard: Dashboard, queue: JobQueue, job: Job) -> dict[str
     lines = [readable_line(line) for line in queue.tail(job.id, _TAIL_LINES)]
     return {
         "row": _row(queue, job),
-        "next_page": _next_page(job),
+        "next_page": _next_page(dashboard, job),
         "asked": kind.describe(job.arguments) if kind else "A kind of work that this version does not know.",
         "command": shlex.join(["research.py", *job.arguments]),
         "result": None if job.result is None else list(_flat(json.loads(job.result))),

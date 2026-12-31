@@ -19,12 +19,14 @@ from starlette.staticfiles import StaticFiles
 
 from src.core.errors import ConfigurationError
 from src.dashboard import (
+    account_routes,
     backtest_form_routes,
     backtest_routes,
     compare_routes,
     data_routes,
     path_routes,
     preview_routes,
+    promote_routes,
     research_routes,
     step_pages,
     step_routes,
@@ -105,9 +107,11 @@ def create_app(settings: Settings) -> FastAPI:
         backtest_form_routes,
         compare_routes,
         backtest_routes,
+        promote_routes,
         research_routes,
         data_routes,
         trading_routes,
+        account_routes,
         system_routes,
     ):
         app.include_router(module.router)

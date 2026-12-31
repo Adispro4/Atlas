@@ -87,6 +87,10 @@ Where `{MODE}` is `LIVE`, `PAPER`, or `DRY_RUN` matching `config.yaml → ibkr.t
 
 Only the lockfile is built today. The pipe and socket triggers are still planned.
 
+The button of the dashboard creates the lockfile and nothing else, so it needs neither the API nor a database. After the protocol `live.py` ends. Only Adam deletes the file.
+
+**Restart:** `live.py --wait-for-previous SECONDS` waits until the process before it has ended, then loads the config again and starts as usual, reconciliation included. The dashboard uses it to apply changes of the portfolio.
+
 ### Atomic Liquidation Protocol (on trigger from ANY source)
 1. Set `kill_switch_active` flag and create the lockfile. All signal processing halts, and a crash from here on cannot restart trading.
 2. `reqGlobalCancel()` — cancel ALL working orders.

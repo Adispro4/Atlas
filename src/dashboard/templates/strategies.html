@@ -1,7 +1,10 @@
 {% extends "layout.html" %}
 {% import "macros.html" as ui %}
 {% block title %}Strategies{% endblock %}
-{% block head %}<link rel="stylesheet" href="/static/builder.css?v={{ asset_version }}">{% endblock %}
+{% block head %}
+<link rel="stylesheet" href="/static/builder.css?v={{ asset_version }}">
+<link rel="stylesheet" href="/static/steps.css?v={{ asset_version }}">
+{% endblock %}
 {% block content %}
 <div class="page-head">
   <h1>Strategies</h1>
@@ -32,6 +35,33 @@
       <button type="submit" class="button">Show</button>
     </form>
     {% include "parts/strategies_table.html" %}
+    {% endif %}
+  </section>
+
+  {% include "parts/blocked_releases.html" %}
+
+  <section class="card">
+    <header class="card-head"><h2>Releases</h2></header>
+    {% if release_problem %}
+    {% call ui.notice("bad") %}{{ release_problem }}{% endcall %}
+    {% elif releases %}
+    <ul class="release-list">
+      {% for release in releases %}
+      <li>
+        <p><strong>{{ release.name }}</strong>
+          {% if release.problem %}{% else %}<span class="muted">{{ release.strategy }}, {{ release.level }} since {{ release.since }}</span>{% endif %}</p>
+        {% if release.problem %}<p class="cell-problem">{{ release.problem }}</p>{% endif %}
+        {% if release.note %}<p class="pre muted">Note: {{ release.note }}</p>{% endif %}
+        <p class="form-actions">
+          {% if release.run_id %}<a class="button" href="/backtests/{{ release.run_id }}" aria-label="Backtest of release {{ release.name }}">Its backtest</a>{% endif %}
+          <button type="button" class="button button-bad" id="retire-{{ release.name }}" aria-label="Retire {{ release.name }}"
+                  hx-get="/releases/{{ release.name }}/confirm-retire" hx-target="#dialog-area">Retire…</button>
+        </p>
+      </li>
+      {% endfor %}
+    </ul>
+    {% else %}
+    <p class="empty">No strategy is released yet.</p>
     {% endif %}
   </section>
 

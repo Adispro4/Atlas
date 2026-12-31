@@ -72,7 +72,13 @@ async def preview_strategy(request: Request) -> JSONResponse:
 
 
 async def short_research(
-    config: Path, arguments: Sequence[str], what: str, given: str = "", *, own_turn: bool = False
+    config: Path,
+    arguments: Sequence[str],
+    what: str,
+    given: str = "",
+    *,
+    own_turn: bool = False,
+    every_line: bool = False,
 ) -> tuple[int, dict[str, Any]]:
     """Run ``research.py`` with *arguments* in a process of its own, and pass on its answer.
 
@@ -80,7 +86,9 @@ async def short_research(
     it is ended after 60 seconds. *what* names it in the messages, such as
     "preview", and *given* is its standard input. With *own_turn* it waits only for
     others like it, not for a preview. Returns a status code and an
-    answer with ``ok``, and with ``problems`` if it is not.
+    answer with ``ok``, and with ``problems`` if it is not. With *every_line* the
+    command is one that answers with a line for each release, such as ``retire``,
+    and the answer has them all as ``lines``.
     """
     global _current  # noqa: PLW0603 - the name of what holds the lock
     turn = _path_running if own_turn else _running
@@ -89,19 +97,19 @@ async def short_research(
     if not own_turn:
         _current = what
     # The thread gives the lock back, so it is not freed while the process runs if the browser goes away.
-    return await run_in_threadpool(_run_and_release, turn, config, arguments, what, given)
+    return await run_in_threadpool(_run_and_release, turn, config, arguments, what, given, every_line)
 
 
 def _run_and_release(
-    turn: threading.Lock, config: Path, arguments: Sequence[str], what: str, given: str
+    turn: threading.Lock, config: Path, arguments: Sequence[str], what: str, given: str, every_line: bool
 ) -> tuple[int, dict[str, Any]]:
     try:
-        return _run(config, arguments, what, given)
+        return _run(config, arguments, what, given, every_line)
     finally:
         turn.release()
 
 
-def _run(config: Path, arguments: Sequence[str], what: str, given: str) -> tuple[int, dict[str, Any]]:
+def _run(config: Path, arguments: Sequence[str], what: str, given: str, every_line: bool) -> tuple[int, dict[str, Any]]:
     command = [sys.executable, str(_WRAPPER), str(os.getpid()), str(_SCRIPT), f"--config={config}", *arguments]
     environment = {**os.environ, "PYTHONUNBUFFERED": "1", "PYTHONIOENCODING": "utf-8", "PYTHONUTF8": "1"}
     options: dict[str, Any] = {}
@@ -125,7 +133,7 @@ def _run(config: Path, arguments: Sequence[str], what: str, given: str) -> tuple
         logger.exception("The %s could not be started", what, extra=_DOMAIN)
         return 500, _problem(failed)
 
-    answer = _answer(done.stdout)
+    answer = _lines(done.stdout, done.returncode) if every_line else _answer(done.stdout)
     if answer is None:
         logger.warning(
             "The %s ended with exit code %d without an answer. Output: %s Errors: %s",
@@ -149,6 +157,21 @@ def _answer(output: bytes) -> dict[str, Any] | None:
         if isinstance(value, dict) and isinstance(value.get("ok"), bool):
             return value
     return None
+
+
+def _lines(output: bytes, code: int) -> dict[str, Any] | None:
+    """Every answer for a release. ``None`` if the command ended in an error without saying which."""
+    found = []
+    for line in output.decode("utf-8", errors="replace").splitlines():
+        try:
+            value = json.loads(line)
+        except (ValueError, RecursionError):
+            continue
+        if isinstance(value, dict) and all(isinstance(value.get(key), str) for key in ("status", "name", "text")):
+            found.append(value)
+    if code != 0 and not any(item["status"] == "failed" for item in found):
+        return None
+    return {"ok": True, "lines": found}
 
 
 def _tail(output: bytes | None) -> str:

@@ -35,8 +35,9 @@
       </form>
       {% elif item.next.button %}
       <p><a class="button button-primary" id="path-next" href="{{ item.next.url }}">{{ item.next.button }}</a></p>
-      {% elif item.next.action == "promote" %}
-      <p class="muted">Promotion comes with the pages of paper trading. Until then, use <span class="path">{{ item.promote_command }}</span>.</p>
+      {% endif %}
+      {% if item.promote_command %}
+      <p class="muted">By command: <span class="path">{{ item.promote_command }}</span></p>
       {% endif %}
     </div>
     <ol class="path-steps">

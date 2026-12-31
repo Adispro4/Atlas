@@ -601,7 +601,35 @@ A step that is finished already for exactly this form, with today's costs and fr
 - **Strategies:** each row gets "Stands at" (state in words, and the next thing to do as a link) from `/parts/strategies/path`, loaded after the page, because the command takes a second or two. Until then the cell shows "…", and after an error "Not known" with the reason once above the table. The answer is kept in memory until the research database, its `-wal` file, the config or a source file in `src/` changes. Strategies that are set aside are in a section of their own below, closed at first, with version, reason, day, and "Change" and "Copy".
 - **Steps of a strategy:** the path at the top, one line for each step with its state in words and a mark that does not rely on colour, its criteria with value and mark, the link to the run or step, and one button for the next action. It replaces nothing that is there. "Set aside…" asks for the reason, "Take back" is offered where it is possible.
 - **Criteria:** a card on the page of the steps, closed at first: today's marks, and the changes with their day. It says that they come from the config and that releases keep theirs.
-- "Promote" is no button yet. The page says that promotion comes with the pages of paper trading and gives the command (task 17).
+- "Promote" opens the Promote page (task 17). The command is still shown.
+
+**Design of promotion and control (task 17).**
+
+*Processes.* `trading_process.py` holds one `TradingProcess` for each account. `look()` gives one of nine states with what `live.py` says itself and, after a failure, why it ended. Pages and the bar on top show only that. `live_client.py` passes commands on. `portfolio_file.py` writes the portfolio file, checks the whole config first as `live.py` would, and keeps every version in `config_changes`.
+
+- **Restart:** the dashboard asks for the orderly stop and at once starts the new process with `--wait-for-previous`, which waits until the old one has ended. So trading comes back even if the dashboard is closed in between. It is refused around a morning run (R66).
+- **Kill switch:** the button creates the file and records the action after that, so a full or locked `dashboard.sqlite` cannot stop it. The confirmation is part of every page, so it opens without asking the server first.
+- **After the kill switch** `live.py` ends itself, and its databases then stand still. Outside trading hours the closing orders wait at IBKR for the next opening. The page therefore says when its figures were written, and that TWS has the last word.
+- **Promotion takes two steps.** "Promote" makes the release, which takes as long as the backtest, because it is repeated. "Add to paper trading" then puts it into the portfolio with its weight, and "Apply" restarts trading. A release that replaces one in the portfolio keeps the weight, and needs only the restart. No file that decides what trades is changed by work in the background.
+
+*Pages.*
+
+- **`/trading/{mode}`, "Paper trading":** state with start, stop, and what is about to happen; connection, next runs, daily halt; "changes wait for a restart" with "Apply"; the last position check and the last difference; trades without a price, with a field for it; the strategies of the portfolio in its order, then releases that are not in it, then positions without a strategy.
+- **Each strategy:** state in words, release with its day and a link to its backtest, weight, symbols, positions, entry orders, why it opens nothing (R18, R19). Pause, resume (with the question whether the cause is solved, R97), close, reduce, take out of the portfolio.
+- **`/trading/{mode}/kill-switch`:** what is still open, the state of the process, the file and the steps to trade again (R25 to R27).
+- **`/promote?run=...&strategy=...`:** everything of R15, R16 and R22, from `research.py promote --dry-run --json`, which writes nothing.
+- **Releases that would open nothing** (R18): on the trading page and on Strategies, from `research.py recheck --dry-run --json`, with a button that queues `recheck`.
+
+**As built in task 17:**
+
+- The nine states: Stopped, Starting, Running, No connection to IBKR, Stopping, Kill switch: closing all positions, Not responding, Halted by the kill switch, State unknown. The last one means that the lock of the trading process cannot be read.
+- `live.py` now says why it does not start or why it ended, for example that TWS does not answer. The page shows that sentence.
+- A command that got no answer in time counts as "nobody knows whether it was carried out", never as refused.
+- The record of a portfolio change is saved before the file is replaced, and taken back if that fails. So the version before is always kept.
+- The kill switch waits at most a second for `dashboard.sqlite`. Without a record it still counts, and the log says so.
+- `promote --dry-run` uses the checks of `promote` itself (`examine()`), so the page cannot allow what the command refuses. Promotion and recheck are jobs of the queue. `retire` runs at once.
+- Trading in live mode: stop and kill switch work, start and restart need `allow_live_start`, and no release can be added until promotion to live is built (task 31).
+- Tried with real processes: `tests/e2e/live_with_sim_broker.py` runs `live.py` with a simulated broker, and the dashboard starts, stops, restarts and halts it.
 
 **Design of the comparison with holding (R80).** For the days of a result: the traded symbol bought with everything at the first open and held, or the symbols of a list in equal parts, in the currency of the switch, without costs, beside cash at `backtest.cash_rate_pct`. It is worked out from the stored prices by `src/backtest/holding.py` when a run is saved, and stored with it, so that a later change of prices does not alter it.
 
@@ -718,7 +746,7 @@ It is merged into `SystemConfig` at load, so the code behind it keeps reading `e
 - [x] 15. `[opus]` Portfolio file, its merge into the config, the check at start for changes without a pause, and the order of strategies. R30, R55, R66, R99
 - [x] 16. `[opus]` API of `live.py`: token, state, connection, pause, resume, remove, stop, start again after errors. R28, R29, R41, R65, R97, R98, R100
 - [x] 16a. `[opus]` Check at each start, after a reconnection and while running, all handled alike: pause after a difference, positions without a strategy, unknown prices, result in the API and on the page. R91
-- [ ] 17. `[opus]` Promote page, recheck, start and stop of paper trading, kill switch button. R15 to R27, R33
+- [x] 17. `[opus]` Promote page, recheck, start and stop of paper trading, kill switch button. R15 to R27, R33
 - [ ] 18. `[opus]` Telegram in `live.py` and the 11 calls. R44, R47
 - [ ] 19. `[sonnet]` Summaries and the alert for a dead process. R45, R46
 - [ ] 19a. `[opus]` Drift check in `live.py`, prompts and answers, and the automatic version. It is here so that it runs from the first paper trade. R73, R94, R101, R103

@@ -13,11 +13,13 @@ Tests cover:
 import json
 import logging
 import os
+import threading
 from pathlib import Path
 from unittest.mock import patch
 
 import pytest
 
+from src.core import logging as core_logging
 from src.core.errors import ConfigurationError
 from src.core.file_lock import FileLock
 from src.core.logging import StructuredJSONFormatter, configure_logging
@@ -309,3 +311,25 @@ class TestLogFileForEachProcess:
         with FileLock(tmp_log_dir / ".live_paper.lock"):
             configure_logging(tmp_log_dir, "INFO", 50, 90, name="live_live")
         assert (tmp_log_dir / "live_live.jsonl").exists()
+
+
+class TestWaitForTheLogOfAnEndingProcess:
+    """A restart must not fail because the old process has not given its log back yet."""
+
+    def test_the_name_is_taken_over_once_the_old_process_lets_go(self, tmp_log_dir: Path):
+        tmp_log_dir.mkdir(exist_ok=True)
+        old = FileLock(tmp_log_dir / ".live_paper.lock")
+        assert old.acquire(0.0)
+        timer = threading.Timer(0.2, old.release)
+        timer.start()
+        try:
+            configure_logging(tmp_log_dir, "INFO", 50, 90, name="live_paper")
+        finally:
+            timer.join()
+        assert (tmp_log_dir / "live_paper.jsonl").exists()
+
+    def test_it_gives_up_after_the_wait(self, tmp_log_dir: Path, monkeypatch: pytest.MonkeyPatch):
+        monkeypatch.setattr(core_logging, "_LAST_OWNER_ENDS_SECONDS", 0.05)
+        tmp_log_dir.mkdir(exist_ok=True)
+        with FileLock(tmp_log_dir / ".live_paper.lock"), pytest.raises(ConfigurationError, match="already running"):
+            configure_logging(tmp_log_dir, "INFO", 50, 90, name="live_paper")

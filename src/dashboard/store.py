@@ -14,12 +14,14 @@ from dataclasses import dataclass
 from datetime import date, datetime
 from decimal import Decimal
 from enum import StrEnum
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
+from src.core.const import WORKING_ORDER_STATUSES
 from src.core.file_lock import is_locked
 
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
     from pathlib import Path
 
     from src.dashboard.settings import Account
@@ -30,11 +32,17 @@ __all__: list[str] = [
     "AccountState",
     "EquityRecord",
     "FileFacts",
+    "Holdings",
     "RunState",
+    "StoredOrder",
+    "StoredPosition",
+    "StoredStrategy",
+    "UnpricedTrade",
     "account_state",
     "backtest_run_status",
     "file_facts",
     "read_account",
+    "read_holdings",
 ]
 
 _TIMEOUT_SECONDS = 1.0
@@ -80,6 +88,73 @@ class AccountSnapshot:
     equity: EquityRecord | None
     open_positions: int | None
     last_heartbeat: datetime | None
+    problems: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class StoredPosition:
+    """A position in ``strategy_positions``. A negative quantity is a short position."""
+
+    strategy_name: str
+    symbol: str
+    quantity: float
+    avg_entry_price: float
+    currency: str
+
+
+@dataclass(frozen=True)
+class StoredOrder:
+    """An order in ``order_audit`` that the broker may still fill."""
+
+    strategy_name: str
+    symbol: str
+    action: str
+    order_type: str
+    remaining: float
+    price: float | None
+    """Limit price, or the trigger price of a stop."""
+    status: str
+    protects: bool
+    """A stop or target that belongs to an entry."""
+
+
+@dataclass(frozen=True)
+class StoredStrategy:
+    """What ``strategy_state`` holds about one strategy."""
+
+    state: str
+    reason: str | None
+    since: datetime | None
+    times_stopped: int
+
+
+@dataclass(frozen=True)
+class UnpricedTrade:
+    """A trade of which IBKR reported no price, so that an estimate counts."""
+
+    trade_id: int
+    strategy_name: str
+    symbol: str
+    side: str
+    quantity: float
+    estimate: float
+    currency: str
+    at: datetime
+
+
+@dataclass(frozen=True)
+class Holdings:
+    """What the databases of an account hold, for its trading pages."""
+
+    positions: tuple[StoredPosition, ...]
+    orders: tuple[StoredOrder, ...]
+    strategies: dict[str, StoredStrategy]
+    unpriced: tuple[UnpricedTrade, ...]
+    heartbeat: datetime | None
+    newest_order: datetime | None
+    """The last change of any order."""
+    halted_on: date | None
+    """The day on which the daily loss limit was reached last."""
     problems: tuple[str, ...]
 
 
@@ -134,6 +209,103 @@ def read_account(account: Account, currency: str) -> AccountSnapshot:
         problems.append(_problem(account.state_db, exc))
 
     return AccountSnapshot(equity, positions, heartbeat, tuple(problems))
+
+
+def read_holdings(account: Account) -> Holdings:
+    """Positions, working orders, strategy states and trades without a price, as last recorded.
+
+    A part that cannot be read is empty and named in ``problems``, so that the
+    others are still shown.
+    """
+    problems: list[str] = []
+
+    def rows(path: Path, table: str, query: str, make: Callable[..., object], *parameters: object) -> list[Any]:
+        try:
+            return [make(*row) for row in _all_rows(path, table, query, parameters)]
+        except (sqlite3.Error, OSError, ValueError, TypeError) as exc:
+            problems.append(_problem(path, exc))
+            return []
+
+    def has(path: Path, table: str, column: str) -> bool:
+        try:
+            return _has_column(path, table, column)
+        except (sqlite3.Error, OSError):
+            return True  # the query says what is wrong
+
+    state_db, audit_db = account.state_db, account.audit_db
+    currency = "currency" if has(state_db, "strategy_positions", "currency") else "'USD'"
+    positions = rows(
+        state_db,
+        "strategy_positions",
+        f"SELECT strategy_name, symbol, quantity, avg_entry_price, {currency} FROM strategy_positions "  # noqa: S608
+        "WHERE quantity != 0 ORDER BY strategy_name, symbol",
+        lambda name, symbol, quantity, price, money: StoredPosition(
+            str(name), str(symbol), float(quantity), float(price), str(money)
+        ),
+    )
+    marks = ", ".join("?" * len(WORKING_ORDER_STATUSES))
+    orders = rows(
+        audit_db,
+        "order_audit",
+        "SELECT strategy_name, symbol, action, order_type, remaining_qty, COALESCE(limit_price, aux_price), status, "  # noqa: S608 - marks only
+        f"COALESCE(parent_id, 0) FROM order_audit WHERE status IN ({marks}) ORDER BY id",
+        lambda name, symbol, action, kind, left, price, status, parent: StoredOrder(
+            str(name),
+            str(symbol),
+            str(action),
+            str(kind),
+            float(left),
+            None if price is None else float(price),
+            str(status),
+            bool(parent),
+        ),
+        *WORKING_ORDER_STATUSES,
+    )
+    strategies = rows(
+        state_db,
+        "strategy_state",
+        "SELECT strategy_name, current_state, transition_reason, last_transition_at, isolation_count "
+        "FROM strategy_state",
+        lambda name, state, reason, since, stopped: (
+            str(name),
+            StoredStrategy(str(state), None if reason is None else str(reason), _moment(since), int(stopped or 0)),
+        ),
+    )
+    unpriced: list[Any] = []
+    if has(state_db, "strategy_trades", "price_unknown"):
+        currency = "currency" if has(state_db, "strategy_trades", "currency") else "'USD'"
+        unpriced = rows(
+            state_db,
+            "strategy_trades",
+            f"SELECT id, strategy_name, symbol, side, quantity, fill_price, {currency}, trade_time "  # noqa: S608
+            "FROM strategy_trades WHERE price_unknown = 1 ORDER BY id",
+            lambda number, name, symbol, side, quantity, price, money, at: UnpricedTrade(
+                int(number), str(name), str(symbol), str(side), float(quantity), float(price), str(money), _moment(at)
+            ),
+        )
+    halted = "daily_halt_date" if has(state_db, "session_state", "daily_halt_date") else "NULL"
+    session = rows(
+        state_db,
+        "session_state",
+        f"SELECT last_heartbeat_time, {halted} FROM session_state WHERE id = 1",  # noqa: S608 - a column or NULL
+        lambda beat, day: (_moment(beat), None if day is None else date.fromisoformat(str(day))),
+    )
+    newest = rows(
+        audit_db,
+        "order_audit",
+        "SELECT MAX(last_updated_at) FROM order_audit",
+        lambda at: None if at is None else _moment(at),
+    )
+    return Holdings(
+        positions=tuple(positions),
+        orders=tuple(orders),
+        strategies=dict(strategies),
+        unpriced=tuple(unpriced),
+        heartbeat=session[0][0] if session else None,
+        newest_order=newest[0] if newest else None,
+        halted_on=session[0][1] if session else None,
+        problems=tuple(dict.fromkeys(problems)),
+    )
 
 
 def backtest_run_status(stored: str, job: str | None) -> str:
@@ -209,6 +381,17 @@ def _last_row(path: Path, table: str, query: str, parameters: tuple[object, ...]
             return None
         row: tuple[object, ...] | None = connection.execute(query, parameters).fetchone()
         return row
+
+
+def _all_rows(path: Path, table: str, query: str, parameters: tuple[object, ...]) -> list[tuple[object, ...]]:
+    """Every row of *query*, none while the file or *table* is not there yet."""
+    if not path.exists():
+        return []
+    with closing(_connect(path)) as connection:
+        known = connection.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?", (table,))
+        if known.fetchone() is None:
+            return []
+        return connection.execute(query, parameters).fetchall()
 
 
 def _moment(value: object) -> datetime:

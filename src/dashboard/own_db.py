@@ -20,10 +20,13 @@ if TYPE_CHECKING:
     from pathlib import Path
 
 
-__all__: list[str] = ["ActionRecord", "OwnDatabase", "Wish"]
+__all__: list[str] = ["ActionRecord", "ConfigChange", "OwnDatabase", "Wish"]
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
+"""2: ``config_changes``."""
 _TIMEOUT_SECONDS = 5.0
+_SHORT_TIMEOUT_SECONDS = 1.0
+"""For a record that somebody waits for in a hurry."""
 
 _DDL: tuple[str, ...] = (
     "CREATE TABLE IF NOT EXISTS schema_version (version INTEGER NOT NULL)",
@@ -72,6 +75,17 @@ _DDL: tuple[str, ...] = (
         done_at TEXT
     )
     """,
+    """
+    CREATE TABLE IF NOT EXISTS config_changes (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        at TEXT NOT NULL,
+        who TEXT NOT NULL,
+        file TEXT NOT NULL,
+        what TEXT NOT NULL,
+        before TEXT NOT NULL,
+        after TEXT NOT NULL
+    )
+    """,
 )
 
 
@@ -102,8 +116,21 @@ class Wish:
     done_at: str | None
 
 
+@dataclass(frozen=True)
+class ConfigChange:
+    """One change of a portfolio file, with the whole file before and after it."""
+
+    id: int
+    at: str
+    who: str
+    file: str
+    what: str
+    before: str
+    after: str
+
+
 class OwnDatabase:
-    """Settings of the display, the record of every action, the jobs, and the wishes."""
+    """Settings of the display, the record of every action, the jobs, the wishes, and changes of portfolio files."""
 
     def __init__(self, path: Path) -> None:
         self.path = path
@@ -132,6 +159,8 @@ class OwnDatabase:
                 row = connection.execute("SELECT version FROM schema_version").fetchone()
                 if row is None:
                     connection.execute("INSERT INTO schema_version (version) VALUES (?)", (SCHEMA_VERSION,))
+                elif row[0] == 1:  # only new tables came since
+                    connection.execute("UPDATE schema_version SET version = ?", (SCHEMA_VERSION,))
                 elif row[0] != SCHEMA_VERSION:
                     msg = f"{self.path} has schema version {row[0]}, and this Atlas knows version {SCHEMA_VERSION}"
                     raise ConfigurationError(msg)
@@ -170,6 +199,26 @@ class OwnDatabase:
                 (status, result, _now(), action_id),
             )
 
+    def record_action(
+        self,
+        *,
+        who: str,
+        from_address: str,
+        action: str,
+        target: str,
+        details: Mapping[str, object],
+        status: str,
+        result: str,
+    ) -> int | None:
+        """Record an action that is over, and return its number. It waits only a moment for a database in use."""
+        now = _now()
+        with closing(sqlite3.connect(self.path, timeout=_SHORT_TIMEOUT_SECONDS)) as connection, connection:
+            return connection.execute(
+                "INSERT INTO actions (at, who, from_address, action, target, details, status, result, finished_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (now, who, from_address, action, target, json.dumps(dict(details), default=str), status, result, now),
+            ).lastrowid
+
     def add_wish(self, text: str, strategy: str) -> int:
         """Save a wish and return its number."""
         with closing(self._connect()) as connection, connection:
@@ -196,6 +245,34 @@ class OwnDatabase:
                 "UPDATE wishes SET done_at = ? WHERE id = ? AND done_at IS NULL", (_now(), wish_id)
             )
         return cursor.rowcount == 1
+
+    @contextmanager
+    def config_change(self, *, who: str, file: Path, what: str, before: str, after: str) -> Iterator[None]:
+        """Record a change of *file*, which is made inside the block. An error there takes the record back.
+
+        The record is saved before the block runs, so that no file can change without the version before it being kept.
+        """
+        with self.connect() as connection:
+            number = connection.execute(
+                "INSERT INTO config_changes (at, who, file, what, before, after) VALUES (?, ?, ?, ?, ?, ?)",
+                (_now(), who, str(file), what, before, after),
+            ).lastrowid
+        try:
+            yield
+        except BaseException:
+            with self.connect() as connection:
+                connection.execute("DELETE FROM config_changes WHERE id = ?", (number,))
+            raise
+
+    def config_changes(self, file: Path, limit: int = 50) -> list[ConfigChange]:
+        """The newest changes of *file* first."""
+        with closing(self._connect()) as connection:
+            rows = connection.execute(
+                "SELECT id, at, who, file, what, before, after FROM config_changes WHERE file = ? "
+                "ORDER BY id DESC LIMIT ?",
+                (str(file), limit),
+            ).fetchall()
+        return [ConfigChange(*row) for row in rows]
 
     def recent_actions(self, limit: int = 50) -> list[ActionRecord]:
         """The newest actions first."""

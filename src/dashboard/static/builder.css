@@ -146,6 +146,7 @@
 .strategy-table .stands-cell { white-space: normal; }
 .path-state { font-weight: 650; white-space: nowrap; }
 .stands-next { display: block; font-size: 12px; }
+.stands-version { display: block; }
 .set-aside { margin-top: calc(var(--space) * 2); }
 .set-aside summary { cursor: pointer; font-weight: 650; }
 .set-aside ul { margin: var(--space) 0 0; padding: 0; list-style: none; }

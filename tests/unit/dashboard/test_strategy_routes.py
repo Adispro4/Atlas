@@ -14,9 +14,9 @@ import pytest
 
 from src.core.definitions import DefinitionStore, StoredDefinition
 from src.dashboard import strategy_routes
-from src.dashboard.strategy_changes import changes_between
 from src.dashboard.strategy_templates import TEMPLATES, template_draft
 from src.strategy.building import check_draft
+from src.strategy.changes import changes_between
 
 
 if TYPE_CHECKING:
