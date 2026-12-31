@@ -70,6 +70,8 @@ ACTIONS: dict[str, Action] = {
         Action("references.check", "Queue a check of every reference run.", needs_confirmation=True),
         Action("strategies.save", "Save a version of a built strategy.", needs_confirmation=False),
         Action("strategies.delete", "Delete a built strategy.", needs_confirmation=True),
+        Action("strategies.set_aside", "Set a version of a strategy aside, with the reason.", needs_confirmation=True),
+        Action("strategies.take_back", "Undo setting a strategy aside.", needs_confirmation=False),
         Action("strategies.wish", "Save what the builder cannot express yet.", needs_confirmation=False),
         Action("strategies.wish_done", "Mark a wish as done.", needs_confirmation=False),
     )

@@ -1,0 +1,87 @@
+{# The table of the built strategies. On the page it asks for where each one stands; the answer replaces it. #}
+{% set found = {} if stands is none else stands.strategies %}
+{% set shown = [] %}
+{% set aside = [] %}
+{% for row in rows %}
+  {% if row.name in found and found[row.name].state == "set_aside" %}{{ aside.append(row) or "" }}{% else %}{{ shown.append(row) or "" }}{% endif %}
+{% endfor %}
+<div id="built"{% if stands is none %} hx-get="/parts/strategies/path?{{ stands_query }}" hx-trigger="load" hx-swap="outerHTML" hx-request='{"timeout": 130000}'{% endif %}>
+  {% if problem %}<div class="notice notice-bad">{{ problem }}</div>{% endif %}
+  {% if stands is not none and stands.problem %}
+  <div class="notice notice-bad" role="alert">Where the strategies stand is not known. {{ stands.problem }}</div>
+  {% endif %}
+  {% if shown %}
+  <div class="table-box" tabindex="0" role="region" aria-label="Built strategies">
+    <table class="strategy-table">
+      <caption class="hidden">Built strategies</caption>
+      <thead>
+        <tr>
+          {% for column in ("Name", "Version", "Stands at", "Symbol", "Decides", "Idea", "Created by", "Batch", "Saved") %}<th scope="col">{{ column }}</th>{% endfor %}
+          <th scope="col"><span class="hidden">Actions</span></th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for row in shown %}
+        <tr>
+          <td><a id="open-{{ row.name }}" href="/strategies/{{ row.name }}">{{ row.name }}</a></td>
+          <td>{{ row.version }}</td>
+          <td class="stands-cell">
+            {% if stands is none %}
+            <span class="muted">…</span>
+            {% elif row.name not in found %}
+            <span class="muted">Not known</span>
+            {% elif found[row.name].problem %}
+            <span class="muted">Not known</span><span class="cell-problem">{{ found[row.name].problem }}</span>
+            {% else %}
+            {% set item = found[row.name] %}
+            <span class="path-state"><span aria-hidden="true">{{ item.shape }}</span> {{ item.word }}</span>
+            {% if item.next.url %}<a class="stands-next" id="next-{{ row.name }}" href="{{ item.next.url }}">{{ item.next.text }}</a>
+            {% else %}<span class="stands-next muted">{{ item.next.text }}</span>{% endif %}
+            {% endif %}
+          </td>
+          <td>{{ row.symbol }}</td>
+          <td>{{ row.decides }}</td>
+          <td class="idea-cell">{{ row.idea }}</td>
+          <td>{{ row.created_by }}</td>
+          <td>{{ row.batch }}</td>
+          <td>{{ row.saved | local_time(row.market_symbol) }}</td>
+          <td>
+            <span class="row-actions">
+              <a class="button" href="/strategies/new?copy={{ row.name }}" aria-label="Copy {{ row.name }}">Copy</a>
+              <a class="button" href="/backtests/new?strategy={{ row.name }}" aria-label="Backtest {{ row.name }}">Backtest</a>
+              <a class="button" href="/strategies/{{ row.name }}/steps" aria-label="Steps of {{ row.name }}">Steps</a>
+              <button type="button" class="button button-bad" id="delete-{{ row.name }}" aria-label="Delete {{ row.name }}"
+                      hx-get="/strategies/{{ row.name }}/confirm-delete" hx-target="#dialog-area">Delete</button>
+            </span>
+          </td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% elif aside %}
+  <p class="empty">Every strategy listed here is set aside.</p>
+  {% else %}
+  <p class="empty">No strategy matches these filters.</p>
+  {% endif %}
+  {% if aside %}
+  <details class="set-aside">
+    <summary>Set aside ({{ aside | length }})</summary>
+    <ul>
+      {% for row in aside %}
+      {% set item = found[row.name] %}
+      <li>
+        <p><a href="/strategies/{{ row.name }}/steps">{{ row.name }}</a>, version {{ item.version }}
+          <span class="path-state"><span aria-hidden="true">{{ item.shape }}</span> {{ item.word }}</span></p>
+        {% if item.reason %}<p class="aside-reason">{{ item.reason.text }}</p>
+        <p class="muted">{{ item.reason.day }}, by {{ item.reason.by }}</p>{% endif %}
+        <p class="aside-actions">
+          <a class="button" href="/strategies/{{ row.name }}" aria-label="Change {{ row.name }}">Change</a>
+          <a class="button" href="/strategies/new?copy={{ row.name }}" aria-label="Copy {{ row.name }}">Copy</a>
+        </p>
+      </li>
+      {% endfor %}
+    </ul>
+  </details>
+  {% endif %}
+</div>

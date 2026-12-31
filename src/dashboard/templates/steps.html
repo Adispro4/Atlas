@@ -11,6 +11,10 @@
 <div class="stack">
   {% if problem %}{% call ui.notice("bad") %}{{ problem }}{% endcall %}{% endif %}
 
+  <div id="path" hx-get="/parts/strategies/{{ name }}/path" hx-trigger="load" hx-swap="outerHTML" hx-request='{"timeout": 130000}'>
+    <section class="card"><p class="muted">Looking up where the strategy stands…</p></section>
+  </div>
+
   <section class="card">
     <header class="card-head"><h2>Start a step</h2></header>
     <p>{{ tested }} {{ "version has" if tested == 1 else "versions have" }} been tested.

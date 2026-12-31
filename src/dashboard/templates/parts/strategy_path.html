@@ -1,0 +1,90 @@
+{# Where the strategy stands, what to do next, and the marks of the config. #}
+<div id="path" class="stack">
+  <section class="card">
+    <header class="card-head"><h2>From idea to live</h2></header>
+    {% if problem %}
+    <div class="notice notice-bad" role="alert">Where this strategy stands is not known. {{ problem }}</div>
+    {% else %}
+    <p class="path-now">Stands at: <span class="path-state"><span aria-hidden="true">{{ item.shape }}</span> {{ item.word }}</span>
+      <span class="muted">version {{ item.version }}, {{ item.versions_tested }} tested so far</span></p>
+    {% if item.reason %}
+    <div class="notice">
+      <p class="aside-reason">Set aside: {{ item.reason.text }}</p>
+      <p class="muted">{{ item.reason.day }}, by {{ item.reason.by }}</p>
+      {% if item.reason.can_take_back %}
+      <p><button type="button" class="button" id="take-back" hx-post="/strategies/{{ name }}/take-back" hx-swap="none">Take back</button></p>
+      {% endif %}
+    </div>
+    {% endif %}
+    {% for release in item.releases %}
+    <p class="release-line">
+      {% if release.retired %}Was released for trading as {{ release.name }} ({{ release.level }}). Retired on {{ release.retired }}: {{ release.retired_reason }}
+      {% else %}Released for trading as {{ release.name }}: {{ release.level }} since {{ release.since }}.{% endif %}
+      {% if not release.same_form and not release.retired %}It trades another version than this one.{% endif %}
+      {% if release.no_entries %}It opens no new positions: {{ release.no_entries }}{% endif %}</p>
+    {% endfor %}
+    <div class="path-action">
+      <p><strong>Next:</strong> {{ item.next.text }}</p>
+      {% if item.next.start %}
+      <form>
+        <input type="hidden" name="step" value="{{ item.next.start }}">
+        <input type="hidden" name="version" value="{{ item.version }}">
+        <input type="hidden" name="ask" value="yes">
+        <button type="button" class="button button-primary" id="path-next" hx-post="/strategies/{{ name }}/steps/start"
+                hx-include="closest form" hx-swap="none">{{ item.next.button }}</button>
+      </form>
+      {% elif item.next.button %}
+      <p><a class="button button-primary" id="path-next" href="{{ item.next.url }}">{{ item.next.button }}</a></p>
+      {% elif item.next.action == "promote" %}
+      <p class="muted">Promotion comes with the pages of paper trading. Until then, use <span class="path">{{ item.promote_command }}</span>.</p>
+      {% endif %}
+    </div>
+    <ol class="path-steps">
+      {% for step in item.steps %}
+      <li class="path-step path-{{ step.state }}">
+        <span class="path-shape" aria-hidden="true">{{ step.shape }}</span>
+        <div>
+          <p class="path-title"><strong>{{ step.title }}</strong> <span class="path-word">{{ step.word }}</span></p>
+          {% if step.text %}<p class="muted">{{ step.text }}</p>{% endif %}
+          {% if step.criteria %}
+          <ul class="path-criteria">
+            {% for one in step.criteria %}
+            <li>
+              <span class="criterion-met"><span aria-hidden="true">{{ one.shape }}</span> {{ one.word }}</span>
+              <span>{{ one.text }}{% if one.value is not none %}: <strong>{{ one.value }}</strong>{% endif %}{% if one.mark is not none %} <span class="muted">(mark {{ one.mark }})</span>{% endif %}
+              {% if not one.required and one.word != "Result" %} <span class="muted">For information.</span>{% endif %}</span>
+            </li>
+            {% endfor %}
+          </ul>
+          {% endif %}
+          {% if step.link %}<p><a href="{{ step.link.url }}" aria-label="{{ step.link.label }}: {{ step.title }}">{{ step.link.label }}</a></p>{% endif %}
+        </div>
+      </li>
+      {% endfor %}
+    </ol>
+    {% if item.state != "set_aside" %}
+    <p><button type="button" class="button" id="set-aside" hx-get="/strategies/{{ name }}/confirm-set-aside" hx-target="#dialog-area">Set aside…</button></p>
+    {% endif %}
+    {% endif %}
+  </section>
+
+  {% if criteria is not none %}
+  <section class="card">
+    <details class="criteria">
+      <summary><h2>Criteria</h2></summary>
+      <p class="muted">These marks come from the config. A release keeps the marks of the day it was promoted.</p>
+      <dl class="facts">
+        {% for one in criteria.today %}<dt>{{ one.text }}</dt><dd>{{ one.value }}</dd>{% endfor %}
+      </dl>
+      <h3>Changes</h3>
+      {% if criteria.changes %}
+      <ul class="plain">
+        {% for one in criteria.changes %}<li>{{ one.at | local_time }}: {{ one.text }}{% if one.old is none %} is new: {{ one.new }}{% elif one.new is none %} was {{ one.old }} and is no longer used{% else %}, from {{ one.old }} to {{ one.new }}{% endif %}</li>{% endfor %}
+      </ul>
+      {% else %}
+      <p class="empty">Nothing has changed.</p>
+      {% endif %}
+    </details>
+  </section>
+  {% endif %}
+</div>

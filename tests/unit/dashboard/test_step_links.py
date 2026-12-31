@@ -231,6 +231,18 @@ def test_a_run_of_two_strategies_or_a_deleted_one(client: TestClient, folder: Fo
     assert "<button" not in card(client, alone)
 
 
+def test_the_card_of_a_deleted_strategy_says_so(client: TestClient, folder: Folder) -> None:
+    build(folder)
+    run_id = built_run(folder)
+    assert "The strategy was deleted." not in card(client, run_id)
+
+    DefinitionStore(folder.database).delete("dip")
+
+    shown = card(client, run_id)
+    assert "The strategy was deleted." in shown
+    assert "research.py step costs" not in shown
+
+
 # ── The line about the check ─────────────────────────────────────────────
 
 

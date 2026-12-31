@@ -1,0 +1,15 @@
+<dialog class="dialog" aria-labelledby="dialog-title" aria-describedby="dialog-text">
+  <h2 id="dialog-title">Set {{ name }} aside</h2>
+  <p id="dialog-text">Nothing is deleted. The newest version cannot be promoted while it is set aside, and you can take it back.</p>
+  <form id="set-aside-form" hx-post="/strategies/{{ name }}/set-aside" hx-swap="none">
+    <div class="field">
+      <label for="aside-reason">Why?</label>
+      <textarea id="aside-reason" name="reason" rows="3" maxlength="{{ most }}" required autofocus></textarea>
+      <input type="hidden" name="confirmed" value="yes">
+    </div>
+  </form>
+  <div class="dialog-actions">
+    <form method="dialog"><button type="submit" class="button">Cancel</button></form>
+    <button type="submit" class="button button-primary" form="set-aside-form">Set aside</button>
+  </div>
+</dialog>

@@ -2,7 +2,7 @@
 .button-small { padding: 1px 8px; font-size: 12px; }
 .row-actions { display: inline-grid; grid-template-columns: repeat(2, auto); gap: 4px; white-space: nowrap; }
 .idea-cell { min-width: 180px; max-width: 320px; white-space: normal; overflow-wrap: anywhere; }
-.strategy-table td:first-child { max-width: 200px; overflow-wrap: anywhere; white-space: normal; }
+.strategy-table td:first-child { min-width: 11ch; max-width: 200px; overflow-wrap: anywhere; white-space: normal; }
 .strategy-table .idea-cell { min-width: 140px; }
 
 .wishes { margin: var(--space) 0 0; padding: 0; list-style: none; }
@@ -140,3 +140,16 @@
 
 /* Text for screen readers inside a scrolling table must not widen the page. */
 .table-box { position: relative; }
+
+/* Where each strategy stands, and those that are set aside. */
+.stands-cell { min-width: 140px; max-width: 260px; white-space: normal; overflow-wrap: anywhere; }
+.strategy-table .stands-cell { white-space: normal; }
+.path-state { font-weight: 650; white-space: nowrap; }
+.stands-next { display: block; font-size: 12px; }
+.set-aside { margin-top: calc(var(--space) * 2); }
+.set-aside summary { cursor: pointer; font-weight: 650; }
+.set-aside ul { margin: var(--space) 0 0; padding: 0; list-style: none; }
+.set-aside li { padding: var(--space) 0; border-top: 1px solid var(--line); overflow-wrap: anywhere; }
+.set-aside li p { margin: 0 0 4px; }
+.aside-reason { white-space: pre-wrap; }
+.aside-actions { display: flex; flex-wrap: wrap; gap: var(--space); }

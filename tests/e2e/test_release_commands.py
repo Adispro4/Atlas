@@ -47,6 +47,7 @@ def test_from_a_backtest_to_a_release_and_back(atlas: Any, folder: Folder) -> No
     code, [answer] = atlas("promote", "--run", run_id, "--strategy", "buyer")
     assert (code, answer["status"]) == (1, "failed")
     assert "no finished check on unseen data" in answer["text"]
+    assert folder.rows("SELECT COUNT(*) FROM research_criteria") == [(1,)]  # kept before anything is judged
     pass_steps(folder.database, run_id, "buyer")
     code, [answer] = atlas("promote", "--run", run_id, "--strategy", "buyer", "--as", "buyer_aaa", "--note", "first")
     assert (code, answer["status"], answer["name"]) == (0, "promoted", "buyer_aaa")

@@ -112,6 +112,7 @@ project-root/
 | `bar_checks.py` | Checks on daily bars before a strategy sees them: missing, impossible, large jump, split. Shared by live trading and the strategy backtest |
 | `currency.py` | Exchange rates by day, conversion, and profit split into price and currency. Shared by live trading and the backtest |
 | `definitions.py` | Saved versions of built strategies, in the research database |
+| `criteria.py` | The marks by which research judges a strategy, in words, and the record of when they changed (`research_criteria`). Nothing reads the record to decide |
 | `research_store.py` | Steps of research (search, walk-forward, check) with their tries and daily returns, and the days of a strategy that are kept aside |
 | `backtest_results.py` | Saved backtests, read by the commands and the dashboard |
 | `backtest_compare.py` | What differs between two saved backtests |
@@ -296,6 +297,7 @@ Decomposed into 5 cohesive subpackages plus 2 cross-cutting root modules. The ro
 | `step_base.py` | What all steps of research share: the request, the exact form, saving a step, and the unseen days |
 | `robustness.py` | Doubled costs, stress periods, Monte Carlo and correlation, each from a saved run of the same form. No run is saved |
 | `cycle.py` | The full cycle: runs the single steps in order and skips those that are done |
+| `research_path.py` | Where each built strategy stands from idea to live, for `research.py path`. It only reads, and judges with the functions of the steps and of promotion |
 | `tries.py` | Runs many combinations of numbers at once, in several processes |
 | `references.py` | Repeats the reference runs |
 | `holding.py` | What holding the same funds, or cash, would have been worth on the days of a backtest |

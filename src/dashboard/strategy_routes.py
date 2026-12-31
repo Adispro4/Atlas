@@ -141,16 +141,31 @@ def _row(item: StoredDefinition) -> _Row:
     )
 
 
-@router.get("/strategies")
-def strategies(request: Request, by: str = "", batch: str = "", deleted: str = "") -> HTMLResponse:
-    """The built strategies, the newest version of each, and what is wished for."""
-    dashboard = _dashboard(request)
+def _listed(dashboard: Dashboard, by: str, batch: str) -> dict[str, Any]:
+    """The rows of the list after the filters, and what the filters offer."""
     rows: list[_Row] = []
-    problem = wish_problem = None
+    problem = None
     try:
         rows = [_row(item) for item in _store(dashboard).newest()]
     except _READ_ERRORS:
         problem = _UNREADABLE
+    return {
+        "rows": [row for row in rows if by in ("", row.created_by) and batch in ("", row.batch)],
+        "total": len(rows),
+        "creators": sorted({row.created_by for row in rows}),
+        "batches": sorted({row.batch for row in rows if row.batch}),
+        "by": by,
+        "batch": batch,
+        "problem": problem,
+    }
+
+
+@router.get("/strategies")
+def strategies(request: Request, by: str = "", batch: str = "", deleted: str = "") -> HTMLResponse:
+    """The built strategies, the newest version of each, and what is wished for."""
+    dashboard = _dashboard(request)
+    wish_problem = None
+    listed = _listed(dashboard, by, batch)
     try:
         wishes = dashboard.database.wishes()
     except sqlite3.Error:
@@ -158,17 +173,22 @@ def strategies(request: Request, by: str = "", batch: str = "", deleted: str = "
     return dashboard.page(
         "strategies.html",
         "/strategies",
-        rows=[row for row in rows if by in ("", row.created_by) and batch in ("", row.batch)],
-        total=len(rows),
-        creators=sorted({row.created_by for row in rows}),
-        batches=sorted({row.batch for row in rows if row.batch}),
-        by=by,
-        batch=batch,
         deleted=deleted if NAME_PATTERN.fullmatch(deleted) else "",
-        problem=problem,
         wishes=wishes,
         wish_problem=wish_problem,
+        stands=None,
+        stands_query=urlencode({"by": by, "batch": batch}),
+        **listed,
     )
+
+
+@router.get("/parts/strategies/path")
+async def strategies_path(request: Request, by: str = "", batch: str = "") -> HTMLResponse:
+    """The table of the list again, with where each strategy stands. Loaded after the page."""
+    dashboard = _dashboard(request)
+    listed = await run_in_threadpool(_listed, dashboard, by, batch)
+    stands = await request.app.state.path_cache.get(dashboard)
+    return dashboard.render("parts/strategies_table.html", stands=stands, stands_query="", **listed)
 
 
 # ── The builder ──────────────────────────────────────────────────────────

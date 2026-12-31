@@ -11,7 +11,7 @@ import itertools
 import math
 import time
 from contextlib import closing
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -89,12 +89,14 @@ __all__: list[str] = [
     "developed_from",
     "estimate",
     "evidence",
+    "failed_marks",
     "flags_of",
     "needs_search",
     "same_costs",
     "search",
     "shortcomings",
     "stress_shortcomings",
+    "unchanged_since_search",
     "walk_forward",
 ]
 
@@ -162,6 +164,11 @@ def evidence(store: ResearchStore, form: TestedForm) -> Evidence:
     check = newest("check")
     walk = newest("walk_forward") if check is None else source(check)
     return Evidence(check, walk, source(walk))
+
+
+def unchanged_since_search(form: TestedForm, search: ResearchStep) -> bool:
+    """Whether the code and the settings that decide trades are those with which *search* ran."""
+    return replace(form, strategy=search.strategy, parameters=search.parameters).fingerprint == search.fingerprint
 
 
 def flags_of(
@@ -699,28 +706,38 @@ def shortcomings(checked: Mapping[str, Any], config: SystemConfig) -> list[str]:
     The check and the promotion both ask here, so a stricter mark counts for a
     strategy that has been checked but not promoted yet.
     """
+    return list(failed_marks(checked, config).values())
+
+
+def failed_marks(checked: Mapping[str, Any], config: SystemConfig) -> dict[str, str]:
+    """Why, by the mark that is not reached: ``trades``, ``score``, ``unseen_return`` or ``turnover``.
+
+    Without ``trades`` in it there is enough evidence to judge the strategy.
+    """
     settings = config.backtest
     score, trades, versions = checked["score"], checked["trades"], checked["versions"]
     mark = mark_of(versions, settings.least_confidence)
-    reasons = []
+    reasons = {}
     if trades < settings.least_unseen_trades:
-        reasons.append(
+        reasons["trades"] = (
             f"There is not enough evidence: {trades} trades were closed on unseen days, and at least "
             f"{settings.least_unseen_trades} are needed. Use a longer period or more symbols."
         )
     if score is None:
-        reasons.append("The daily returns do not say how sure the result is: there are too few, or they do not vary.")
+        reasons["score"] = (
+            "The daily returns do not say how sure the result is: there are too few, or they do not vary."
+        )
     elif score < mark:
         tested = "1 version was" if versions == 1 else f"{versions} versions were"
-        reasons.append(f"The score is {score:.2%} and must be at least {mark:.2%}, as {tested} tested.")
+        reasons["score"] = f"The score is {score:.2%} and must be at least {mark:.2%}, as {tested} tested."
     if checked["unseen_return"] <= 0:
-        reasons.append(
+        reasons["unseen_return"] = (
             f"The unseen days from {checked['unseen_from']} did not make money after costs: "
             f"{checked['unseen_return']:.2%}."
         )
     turnover = checked["turnover"]
     if turnover is not None and turnover > settings.most_yearly_turnover:
-        reasons.append(
+        reasons["turnover"] = (
             f"It exchanges its whole capital {turnover:.1f} times a year, and at most "
             f"{settings.most_yearly_turnover:g} times are allowed."
         )

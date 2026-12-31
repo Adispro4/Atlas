@@ -171,6 +171,7 @@ def test_a_cycle_runs_to_its_end_and_each_step_can_be_read(lab: Lab) -> None:
 
     assert (code, events[0]["kind"], events[-1]["kind"]) == (0, "started", "finished"), events
     assert events[-1]["text"] == "the cycle ran up to the correlation."
+    assert lab.rows("SELECT COUNT(*) FROM research_criteria") == [(1,)]
     code, [answer] = research(lab, "steps", "e2e_dip")
     saved = {item["step"]: item for item in answer["steps"]}
     assert list(reversed(saved)) == [
@@ -205,6 +206,51 @@ def test_a_cycle_runs_to_its_end_and_each_step_can_be_read(lab: Lab) -> None:
     assert (code, events[-1]["text"]) == (0, "the cycle ran up to Monte Carlo.")
     code, [again] = research(lab, "steps", "e2e_dip")
     assert len(again["steps"]) == len(answer["steps"]) + 1  # only the costs that were asked for alone
+
+
+def test_the_path_is_one_json_line_and_the_marks_are_kept_when_they_change(lab: Lab) -> None:
+    assert research(lab, "define", "save", "-", given=_STRATEGY)[0] == 0
+    assert not lab.rows("SELECT 1 FROM sqlite_master WHERE name = 'research_criteria'")
+
+    code, [answer] = research(lab, "path")
+
+    assert (code, answer["ok"]) == (0, True), answer
+    by_name = {item["strategy"]: item for item in answer["strategies"]}
+    assert set(by_name) == {"dip", "e2e_dip"}
+    found = by_name["e2e_dip"]
+    assert (found["version"], found["state"], found["versions_tested"], found["releases"]) == (1, "draft", 0, [])
+    assert [item["step"] for item in found["steps"]][:3] == ["build", "backtest", "search"]
+    assert found["next"]["action"] in {"idea", "backtest"}
+    assert answer["criteria"]["changes"] == []
+    assert {"name", "text", "value"} == set(answer["criteria"]["today"][0])
+
+    lab.backtest["least_unseen_trades"] = 7
+    config = lab.settings().model_dump(mode="json", include={"storage"}) | {"backtest": lab.backtest}
+    (lab.root / "config.yaml").write_text(yaml.safe_dump(config))
+    code, events = research(lab, "step", "check", "e2e_dip", "--json")  # fails, and records all the same
+    assert (code, events[-1]["kind"]) == (1, "failed")
+    assert lab.rows("SELECT COUNT(*) FROM research_criteria") == [(2,)]
+
+    code, [answer] = research(lab, "path", "e2e_dip", "--version", "1")
+    assert (code, [item["strategy"] for item in answer["strategies"]]) == (0, ["e2e_dip"])
+    [change] = answer["criteria"]["changes"]
+    assert (change["name"], change["old"], change["new"]) == ("unseen_trades", "at least 30", "at least 7")
+    assert set(change) == {"at", "name", "text", "old", "new"}
+
+
+@pytest.mark.parametrize(
+    ("arguments", "text"),
+    [
+        (("path", "nobody"), "there is no strategy nobody"),
+        (("path", "dip", "--version", "9"), "there is no version 9 of dip"),
+        (("path", "--version", "1"), "--version needs exactly one name"),
+        (("path", "dip", "nobody", "--version", "1"), "--version needs exactly one name"),
+    ],
+)
+def test_a_path_that_cannot_be_answered_says_why(lab: Lab, arguments: tuple[str, ...], text: str) -> None:
+    code, [answer] = research(lab, *arguments)
+
+    assert (code, answer) == (1, {"ok": False, "problems": [{"field": "", "text": text}]})
 
 
 @pytest.mark.parametrize("command_name", ["sweep", "walk-forward"])

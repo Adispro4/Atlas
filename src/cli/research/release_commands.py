@@ -11,6 +11,7 @@ from typing import TYPE_CHECKING
 
 from src.backtest.promotion import promote, recheck, retire
 from src.cli.shared import _DOMAIN
+from src.core.criteria import CriteriaLog
 from src.core.releases import ReleaseError, ReleaseStore, why_no_entries
 
 
@@ -26,6 +27,7 @@ logger = logging.getLogger(__name__)
 def _cmd_promote(args: argparse.Namespace, config: SystemConfig) -> int:
     """Make a tested strategy a release for paper trading. Returns 0, or 1 if something is missing."""
     try:
+        CriteriaLog(Path(config.storage.strategy_registry_db)).record(config)
         release = promote(
             config,
             args.run,

@@ -23,6 +23,7 @@ from src.dashboard import (
     backtest_routes,
     compare_routes,
     data_routes,
+    path_routes,
     preview_routes,
     research_routes,
     step_pages,
@@ -37,6 +38,7 @@ from src.dashboard.navigation import Navigation
 from src.dashboard.own_db import OwnDatabase
 from src.dashboard.rendering import Dashboard
 from src.dashboard.security import SecurityMiddleware, error_response
+from src.dashboard.strategy_path import PathCache
 
 
 if TYPE_CHECKING:
@@ -90,12 +92,14 @@ def create_app(settings: Settings) -> FastAPI:
     app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None, lifespan=lifespan)
     app.state.dashboard = dashboard
     app.state.jobs = jobs
+    app.state.path_cache = PathCache()
     app.state.data_pages = data_routes.DataPages(dashboard)
     # The preview comes first: its address must not be taken for the name of a strategy.
     # Likewise the form of a backtest, the comparison and the reference runs, before the result of one.
     for module in (
         preview_routes,
         strategy_routes,
+        path_routes,
         step_routes,
         step_pages,
         backtest_form_routes,

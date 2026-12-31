@@ -10,12 +10,20 @@ import json
 import secrets
 import sqlite3
 from contextlib import closing
-from dataclasses import asdict, dataclass, replace
+from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from src.backtest.research_rules import mark_of
-from src.backtest.research_steps import evidence, flags_of, needs_search, same_costs, shortcomings, stress_shortcomings
+from src.backtest.research_steps import (
+    evidence,
+    flags_of,
+    needs_search,
+    same_costs,
+    shortcomings,
+    stress_shortcomings,
+    unchanged_since_search,
+)
 from src.backtest.strategy_runs import repeat_run
 from src.core.const import NAME_MAX_LENGTH, NAME_PATTERN
 from src.core.definitions import BUILT_FILES
@@ -42,7 +50,7 @@ if TYPE_CHECKING:
     from src.core.config import SystemConfig
 
 
-__all__: list[str] = ["Stage", "check_stages", "promote", "recheck", "retire"]
+__all__: list[str] = ["Stage", "check_stages", "promote", "recheck", "retire", "stress_reasons"]
 
 _ADHOC_MARK = "Auto-generated strategy from ad-hoc backtest config"
 _SEARCH_TABLES = ("strategies", "pipeline_runs", "walk_forward_results")
@@ -275,8 +283,17 @@ def _research_stages(config: SystemConfig, run: _Run, form: TestedForm) -> list[
 
 def _stress_stage(config: SystemConfig, store: ResearchStore, form: TestedForm) -> list[Stage]:
     """The stress periods that the config requires. No stage if it requires none, because they only inform then."""
-    if not any(scenario.fail_action == "ABANDON" for scenario in config.stress_test.scenarios):
+    reasons = stress_reasons(config, store, form)
+    if reasons is None:
         return []
+    text = " ".join(reasons) or "every required period was survived"
+    return [Stage("stress periods", passed=not reasons, value=None, mark=None, text=text)]
+
+
+def stress_reasons(config: SystemConfig, store: ResearchStore, form: TestedForm) -> list[str] | None:
+    """Why the stress periods that the config requires are not survived by *form*. ``None`` if it requires none."""
+    if not any(scenario.fail_action == "ABANDON" for scenario in config.stress_test.scenarios):
+        return None
     tested = next(
         (
             step.result
@@ -290,8 +307,7 @@ def _stress_stage(config: SystemConfig, store: ResearchStore, form: TestedForm) 
     reasons = stress_shortcomings(tested, config)
     if tested is None:
         reasons.append(f"Run `research.py step stress {form.strategy}`.")
-    text = " ".join(reasons) or "every required period was survived"
-    return [Stage("stress periods", passed=not reasons, value=None, mark=None, text=text)]
+    return reasons
 
 
 def _search_stage(config: SystemConfig, store: ResearchStore, run: _Run, form: TestedForm, found: Evidence) -> Stage:
@@ -309,8 +325,7 @@ def _search_stage(config: SystemConfig, store: ResearchStore, run: _Run, form: T
         return stage(None, "not needed, because no ranges of numbers were tried", value="no search")
     if found.search is None:
         return stage("numbers of it were tried over ranges, so it needs a walk-forward with the ranges of a search")
-    as_searched = replace(form, strategy=found.search.strategy, parameters=found.search.parameters)
-    if as_searched.fingerprint != found.search.fingerprint:
+    if not unchanged_since_search(form, found.search):
         return stage(
             f"the code or a setting of Atlas that decides trades has changed since search {found.search.step_id}. "
             "Search again"

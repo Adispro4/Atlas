@@ -97,11 +97,13 @@ from src.cli.research.signal_commands import (
 )
 from src.cli.research.step_commands import (
     _cmd_cycle,
+    _cmd_path,
     _cmd_period,
     _cmd_ranges,
     _cmd_step,
     _cmd_steps,
     add_cycle_arguments,
+    add_path_arguments,
     add_period_arguments,
     add_ranges_arguments,
     add_step_arguments,
@@ -146,6 +148,7 @@ __all__: list[str] = [
     "_cmd_ingest",
     "_cmd_monte_carlo",
     "_cmd_normalize",
+    "_cmd_path",
     "_cmd_pipeline",
     "_cmd_preview",
     "_cmd_promote",
@@ -511,6 +514,8 @@ def _build_parser() -> argparse.ArgumentParser:
     add_cycle_arguments(subparsers.add_parser("cycle", help="Run the steps of research one after the other"))
     add_period_arguments(subparsers.add_parser("period", help="Set the first day that is kept aside"))
 
+    add_path_arguments(subparsers.add_parser("path", help="Where each strategy stands from idea to live, as JSON"))
+
     # --- strategy-backtest subcommand ---
     sb = subparsers.add_parser("strategy-backtest", help="Backtest strategy classes by the rules of live trading")
     sb_what = sb.add_mutually_exclusive_group(required=True)
@@ -767,6 +772,8 @@ def main() -> None:
         sys.exit(_cmd_steps(args, config))
     elif args.command == "cycle":
         sys.exit(_cmd_cycle(args, config))
+    elif args.command == "path":
+        sys.exit(_cmd_path(args, config))
     elif args.command == "period":
         sys.exit(_cmd_period(args, config))
     elif args.command == "strategy-backtest":

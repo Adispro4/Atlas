@@ -11,6 +11,7 @@ import pytest
 
 from src.cli.research import define_commands
 from src.cli.research.commands import main
+from src.core.set_aside import SetAsideStore
 from tests.e2e.test_strategy_backtest_command import _isolated, folder  # noqa: F401 - fixtures
 from tests.unit.strategy.built import CLOSE, above, below, number, ranked, side, single
 
@@ -127,6 +128,32 @@ def test_versions_are_saved_listed_shown_copied_and_deleted(research: Research, 
     assert research("define", "delete", "dip")[0] == 1
     assert research("define", "show", "nobody")[0] == 1
     assert [item["name"] for item in research("define", "list")[1][0]["strategies"]] == ["dip_copy"]
+
+
+def test_the_newest_version_is_set_aside_and_taken_back(research: Research, folder: Folder) -> None:  # noqa: F811
+    research("define", "save", "-", given=DIP)
+
+    code, [answer] = research("define", "set-aside", "dip", "--reason", "too few trades", "--created-by", "agent 7")
+    assert (code, answer) == (0, {"ok": True, "name": "dip", "version": 1})
+    decided = SetAsideStore(folder.database).get("dip", 1)
+    assert decided is not None
+    assert (decided.reason, decided.created_by) == ("too few trades", "agent 7")
+
+    assert research("define", "set-aside", "dip", "--reason", "again")[1][0]["problems"] == [
+        {"field": "", "text": "version 1 of dip is set aside already"}
+    ]
+    assert research("define", "take-back", "dip") == (0, [{"ok": True, "name": "dip", "version": 1}])
+    assert SetAsideStore(folder.database).get("dip", 1) is None
+
+    for arguments, text in (
+        (("take-back", "dip"), "version 1 of dip is not set aside"),
+        (("set-aside", "dip", "--reason", "  "), "say why"),
+        (("set-aside", "nobody", "--reason", "x"), "there is no strategy nobody"),
+        (("take-back", "nobody"), "there is no strategy nobody"),
+    ):
+        code, [refused] = research("define", *arguments)
+        assert (code, refused["ok"]) == (1, False)
+        assert text in refused["problems"][0]["text"]
 
 
 def test_a_saved_strategy_is_tested_by_its_name(research: Research, folder: Folder) -> None:  # noqa: F811

@@ -586,8 +586,8 @@ A step that is finished already for exactly this form, with today's costs and fr
 | `steps` | The nine steps of section 7 in order, each with `step`, `state`, `criteria`, `text` and `link` (`{"kind": "run" or "step", "id": …}` or `null`) |
 | `next` | What to do now, as `action` and `text`: `idea`, `backtest`, `search`, `walk_forward`, `check`, `costs`, `stress`, `monte_carlo`, `correlation`, `promote`, `new_version` or `wait` |
 
-- **Steps:** `build`, `backtest`, `search`, `check`, `robustness`, `promote`, `paper`, `promote_live`, `drift`. `search` stands for step 3, search and walk-forward together.
-- **State of a step:** `done`, `failed`, `next` (the first one that is not done and not failed), `open`, `not_needed` (the search without ranges, with the walk-forward still listed as a criterion) or `outdated` (it was done with this version, but the code, a setting or the costs have changed since; `text` says what, from `changes_since()`).
+- **Steps:** `build`, `backtest`, `search`, `check`, `robustness`, `promote`, `paper`, `promote_live`, `drift`. `search` stands for step 3, search and walk-forward together: without ranges it is done when the walk-forward is.
+- **State of a step:** `done`, `failed`, `next` (the first one that is not done, if no step before it failed or is outdated), `open` or `outdated` (it was done with this version, but the code, a setting or the costs have changed since; `text` says what, from `changes_since()`).
 - **Criterion:** `text`, `value`, `mark` (both as they are shown, or `null`), `passed` (`true`, `false`, or `null` if it is not known yet) and `required`. Robustness is not required, apart from a required stress period. It carries the warnings of step 5 in section 7: walk-forward efficiency, Sharpe and drawdown against the first 70%, correlation above the limit.
 - **Paper, live, drift:** `open` until the parts of `live.py` exist (tasks 16 to 20). Paper then says since when it trades, and nothing about numbers of trades.
 - **Set aside** is either Adam's decision (`src/core/set_aside.py`, built) or the newest check of this version on IBKR's prices, if `shortcomings()` finds something. A check that has too few trades is not a proof against the strategy: the state stays `tested`, the step `failed`, and `next` says to use a longer period or more symbols. A new version starts again as `draft`. A strategy whose only releases are retired and that has no newer version than theirs counts as set aside with the reason of the retirement.
@@ -682,7 +682,7 @@ It is merged into `SystemConfig` at load, so the code behind it keeps reading `e
 - [x] 11. `[opus]` Candidate and fingerprint through all steps, search and walk-forward on the live rules. An error here would falsify every later result. R64, R70, R71, R84, R96
 - [x] 11a. `[sonnet]` The other single steps, the full cycle, and their pages. R13, R85 to R87, R95, R96
 - [x] 12. `[opus]` Confidence score, overfitting flag, comparison with holding the fund. They decide what may trade. R76, R77, R80
-- [ ] 13. `[sonnet]` The path of section 7 on the Strategies page, criteria from the config, strategies set aside. R69, R74
+- [x] 13. `[sonnet]` The path of section 7 on the Strategies page, criteria from the config, strategies set aside. R69, R74
 - [ ] 14. `[opus]` End to end in a browser, review. **Adam can build, test and compare strategies from here on**
 
 **Stage 2: promotion to paper** (after the strategy backtest, stage 3)

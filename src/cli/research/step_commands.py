@@ -1,4 +1,7 @@
-"""``research.py ranges``, ``step``, ``steps``, ``cycle`` and ``period``: the steps on a strategy, by command (R104)."""
+"""``research.py ranges``, ``step``, ``steps``, ``cycle``, ``period`` and ``path``: the steps on a strategy, by command.
+
+The commands are those of R104. ``path`` says where each strategy stands (R69).
+"""
 
 from __future__ import annotations
 
@@ -10,9 +13,10 @@ from dataclasses import asdict
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from src.backtest import cycle, research_steps, robustness
+from src.backtest import cycle, research_path, research_steps, robustness
 from src.backtest.research_steps import StepRequest
 from src.cli.research.strategy_backtest_commands import _day, _report
+from src.core.criteria import CriteriaLog, criteria_of
 from src.core.currency import MissingRateError
 from src.core.definitions import DefinitionStore
 from src.core.errors import StrategyBacktestError
@@ -30,6 +34,7 @@ if TYPE_CHECKING:
 
 __all__: list[str] = [
     "add_cycle_arguments",
+    "add_path_arguments",
     "add_period_arguments",
     "add_ranges_arguments",
     "add_step_arguments",
@@ -129,6 +134,18 @@ def add_period_arguments(parser: argparse.ArgumentParser) -> None:
     _add_config(parser)
 
 
+def add_path_arguments(parser: argparse.ArgumentParser) -> None:
+    """The arguments of ``path``."""
+    parser.add_argument("names", nargs="*", metavar="NAME", help="Default: every strategy that is not deleted")
+    parser.add_argument("--version", type=int, help="With exactly one name. Default: the newest")
+    _add_config(parser)
+
+
+def _record_criteria(config: SystemConfig) -> None:
+    """Keep the marks of today if they changed (R69). Raises ``sqlite3.Error`` or ``OSError``."""
+    CriteriaLog(Path(config.storage.strategy_registry_db)).record(config)
+
+
 def _add_config(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--config", type=str, default=argparse.SUPPRESS, help="Path to config.yaml")
 
@@ -142,6 +159,8 @@ def _cmd_step(args: argparse.Namespace, config: SystemConfig) -> int:
 
     def run(report: Callable[[RunEvent], None], stop_requested: Callable[[], bool]) -> None:
         try:
+            if args.action == "check":
+                _record_criteria(config)
             _STEPS[args.action](
                 _request(args),
                 config,
@@ -160,6 +179,7 @@ def _cmd_cycle(args: argparse.Namespace, config: SystemConfig) -> int:
 
     def run(report: Callable[[RunEvent], None], stop_requested: Callable[[], bool]) -> None:
         try:
+            _record_criteria(config)
             cycle.cycle(
                 _request(args),
                 config,
@@ -248,6 +268,21 @@ def _cmd_steps(args: argparse.Namespace, config: SystemConfig) -> int:
             },
             "steps": [asdict(step) for step in store.steps(stored.name)],
         }
+
+    return _answer(answer)
+
+
+def _cmd_path(args: argparse.Namespace, config: SystemConfig) -> int:
+    """Where each strategy stands on the path from idea to live, and the marks that it is judged by."""
+
+    def answer() -> dict[str, Any]:
+        if args.version is not None and len(args.names) != 1:
+            msg = "--version needs exactly one name"
+            raise ValueError(msg)
+        _record_criteria(config)
+        paths = research_path.strategy_paths(config, args.names, args.version, implementations=_IMPLEMENTATIONS)
+        changes = CriteriaLog(Path(config.storage.strategy_registry_db)).changes()
+        return research_path.as_json(paths, criteria_of(config), changes)
 
     return _answer(answer)
 

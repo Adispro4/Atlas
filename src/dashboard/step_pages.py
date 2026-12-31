@@ -15,6 +15,7 @@ from fastapi import APIRouter, Request
 from starlette.exceptions import HTTPException
 
 from src.core.const import NAME_PATTERN
+from src.core.criteria import LOW_WALK_EFFICIENCY
 from src.core.definitions import DefinitionStore
 from src.core.research_store import ResearchStore
 from src.dashboard.backtest_shared import count_words, day_words, decimal_words, services, share_words
@@ -52,8 +53,6 @@ router = APIRouter()
 
 TRIES_PER_PAGE = 50
 _HEAT_LEVELS = 4
-_LOW_EFFICIENCY = 0.5
-"""Below this a walk-forward is warned about. It does not block promotion."""
 _FAST_SECONDS = 2
 _SLOW_SECONDS = 5
 
@@ -306,7 +305,7 @@ def _walk_forward(step: ResearchStep) -> dict[str, Any]:
         "sharpe": decimal_words(overall["sharpe"]),
         "trades": overall["trades"],
         "efficiency": decimal_words(efficiency),
-        "low_efficiency": efficiency is not None and efficiency < _LOW_EFFICIENCY,
+        "low_efficiency": efficiency is not None and efficiency < LOW_WALK_EFFICIENCY,
     }
 
 

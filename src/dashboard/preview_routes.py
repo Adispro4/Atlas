@@ -45,6 +45,8 @@ _running = threading.Lock()
 """One short calculation at a time: each one reads price files and takes a processor core."""
 _current = "preview"
 """What holds the lock."""
+_path_running = threading.Lock()
+"""The overview of the strategies has a turn of its own, so that a preview need not wait for a page that loads."""
 
 
 @router.post("/strategies/preview")
@@ -70,28 +72,33 @@ async def preview_strategy(request: Request) -> JSONResponse:
 
 
 async def short_research(
-    config: Path, arguments: Sequence[str], what: str, given: str = ""
+    config: Path, arguments: Sequence[str], what: str, given: str = "", *, own_turn: bool = False
 ) -> tuple[int, dict[str, Any]]:
     """Run ``research.py`` with *arguments* in a process of its own, and pass on its answer.
 
     For calculations that only read and take seconds. Only one runs at a time, and
     it is ended after 60 seconds. *what* names it in the messages, such as
-    "preview", and *given* is its standard input. Returns a status code and an
+    "preview", and *given* is its standard input. With *own_turn* it waits only for
+    others like it, not for a preview. Returns a status code and an
     answer with ``ok``, and with ``problems`` if it is not.
     """
     global _current  # noqa: PLW0603 - the name of what holds the lock
-    if not _running.acquire(blocking=False):
-        return 429, _problem(f"Another {_current} is being made. Try again in a moment.")
-    _current = what
+    turn = _path_running if own_turn else _running
+    if not turn.acquire(blocking=False):
+        return 429, _problem(f"Another {what if own_turn else _current} is being made. Try again in a moment.")
+    if not own_turn:
+        _current = what
     # The thread gives the lock back, so it is not freed while the process runs if the browser goes away.
-    return await run_in_threadpool(_run_and_release, config, arguments, what, given)
+    return await run_in_threadpool(_run_and_release, turn, config, arguments, what, given)
 
 
-def _run_and_release(config: Path, arguments: Sequence[str], what: str, given: str) -> tuple[int, dict[str, Any]]:
+def _run_and_release(
+    turn: threading.Lock, config: Path, arguments: Sequence[str], what: str, given: str
+) -> tuple[int, dict[str, Any]]:
     try:
         return _run(config, arguments, what, given)
     finally:
-        _running.release()
+        turn.release()
 
 
 def _run(config: Path, arguments: Sequence[str], what: str, given: str) -> tuple[int, dict[str, Any]]:

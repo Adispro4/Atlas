@@ -152,6 +152,20 @@ class DefinitionStore:
         )
         return [_stored(row) for row in rows]
 
+    def names(self) -> list[str]:
+        """The strategies that are not deleted, without reading what they hold."""
+        if not self._database.exists():
+            return []
+        with closing(open_read_only(self._database)) as connection:
+            known = connection.execute("SELECT 1 FROM sqlite_master WHERE name = 'strategy_definitions'").fetchone()
+            if known is None:
+                return []
+            rows = connection.execute(
+                "SELECT name FROM strategy_definitions AS one WHERE deleted_at IS NULL AND version = "
+                "(SELECT MAX(version) FROM strategy_definitions WHERE name = one.name) ORDER BY name"
+            ).fetchall()
+        return [name for (name,) in rows]
+
     def delete(self, name: str) -> bool:
         """Hide a strategy. Its versions stay, and saving under the name goes on with their numbers."""
         if self.get(name) is None:

@@ -14,6 +14,8 @@ from src.backtest.strategy_runs import load_symbols
 from src.core.bar_checks import usable_bars
 from src.core.definitions import DefinitionStore, StoredDefinition
 from src.core.errors import StrategyBacktestError
+from src.core.releases import ReleaseError
+from src.core.set_aside import SetAsideStore
 from src.strategy.building import check_draft, preview, save_draft
 from src.strategy.definition import RankedDefinition, components_schema
 
@@ -46,6 +48,12 @@ def add_define_arguments(parser: argparse.ArgumentParser) -> None:
     show.add_argument("name", metavar="NAME")
     delete = actions.add_parser("delete", help="Hide a strategy. Its versions, runs and releases stay")
     delete.add_argument("name", metavar="NAME")
+    aside = actions.add_parser("set-aside", help="Set the newest version aside, so that it cannot be promoted")
+    aside.add_argument("name", metavar="NAME")
+    aside.add_argument("--reason", required=True, help="Why, kept with the version")
+    aside.add_argument("--created-by", default="operator", help="Who asked for it (default: operator)")
+    back = actions.add_parser("take-back", help="Undo set-aside for the newest version")
+    back.add_argument("name", metavar="NAME")
 
 
 def add_preview_arguments(parser: argparse.ArgumentParser) -> None:
@@ -101,11 +109,15 @@ def _cmd_components(args: argparse.Namespace, config: SystemConfig) -> int:  # n
 
 
 def _cmd_define(args: argparse.Namespace, config: SystemConfig) -> int:
-    """Check, save, list, show or delete built strategies. Answers with one JSON object. 1 if it was refused."""
+    """Check, save, list, show, delete or set aside built strategies. Answers with one JSON object. 1 if refused."""
     actions = {"check": _check, "save": _save, "list": _list, "show": _show, "delete": _delete}
+    database = Path(config.storage.strategy_registry_db)
     try:
-        answer = actions[args.action](args, DefinitionStore(Path(config.storage.strategy_registry_db)))
-    except (ValueError, OSError, sqlite3.Error) as exc:
+        if args.action in ("set-aside", "take-back"):
+            answer = _decide(args, database)
+        else:
+            answer = actions[args.action](args, DefinitionStore(database))
+    except (ValueError, OSError, sqlite3.Error, ReleaseError) as exc:
         answer = _refused(str(exc))
     _write(answer)
     return 0 if answer["ok"] else 1
@@ -138,6 +150,19 @@ def _delete(args: argparse.Namespace, store: DefinitionStore) -> dict[str, Any]:
     if not store.delete(args.name):
         return _refused(f"there is no strategy {args.name}")
     return {"ok": True, "name": args.name}
+
+
+def _decide(args: argparse.Namespace, database: Path) -> dict[str, Any]:
+    """Set the newest version aside, or take that back (R74)."""
+    stored = DefinitionStore(database).get(args.name)
+    if stored is None:
+        return _refused(f"there is no strategy {args.name}")
+    decisions = SetAsideStore(database)
+    if args.action == "set-aside":
+        decisions.add(args.name, stored.version, args.reason, created_by=args.created_by)
+    else:
+        decisions.take_back(args.name, stored.version)
+    return {"ok": True, "name": args.name, "version": stored.version}
 
 
 def _checked(file: str) -> tuple[StrategyDraft | None, dict[str, Any]]:
