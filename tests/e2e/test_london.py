@@ -131,7 +131,7 @@ class _Trade:
     ids=lambda trade: trade.symbol,
 )
 def test_a_whole_london_trade(harness: Harness, trade: _Trade) -> None:
-    """Run at 07:15 on the close of the 24th, a day limit, the fill at 08:00, and the exit at the next auction."""
+    """Run at 07:15 on the close of the 24th, a day limit, the fill at 08:00, and the exit at the next open."""
     symbol, shares, opens, sells_at = trade.symbol, trade.shares, trade.opens, trade.sells_at
     plan = _Plan(shares, trade.stop, trade.goal)
     _add(harness, "uk", symbol, plan, trade.close)
@@ -159,7 +159,7 @@ def test_a_whole_london_trade(harness: Harness, trade: _Trade) -> None:
         harness.broker.add_history(symbol, [opens] * 60, TUESDAY)
         _london(harness, "2026-12-30T07:15:00")
         await atlas.until(lambda: len(harness.broker.sent) == 4, "the exit")
-        assert _sent(harness, 3) == [(symbol, "SELL", shares, "MTL", 0.0, "AUC")]
+        assert _sent(harness, 3) == [(symbol, "SELL", shares, "MKT", 0.0, "DAY")]
         _london(harness, "2026-12-30T08:00:00")
         harness.broker.open_market("LONDON", **{symbol: sells_at})
         await atlas.until(lambda: atlas.held("uk", symbol) == 0, "the exit's fill")
@@ -176,8 +176,8 @@ def test_a_whole_london_trade(harness: Harness, trade: _Trade) -> None:
     harness.assert_consistent()
 
 
-def test_the_rest_of_an_auction_exit_is_chased_after_five_minutes(harness: Harness) -> None:
-    """40 of 100 fill in the auction. The limit that IBKR leaves at 115 is replaced by one 1% lower, on a step."""
+def test_the_rest_of_an_exit_at_the_open_is_chased_after_five_minutes(harness: Harness) -> None:
+    """40 of 100 fill at the open. The rest of the market order is replaced by a limit 1% below 115, on a step."""
     plan = _Plan(100, 101.11, 123.45)
     _add(harness, "uk", "VUAG", plan, 112.25)
     _london(harness, "2026-12-29T07:15:00")
@@ -194,12 +194,12 @@ def test_the_rest_of_an_auction_exit_is_chased_after_five_minutes(harness: Harne
         harness.broker.add_history("VUAG", [113.0] * 60, TUESDAY)
         _london(harness, "2026-12-30T07:15:00")
         await atlas.until(lambda: len(harness.broker.sent) == 4, "the exit")
-        harness.broker.faults.auction_fills = 40
+        harness.broker.faults.market_order_fills = 40
         _london(harness, "2026-12-30T08:00:00")
         harness.broker.open_market("LONDON", VUAG=115.0)
-        await atlas.until(lambda: atlas.held("uk", "VUAG") == 60, "the part of the auction")
+        await atlas.until(lambda: atlas.held("uk", "VUAG") == 60, "the part that fills")
         await atlas.settle()
-        assert _working(harness) == [("VUAG", "SELL", 100, "LMT", 115.0, "DAY")]
+        assert _working(harness) == [("VUAG", "SELL", 100, "MKT", 0.0, "DAY")]
         _london(harness, "2026-12-30T08:05:00")
         await atlas.until(lambda: atlas.held("uk", "VUAG") == 0, "the rest")
         await atlas.stop()
@@ -487,7 +487,7 @@ def _basket(harness: Harness, plan: _Weights, closes: dict[str, float]) -> None:
         harness.broker.add_history(symbol, [close] * 60, XMAS if symbol in harness.broker.london else MONDAY)
 
 
-def test_a_london_universe_sells_at_the_auction_and_then_buys(harness: Harness) -> None:
+def test_a_london_universe_sells_at_the_open_and_then_buys(harness: Harness) -> None:
     plan = _Weights(VUAG=0.5, VUKE=0.4)
     _basket(harness, plan, {"VUAG": 112.25, "VUKE": 50.0})
     _london(harness, "2026-12-29T07:15:00")
@@ -513,7 +513,7 @@ def test_a_london_universe_sells_at_the_auction_and_then_buys(harness: Harness) 
         await atlas.until(lambda: len(harness.broker.sent) == 3, "the sell")
         await atlas.settle()
         # Equity is 99,998 pounds: 176 VUAG stay, and VUKE grows to 1,399.
-        assert _sent(harness, 2) == [("VUAG", "SELL", 269, "MTL", 0.0, "AUC")]
+        assert _sent(harness, 2) == [("VUAG", "SELL", 269, "MKT", 0.0, "DAY")]
         _london(harness, "2026-12-30T08:00:00")
         harness.broker.open_market("LONDON", VUAG=113.0, VUKE=50.0)
         await atlas.until(lambda: atlas.held("basket", "VUKE") == 1399, "the buy after the sell")

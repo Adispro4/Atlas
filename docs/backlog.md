@@ -77,6 +77,15 @@ Left out of that work:
 - [ ] **Backtests round prices to cents**, not to the steps of a London fund (`src/backtest/strategy_backtest.py` calls `to_tick()` and `derived_entry_price()` without steps). The difference is below one step, at most 0.02%. T3.
 - [ ] **In a backtest with both markets, London's day is complete before New York decides**, stops and targets of the whole London session included, although New York's run is during London's day. Each turn uses the exchange rate of the last session of its own market. T3.
 
+## Live prices for London (deferred by Adam, 31 December 2026)
+
+- [ ] **Subscribe to live LSE prices, then repeat the London paper tests.** Paper TWS leaves sells of London funds unfilled for minutes or hours (`docs/ibkr-market-data.md`). The missing subscription is the likely cause, not a proven one. **Until then, paper results of London strategies do not count as a fair test before live trading.**
+  1. Adam: subscribe to "LSE UK (L1)", [1.00 GBP a month](https://www.interactivebrokers.co.uk/en/pricing/research-news-marketdata.php) for private investors (price of 31 December 2026). Check in IBKR's Market Data Assistant that it covers CSPX, and share it with the paper account.
+  2. Repeat `python -m tools.london_open run` at a London open. Sells should fill within seconds. If they do not, the cause is another one.
+  3. A CSPX strategy through `live.py`: entry, and exit with a market order for the day sent before 08:00 (P3 of `docs/specs/london-etfs/spec.md`).
+  4. The kill switch with a London position, in London hours (P4).
+- [ ] **CSPX is paid in dollars.** Atlas does not convert cash, so buying it from pounds is a loan from IBKR with interest. Decide before live trading: convert by hand, or let Atlas do it.
+
 ## Deferred by Adam (29 December 2026)
 
 Agreed in principle, to be looked at again before live trading or the move to a server. Evidence: `docs/specs/dashboard/recommendations.md`.
