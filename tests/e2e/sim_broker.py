@@ -179,9 +179,9 @@ class SimBroker:
     past_pound_in_dollars: dict[date, float] = field(default_factory=dict)
     """The rate at the end of past days, where it was not the one of now."""
     position_currencies: dict[str, str] = field(default_factory=dict)
+    """Positions held on a listing in another currency than the USD one that Atlas finds."""
     converted: dict[str, float] = field(default_factory=dict)
     """Currencies that were converted into dollars. TWS lists them among the positions, as the pair with the dollar."""
-    """Positions held on a listing in another currency than the USD one that Atlas finds."""
 
     def __post_init__(self) -> None:
         self._lock = threading.RLock()

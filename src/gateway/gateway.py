@@ -93,11 +93,12 @@ __all__: list[str] = [
 ]
 
 _DOMAIN: dict[str, str] = {"domain": "[SYSTEM.CORE]"}
+"""Logging domain tag for gateway operations."""
+
 _ACCOUNT_VALUES = frozenset(
     {"NetLiquidation", "CashBalance", "AvailableFunds", "ExcessLiquidity", "InitMarginReq", "MaintMarginReq"}
 )
 """The figures of ``updateAccountValue`` that Atlas uses. IBKR sends about a hundred."""
-"""Logging domain tag for gateway operations."""
 
 _PAPER_ACCOUNT_PREFIXES: tuple[str, ...] = ("DU", "DF")
 """IBKR paper account numbers start like this, real ones do not."""
