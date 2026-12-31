@@ -535,6 +535,42 @@ A component is one entry in `components.py` with its fields, limits, help text a
 - **Commands.** `research.py ranges NAME`, `step search | walk-forward | check NAME`, `steps NAME`. `step search --estimate` runs one combination, and says how many there are and how long all take. All answer with JSON lines as `strategy-backtest` does, can be stopped, and exit with the same codes.
 - **Provider (R90).** A request has `provider`, `ibkr` by default. Searches, walk-forward and backtests may use another one, and then all symbols and none of the exchange rates come from it. The check refuses anything but `ibkr`.
 
+**Design of the other steps and the full cycle (task 11a).**
+
+*Where it is.* `src/backtest/step_base.py` holds what all steps share. `src/backtest/robustness.py` holds `costs`, `stress`, `monte_carlo` and `correlation`, `src/backtest/cycle.py` the full cycle. `src/core/resampling.py` draws the likely years, for Monte Carlo and later for the drift check of `live.py` (R73), so both use the same figures.
+
+*Each of the four begins at a saved run* of exactly today's form of the strategy (same fingerprint): the one given with `--run`, else the one that the newest finished check made, else the newest finished backtest to develop. Without one it refuses and says which command makes it. So before the check on unseen data a step only sees the days to develop. The step row has the provider and the first and last day of that run, and every result has its ID as `source_run`.
+
+| Step | What it does | Result |
+|---|---|---|
+| `costs` | Runs the strategy alone over the days of the source run, once with the usual costs and once with every commission, minimum, maximum and the slippage doubled. No run is saved, so it can never be promoted | `usual` and `doubled`, each `total_return`, `sharpe`, `max_drawdown`, `trades` |
+| `stress` | Runs it over each period of `stress_test.scenarios`, beginning without a position, with the earlier bars that it needs. `fail_action: ABANDON` means required | `periods`: `name`, `start`, `end`, `required`, `state`, `text`, and if tested `total_return`, `sharpe`, `max_drawdown`, `lowest_equity` (share of the start), `trades`, `holding_return`. Then `passed` and `reasons` from `stress_shortcomings()` |
+| `monte_carlo` | `likely_year()` over the unseen days if the source is a check, else over the days of the run | `days`, `unseen`, `falls` (`fall`, `chance` for 10, 20 and 30%), `fall_of_1_in_5`, `fall_of_1_in_100`, `return_worst_5`, `return_middle`, `return_best_5`, `chance_of_loss` |
+| `correlation` | Compares the unseen days with those of every other strategy whose newest check on IBKR's prices is finished. Copies of the same strategy are left out. It needs a check of its own | `score`, `others`: `strategy`, `version`, `trading`, `state`, `unit`, `count`, `correlation`, `score`, `high`, `better` |
+
+- **State of a stress period:** `tested`; `no_prices` if any traded or read symbol has no bars for the whole of it, or too few before it, with the symbol and its first day in `text`; `kept_aside` if it reaches into the days that are kept aside and this form has no finished check. It is never shortened.
+- **Correlation:** `state` is `measured`, `not_enough_days` (fewer than 20 shared days or weeks) or `no_variation` (one of the two did not move). Days if both trade in the same markets, else ISO weeks. `high` from `correlation.thresholds.redundancy_floor` (0.70) on, and then `better` names the one with the higher score. `trading` says whether the other one has a release that is not retired.
+- **Promotion** asks for the stress step only if a period is required (`promotion.py`, built).
+
+*Commands.* `research.py step costs | stress | monte-carlo | correlation NAME [--version N] [--run ID]`, and `step show ID`, which answers with everything saved of a step, the single tries of a search and the days of a walk-forward included (R104).
+
+*Full cycle.* `research.py cycle NAME [--version N] [--run ID] [--start DAY] [--ranges FILE] [--until STEP] [--one-step]` calls the same functions as the single commands, on IBKR's prices.
+
+1. With ranges: `search`. It goes on with the version that the search proposed. A flag ends the cycle.
+2. `backtest`, to develop. No closed trade ends the cycle. It comes after the search, so that only the proposed version counts as tested (R77).
+3. `walk-forward`. 4. `check`, and if it does not pass, the cycle ends. 5. `costs`, `stress`, `monte-carlo`, `correlation`. A required stress period that was not survived is said at the end.
+
+A step that is finished already for exactly this form, with today's costs and from the right source, is not run again. That is how a cycle goes on where it stopped. `--until check` stops after that step, `--one-step` after the first one that had to run. The events are those of the other commands: `started`, the events of the steps as notices, `progress` over all steps together, and at the end `finished`, `failed` or `stopped`. A requirement that was not met is a `finished` with the reasons in its text, because the cycle did its work.
+
+*Pages.*
+
+- `/strategies/{name}/steps`: all steps of the strategy, newest first, with version, days, state and one line of result, and a button for each step and the full cycle. The check, and a cycle that goes that far, ask for confirmation, because they use up the unseen days.
+- `/strategies/{name}/search`: the numbers of the version in words (`numbers_of()`), each with "try", from, to and step. Numbers can be tied together, so that they move as one. It shows the number of combinations at once, and the time after "Estimate". The same form can start the full cycle instead of the search.
+- `/steps/{id}`: one step. A search has the heat map of Sharpe over two ranges, a line for one range, and two pickers for more, with the proposed setting, the best one and the reasons for a flag, beside the table of all tries. Walk-forward has a table of its windows with the numbers chosen in each. The check has score, mark, reasons, and the link to its run.
+- The page of a run shows the result with doubled costs next to its figures if a `costs` step has it as `source_run`, else a button that starts the step (R87).
+
+*Older engines (R13).* Their commands say once, at the start, that they do not follow the rules of live trading and that their results cannot be promoted. The dashboard does not show their results.
+
 **Design of the comparison with holding (R80).** For the days of a result: the traded symbol bought with everything at the first open and held, or the symbols of a list in equal parts, in the currency of the switch, without costs, beside cash at `backtest.cash_rate_pct`. It is worked out from the stored prices by `src/backtest/holding.py` when a run is saved, and stored with it, so that a later change of prices does not alter it.
 
 - For each strategy: its traded symbols, not those that it only reads. For the whole portfolio: each strategy's weight in the holding of that strategy, and the rest as money without interest.

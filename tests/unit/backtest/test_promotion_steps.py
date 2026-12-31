@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import fields
 from datetime import UTC, date, datetime
 from typing import TYPE_CHECKING, Any
 
@@ -11,7 +12,9 @@ import time_machine
 from src.backtest.promotion import check_stages, promote
 from src.backtest.strategy_runs import StrategyRun
 from src.core import releases
+from src.core.config import StressTestConfig
 from src.core.releases import ReleaseError
+from src.core.research_store import NewStep
 from src.data.historical.metadata import MetadataIndex
 from src.strategy.ranges import Range
 from tests.unit.backtest.research_lab import DIP, START, Lab
@@ -24,6 +27,7 @@ if TYPE_CHECKING:
     from collections.abc import Iterator
     from pathlib import Path
 
+    from src.backtest.promotion import Stage
     from src.core.research_store import ResearchStep
 
 
@@ -177,6 +181,69 @@ def test_a_failed_check_is_no_way_in(lab: Lab) -> None:
 
     with pytest.raises(ReleaseError, match="did not make money after costs"):
         promote(lab.config(), run_id, "dip")
+
+
+# ── Stress periods that the config requires ─────────────────────────────
+
+
+REQUIRED = {"name": "Crash", "start": "2025-09-01", "end": "2025-10-31", "fail_action": "ABANDON"}
+SURVIVED = {
+    "name": "Crash",
+    "start": "2025-09-01",
+    "end": "2025-10-31",
+    "required": True,
+    "state": "tested",
+    "text": "",
+    "max_drawdown": -0.3,
+    "lowest_equity": 0.8,
+    "trades": 4,
+}
+
+
+def stress_stage(lab: Lab, run_id: str, scenario: dict[str, Any]) -> list[Stage]:
+    config = lab.config()
+    config = config.model_copy(update={"stress_test": StressTestConfig.model_validate({"scenarios": [scenario]})})
+    return [stage for stage in check_stages(config, run_id, "dip") if stage.name == "stress periods"]
+
+
+def test_stress_periods_only_count_if_one_is_required(lab: Lab) -> None:
+    walk(lab, start=START)
+    run_id = passed(check(lab))
+
+    assert stress_stage(lab, run_id, REQUIRED | {"fail_action": "ADVISORY"}) == []
+    [stage] = stress_stage(lab, run_id, REQUIRED)
+    assert not stage.passed
+    assert stage.text == "Crash is required and was not tested. Run `research.py step stress dip`."
+
+
+@pytest.mark.parametrize(
+    ("change", "problem"),
+    [
+        ({}, None),
+        ({"max_drawdown": -0.8, "lowest_equity": 0.3, "trades": 1}, None),
+        ({"max_drawdown": -0.81}, "it fell by 81%, and at most 80% is allowed"),
+        ({"lowest_equity": 0.29}, "its capital was down to 29%, and at least 30% must remain"),
+        ({"trades": 0}, "it closed 0 trades, and at least 1 are needed"),
+        ({"state": "no_prices", "text": "prices begin later"}, "could not be tested: prices begin later"),
+        ({"end": "2025-09-30"}, "was not tested"),
+    ],
+)
+def test_a_required_stress_period_must_be_survived(lab: Lab, change: dict[str, Any], problem: str | None) -> None:
+    walk(lab, start=START)
+    done = check(lab)
+    run_id = passed(done)
+    names = (field.name for field in fields(NewStep))
+    values = {name: getattr(done, name) for name in names} | {"step": "stress"}
+    step_id = lab.research.begin(NewStep(**values))
+    lab.research.finish(step_id, result={"periods": [SURVIVED | change]}, first_day=START, last_day=START)
+
+    [stage] = stress_stage(lab, run_id, REQUIRED)
+    assert stage.passed == (problem is None)
+    assert (problem or "every required period was survived") in stage.text
+
+    lab.backtest["default_slippage_bps"] = 9
+    [stage] = stress_stage(lab, run_id, REQUIRED)
+    assert "was not tested" in stage.text
 
 
 # ── A strategy written as code ───────────────────────────────────────────

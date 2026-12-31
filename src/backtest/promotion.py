@@ -15,7 +15,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from src.backtest.research_rules import mark_of
-from src.backtest.research_steps import evidence, flags_of, needs_search, same_costs, shortcomings
+from src.backtest.research_steps import evidence, flags_of, needs_search, same_costs, shortcomings, stress_shortcomings
 from src.backtest.strategy_runs import repeat_run
 from src.core.const import NAME_MAX_LENGTH, NAME_PATTERN
 from src.core.definitions import BUILT_FILES
@@ -32,6 +32,7 @@ from src.core.releases import (
     what_is_open,
 )
 from src.core.research_store import ResearchStore
+from src.data.historical.providers import IBKR
 from src.strategy.validation_gate import validate_strategy_source
 
 
@@ -178,7 +179,7 @@ def _stages(config: SystemConfig, run: _Run) -> list[Stage]:
         text = f"run {run.run_id} is {run.status}. Only a finished backtest counts"
         return [Stage("backtest", passed=False, value=run.status, mark="finished", text=text)]
     changed = changes_since(form, config)
-    foreign = sorted(symbol for symbol, provider in run.providers.items() if provider != "ibkr")
+    foreign = sorted(symbol for symbol, provider in run.providers.items() if provider != IBKR)
     problem = _problem_with_source(form)
     least = config.backtest.promotion_min_trades
     return [
@@ -251,7 +252,29 @@ def _research_stages(config: SystemConfig, run: _Run, form: TestedForm) -> list[
             mark=None,
             text=costs or "commissions and slippage are those of the steps",
         ),
+        *_stress_stage(config, store, form),
     ]
+
+
+def _stress_stage(config: SystemConfig, store: ResearchStore, form: TestedForm) -> list[Stage]:
+    """The stress periods that the config requires. No stage if it requires none, because they only inform then."""
+    if not any(scenario.fail_action == "ABANDON" for scenario in config.stress_test.scenarios):
+        return []
+    tested = next(
+        (
+            step.result
+            for step in store.steps(form.strategy)
+            if (step.step, step.status, step.provider) == ("stress", "finished", IBKR)
+            and step.fingerprint == form.fingerprint
+            and same_costs(step, config)
+        ),
+        None,
+    )
+    reasons = stress_shortcomings(tested, config)
+    if tested is None:
+        reasons.append(f"Run `research.py step stress {form.strategy}`.")
+    text = " ".join(reasons) or "every required period was survived"
+    return [Stage("stress periods", passed=not reasons, value=None, mark=None, text=text)]
 
 
 def _search_stage(config: SystemConfig, store: ResearchStore, run: _Run, form: TestedForm, found: Evidence) -> Stage:
