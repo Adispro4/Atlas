@@ -107,7 +107,7 @@ logging:
 notifications:
   telegram_bot_token_env_var: "TELEGRAM_BOT_TOKEN"
   telegram_chat_id: ""  # empty: TELEGRAM_CHAT_ID in .env
-  muted_events: []  # names of src/core/alerts.py
+  # muted_events stands in the portfolio file: names of src/core/alerts.py
 
 shutdown:
   mode: "full"  # pause | full

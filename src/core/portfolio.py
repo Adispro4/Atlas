@@ -3,8 +3,8 @@
 It holds what changes in daily use. All else stays in the hand-written config
 file, which names it in ``storage.portfolio_file``. ``with_portfolio()`` puts
 its values where the rest of Atlas reads them: ``execution.strategies``,
-``capital.strategy_weights``, ``drift.strategies`` and ``risk``. A setting that stands in both files
-is refused, because then nobody could tell which one counts.
+``capital.strategy_weights``, ``drift.strategies``, ``risk`` and ``notifications.muted_events``. A setting
+that stands in both files is refused, because then nobody could tell which one counts.
 """
 
 from __future__ import annotations
@@ -23,7 +23,15 @@ if TYPE_CHECKING:
     from collections.abc import Hashable
 
 
-__all__: list[str] = ["LIMITS", "DriftRule", "Portfolio", "PortfolioEntry", "read_portfolio", "with_portfolio"]
+__all__: list[str] = [
+    "LIMITS",
+    "DriftRule",
+    "Portfolio",
+    "PortfolioEntry",
+    "parse_portfolio",
+    "read_portfolio",
+    "with_portfolio",
+]
 
 LIMITS: tuple[str, ...] = (
     "initial_equity",
@@ -77,6 +85,8 @@ class Portfolio(BaseModel):
     strategies: dict[str, PortfolioEntry] = Field(default_factory=dict)
     """By name of the release. The first ones get what is left of a shared limit."""
     risk: dict[str, Any] = Field(default_factory=dict)
+    muted_events: list[str] | None = None
+    """Alerts that are not sent, by name. ``None``: the config file says it."""
 
     @field_validator("strategies", "risk", mode="before")
     @classmethod
@@ -114,11 +124,19 @@ class _NothingTwice(yaml.SafeLoader):  # type: ignore[misc]
 def read_portfolio(path: Path) -> Portfolio:
     """Read and check the portfolio file. Raises ``ConfigurationError``, which names the file and the fault."""
     try:
-        # A subclass of SafeLoader, so it builds only plain values.
-        raw = yaml.load(path.read_text(encoding="utf-8"), Loader=_NothingTwice)  # noqa: S506
-        return Portfolio.model_validate({} if raw is None else raw)
+        text = path.read_text(encoding="utf-8")
     except (OSError, UnicodeDecodeError) as exc:
         msg = f"cannot read the portfolio file {path}: {exc}"
+        raise ConfigurationError(msg) from exc
+    return parse_portfolio(text, path)
+
+
+def parse_portfolio(text: str, path: Path) -> Portfolio:
+    """The content of a portfolio file, which *path* names in an error. Raises ``ConfigurationError``."""
+    try:
+        # A subclass of SafeLoader, so it builds only plain values.
+        raw = yaml.load(text, Loader=_NothingTwice)  # noqa: S506
+        return Portfolio.model_validate({} if raw is None else raw)
     except yaml.YAMLError as exc:
         msg = f"the portfolio file {path} is not valid YAML: {' '.join(str(exc).split())}"
     except ValidationError as exc:
@@ -145,6 +163,8 @@ def with_portfolio(raw: dict[str, Any], portfolio: Portfolio | None = None) -> d
         "risk": dict(portfolio.risk),
         "drift": {"strategies": {name: entry.drift_rule for name, entry in portfolio.strategies.items()}},
     }
+    if portfolio.muted_events is not None:
+        added["notifications"] = {"muted_events": portfolio.muted_events}
     sections = {section: raw.get(section) or {} for section in added}
     if both := [f"{section}.{key}" for section, values in added.items() for key in values if key in sections[section]]:
         msg = (

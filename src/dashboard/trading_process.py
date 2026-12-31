@@ -30,6 +30,7 @@ from src.dashboard.store import RunState, account_state
 
 
 if TYPE_CHECKING:
+    from collections.abc import Iterable
     from zoneinfo import ZoneInfo
 
     from src.core.live_api import LiveState
@@ -44,6 +45,8 @@ _DOMAIN: dict[str, str] = {"domain": "[SYSTEM.CORE]"}
 
 _LIVE = Path(__file__).resolve().parents[2] / "live.py"
 
+_OPENS_NOTHING = frozenset({"paused", "isolated", "disabled", "refused", "no_strategy"})
+"""States of a strategy, as ``StrategyStatus`` names them, in which it cannot open a position."""
 _FRESH_SECONDS = 1.0
 """Several parts of a page ask at the same time."""
 _SILENT_AFTER = timedelta(seconds=10)
@@ -261,6 +264,24 @@ class TradingProcess:
             if any(strategy.name == name for strategy in view.live.strategies):
                 self.client.remove(name)
         return file.drop(name, stamp, who)
+
+    def not_paused(self, names: Iterable[str]) -> dict[str, str]:
+        """Those of *names* that may open positions now, each with a sentence (R31).
+
+        While Atlas is stopped nothing trades, and the next start pauses each
+        active strategy whose weight or limits changed. So none is in the way then.
+        """
+        names = list(names)
+        if not names:
+            return {}
+        view = self.look(fresh=True)
+        if view.running is False:
+            return {}
+        if view.live is None:
+            return dict.fromkeys(names, "the trading process does not answer, so nobody knows whether it is paused")
+        states = {status.name: status.state for status in view.live.strategies}
+        # One that is not listed was added after the start, so it does not trade yet.
+        return {name: "it is not paused" for name in names if name in states and states[name] not in _OPENS_NOTHING}
 
     # ── Parts of commands ────────────────────────────────────────────────
 

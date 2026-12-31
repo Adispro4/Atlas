@@ -112,8 +112,8 @@ logging:
 
 # Alerts by Telegram. The token of the bot and the chat ID stand in .env, as TELEGRAM_BOT_TOKEN and
 # TELEGRAM_CHAT_ID. Without them nothing is sent. "python live.py telegram" helps to set them up.
-notifications:
-  muted_events: []                            # such as [connection_back]. All names: src/core/alerts.py
+# Which alerts are not sent stands in the portfolio file (muted_events).
+notifications: {}
 
 # Graceful shutdown (SD-01 through SD-05)
 shutdown:

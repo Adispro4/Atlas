@@ -800,6 +800,22 @@ All pages of an account get a row of links at the top (`parts/account_links.html
 - **Pages:** `/trading/{mode}/incidents`: one line a day, "No findings" included (R54), the open ones first. A report with its findings, a note, "Solved", and "Save as text", which writes the file for Claude (R53): Markdown with the findings, the evidence and the versions, without account numbers or paths outside of the project. The Overview shows the number of open ones.
 - No message to Telegram of its own in this task: `live.py` and the watcher tell what is urgent, and a serious finding of the comparison sends one alert `incident`.
 
+**Design of the settings (task 28: R31, R32, R55, R65, R66, R99, R103).** The part that checks and writes is built (by Opus): `portfolio_change.py` compares two versions of the portfolio file and names the strategies that a change concerns. `PortfolioFile.save()` refuses while one of them may open positions, and a larger loss limit without its own confirmation. `TradingProcess.not_paused()` asks the running process. `before_last_change()` gives the version to go back to. `live.py` needs nothing new: its start pauses a strategy whose terms changed while it was active, a daily halt stays with its date, and a change of the starting equity moves the highest equity along.
+
+- **While Atlas is stopped** everything can be changed, because nothing trades. The next start then pauses each active strategy that a change concerns, and says so. The page says it before saving.
+- `muted_events` moved from the config file into the portfolio file, so that the dashboard can write it. It concerns no strategy.
+
+*Page* `/trading/{mode}/settings`, "Settings" in the row of links:
+
+- **Weights:** each strategy in the order of the file with its weight in percent, what its drift check does ("only tells you" or "acts by itself", optionally with a fall at which it pauses), its state, and buttons to move it up or down (R99, with the sentence what the order decides). The sum of the weights, and what is left.
+- **Limits:** the nine of `LIMITS` in groups: loss (starting equity, daily loss, kill switch), size (position, order amount, order shares, one symbol, foreign currency), price (2% limit). Each with its unit, what it does in one sentence, and how much of it is used now, as on the Risk page.
+- **Alerts:** each alert by its title with a switch. Those of `ALWAYS_SENT` are shown as always on.
+- Fields of strategies that are not paused are locked, and so are all limits while one strategy is not paused. The page names them, with one button "Pause them" that asks first. It uses the command that exists, for one after the other, and says which ones failed.
+- **"Check the changes"** opens a dialog: each change with old and new value; which strategies it concerns; for a lower weight whether the position is larger than the new weight allows, that nothing is sold, and that no entry follows until it is smaller (R65); a larger loss limit in amounts, and a box to tick; for the 2% limit the releases that open nothing afterwards until they are checked again (`why_no_entries()` with the new config against the old one), with the link to that check; and for a stopped Atlas which strategies start paused. "Save" sends the same values with the stamp of the file. Everything is checked again on saving.
+- After saving: "Changes wait for a restart" with "Apply", as on the trading page (R66), and the sentence that the strategies stay paused until they are resumed.
+- **Earlier changes:** the newest 20 with time, who and what. The newest one has "Undo", which opens the same dialog with the version before.
+- Without a portfolio file (dry run) the page says where the settings stand, and has no fields. Actions: `portfolio.change`, `portfolio.undo`, both with confirmation.
+
 **Design of the comparison with holding (R80).** For the days of a result: the traded symbol bought with everything at the first open and held, or the symbols of a list in equal parts, in the currency of the switch, without costs, beside cash at `backtest.cash_rate_pct`. It is worked out from the stored prices by `src/backtest/holding.py` when a run is saved, and stored with it, so that a later change of prices does not alter it.
 
 - For each strategy: its traded symbols, not those that it only reads. For the whole portfolio: each strategy's weight in the holding of that strategy, and the rest as money without interest.

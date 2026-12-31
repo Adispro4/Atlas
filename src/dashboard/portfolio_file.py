@@ -20,17 +20,19 @@ import yaml  # type: ignore[import-untyped]
 
 from src.core.errors import ConfigurationError
 from src.core.file_lock import FileLock, LockTimeoutError
-from src.core.portfolio import Portfolio, PortfolioEntry, read_portfolio
+from src.core.portfolio import Portfolio, PortfolioEntry, parse_portfolio, read_portfolio
 from src.core.releases import ReleaseError, ReleaseStore, what_is_open
 from src.dashboard.actions import ActionRefused
+from src.dashboard.portfolio_change import compare
 from src.dashboard.settings import check_account
 
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Iterator
+    from collections.abc import Callable, Iterable, Iterator, Mapping
     from pathlib import Path
 
-    from src.dashboard.own_db import OwnDatabase
+    from src.dashboard.own_db import ConfigChange, OwnDatabase
+    from src.dashboard.portfolio_change import PortfolioChange
     from src.dashboard.settings import Account
 
 
@@ -58,6 +60,7 @@ _HEADER = """\
 # If a limit has room for only some of the orders of a morning, the strategies further up get it first.
 """
 _RISK_HEADER = "\n# Amounts are in risk.base_currency of the config file\n"
+_MUTED_HEADER = "\n# Alerts that are not sent, such as [connection_back]. All names: src/core/alerts.py\n"
 _COMMENTS = {
     "initial_equity": "What Atlas trades with",
     "daily_loss_limit": "Nothing opens for the rest of the day after this loss",
@@ -143,6 +146,67 @@ class PortfolioFile:
         self._write(change, stamp, who, f"{name} was taken out")
         return f"{name} is no longer in the portfolio."
 
+    def save(
+        self,
+        after: Portfolio,
+        stamp: str,
+        who: str,
+        *,
+        not_paused: Callable[[Iterable[str]], Mapping[str, str]],
+        larger_loss_confirmed: bool = False,
+    ) -> str:
+        """Save other weights, limits, drift settings, muted alerts or another order for the same strategies.
+
+        *not_paused* gives those of some strategies that may trade now, with the
+        reason. If a change concerns one of them, it is refused (R31). A larger
+        loss limit needs *larger_loss_confirmed* (R32).
+        """
+
+        def change(before: Portfolio) -> Portfolio:
+            what = compare(before, after)
+            if what.added or what.removed:
+                msg = "Strategies are added and taken out on the trading page of the account."
+                raise ActionRefused(msg)
+            if not what.anything:
+                msg = "Nothing was changed."
+                raise ActionRefused(msg)
+            if what.larger_losses and not larger_loss_confirmed:
+                msg = "This allows a larger loss than before. Confirm that as well."
+                raise ActionRefused(msg)
+            # Asked last, so that as little time as possible passes until the file is written.
+            if trading := not_paused(what.affected):
+                raise ActionRefused(" ".join(f"{name}: {_sentence(why)}" for name, why in trading.items()))
+            return after
+
+        self._write(change, stamp, who, lambda before: _change_words(compare(before, after)))
+        return "The change is saved. It counts from the next start of Atlas."
+
+    def last_change(self) -> ConfigChange | None:
+        """The change that ``undo`` can take back: the newest one, if the file is still as it left it."""
+        path = self._known_path()
+        newest = next(iter(self._database.config_changes(path, limit=1)), None)
+        if newest is None or newest.after != path.read_text(encoding="utf-8"):
+            return None
+        return newest
+
+    def before_last_change(self) -> tuple[ConfigChange, Portfolio]:
+        """The newest change and the version before it. Raises ``ActionRefused`` if it cannot be undone here."""
+        try:
+            last = self.last_change()
+            if last is None:
+                msg = "There is no change that can be undone, or the file was edited by hand since."
+                raise ActionRefused(msg)
+            before, after = (parse_portfolio(text, self._known_path()) for text in (last.before, last.after))
+        except (ConfigurationError, OSError, sqlite3.Error) as exc:
+            msg = f"The last change cannot be undone. {_sentence(str(exc))}"
+            raise ActionRefused(msg) from exc
+        if before.strategies.keys() != after.strategies.keys():
+            msg = (
+                "The last change added a strategy or took one out. Do the opposite on the trading page of the account."
+            )
+            raise ActionRefused(msg)
+        return last, before
+
     # ── Checks ───────────────────────────────────────────────────────────
 
     def _check_release(self, name: str) -> None:
@@ -181,7 +245,13 @@ class PortfolioFile:
             raise ConfigurationError(msg)
         return path
 
-    def _write(self, change: Callable[[Portfolio], Portfolio], stamp: str, who: str, what: str) -> None:
+    def _write(
+        self,
+        change: Callable[[Portfolio], Portfolio],
+        stamp: str,
+        who: str,
+        what: str | Callable[[Portfolio], str],
+    ) -> None:
         """Replace the file as a whole. *stamp* is the version that the page showed, which must still be there."""
         try:
             path = self._known_path()
@@ -190,13 +260,15 @@ class PortfolioFile:
                     msg = "The portfolio file has changed since this page was loaded. Look at it again and repeat."
                     raise ActionRefused(msg)
                 before = path.read_text(encoding="utf-8")
-                after = change(read_portfolio(path))
+                now = read_portfolio(path)
+                after = change(now)
                 check_account(self._account.config_path, after)
+                words = what if isinstance(what, str) else what(now)
                 text = to_text(after, self._account.mode)
-                with self._database.config_change(who=who, file=path, what=what, before=before, after=text):
+                with self._database.config_change(who=who, file=path, what=words, before=before, after=text):
                     _replace(path, text, after)
         except sqlite3.Error as exc:
-            logger.exception("A change of the portfolio file could not be recorded: %s", what, extra=_DOMAIN)
+            logger.exception("A change of the portfolio file could not be recorded", extra=_DOMAIN)
             msg = f"The portfolio file stays as it was, because the change could not be recorded. {_sentence(str(exc))}"
             raise ActionRefused(msg) from exc
         except (ConfigurationError, OSError) as exc:
@@ -213,6 +285,8 @@ def to_text(portfolio: Portfolio, mode: str) -> str:
         setting = "  " + _yaml({name: value}).rstrip("\n")
         comment = _COMMENTS.get(name)
         lines.append(f"{setting:<{_COMMENT_COLUMN}}# {comment}\n" if comment else f"{setting}\n")
+    if portfolio.muted_events is not None:
+        lines += [_MUTED_HEADER, yaml.safe_dump({"muted_events": portfolio.muted_events}, default_flow_style=None)]
     return "".join(lines)
 
 
@@ -256,6 +330,27 @@ def _drift_words(entry: PortfolioEntry) -> tuple[str, str]:
         return "acts by itself", f"{sentence}."
     fall = f"{entry.pause_at_fall_pct:g}%"
     return f"acts by itself, pauses at {fall}", f"{sentence}, or already at a fall of {fall}."
+
+
+def _change_words(change: PortfolioChange) -> str:
+    """The change for the record, with the old and new values."""
+    words = []
+    for name, (old, new) in change.entries.items():
+        if old.weight != new.weight:
+            words.append(f"{name}: weight {old.weight:.4g} to {new.weight:.4g}")
+        rules = [_drift_words(entry)[0] or "only tells you" for entry in (old, new)]
+        if rules[0] != rules[1]:
+            words.append(f"{name}: drift check from '{rules[0]}' to '{rules[1]}'")
+    words += [f"{limit}: {_value(old)} to {_value(new)}" for limit, (old, new) in change.limits.items()]
+    if change.reordered:
+        words.append("another order of the strategies")
+    if change.muted:
+        words.append("other alerts switched off")
+    return ", ".join(words)
+
+
+def _value(value: object) -> str:
+    return "no limit" if value is None else f"{value}"
 
 
 def _stamp(path: Path) -> str:
