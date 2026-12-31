@@ -205,6 +205,8 @@ def test_what_will_trade_in_words(folder: Folder) -> None:
     assert found["conditions"] is None
     assert {one["text"] for one in found["settings"]} == {
         "Worst entry price against the last close",
+        "Worst price of an entry that waits for a level, against that level",
+        "Set aside for a gap if such an entry has no worst price",
         "Largest daily move of a price before it is not believed",
         "Day of the weekly decision",
     }
