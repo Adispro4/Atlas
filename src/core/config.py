@@ -10,6 +10,7 @@ import math
 import os
 import re
 import sys
+from decimal import Decimal
 from pathlib import Path
 from typing import Annotated, Any, ClassVar, Literal
 
@@ -21,6 +22,7 @@ from src.core.const import RANKING_MAX_LOOKBACK, RANKING_VALID_LOOKBACK_KEYS, RA
 from src.core.contracts import EquityContract
 from src.core.errors import ConfigurationError
 from src.core.markets import LONDON, MARKETS, US, Market
+from src.core.portfolio import with_portfolio
 
 
 __all__: list[str] = [
@@ -132,6 +134,8 @@ class StorageConfig(BaseModel):
     live_state_db: str = "./data/live_state.sqlite"
     audit_db: str = "./data/audit.sqlite"
     log_dir: str = "./logs"
+    portfolio_file: str | None = None
+    """Holds the strategies, their weights and the limits, see ``src/core/portfolio.py``. ``None``: this file does."""
     heartbeat_interval_sec: int = Field(default=30, ge=5, le=300)
     max_backup_count: int = Field(default=5, ge=1)
 
@@ -257,7 +261,8 @@ class CapitalConfig(BaseModel):
     @model_validator(mode="after")
     def _validate_weights_sum(self) -> "CapitalConfig":
         total = sum(self.strategy_weights.values())
-        if total > 1.0:
+        # In binary, weights that add up to exactly 1 can come to a little more.
+        if total > 1.0 and sum(Decimal(str(weight)) for weight in self.strategy_weights.values()) > 1:
             raise ValueError(f"strategy_weights sum ({total:.4f}) exceeds 1.0")
         return self
 
@@ -1413,9 +1418,9 @@ def load_and_validate_config(config_path: Path) -> SystemConfig:
     if raw is None:
         raw = {}
 
-    # Resolve ${ENV_VAR} placeholders
+    # Resolve ${ENV_VAR} placeholders, and add the strategies and limits of the portfolio file
     try:
-        resolved = _resolve_env_vars(raw)
+        resolved = with_portfolio(_resolve_env_vars(raw))
     except ConfigurationError as exc:
         logger.critical(
             "[SYSTEM.CORE] Configuration validation FAILED: %s",

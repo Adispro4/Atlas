@@ -1,0 +1,23 @@
+# Portfolio of the live account: what trades, with how much, and the limits.
+# Copy it to config/portfolio_live.yaml, which config_live.yaml names.
+# The dashboard will write this file. Until then, edit it by hand while Atlas is stopped.
+# A strategy whose weight or limits changed while it was not paused starts paused, with an alert.
+# Nothing in here may also stand in config_live.yaml.
+
+# Names of releases, made with "research.py promote" from a backtest that was good enough, such as
+#   trend_ko: {weight: 0.10}     # share of the equity that it works with, all together at most 1
+# If a limit has room for only some of the orders of a morning, the strategies further up get it first.
+strategies: {}
+
+# Amounts are in risk.base_currency of config_live.yaml
+risk:
+  initial_equity: 78000                 # What Atlas trades with
+  daily_loss_limit: 7800
+  kill_switch_max_drawdown_pct: 5.0
+  max_position_size: 39000
+  per_strategy_max_notional: 19500      # Largest amount of one order
+  per_strategy_max_contracts: 100       # Most shares in one order
+  concentration_limit_pct: 30.0         # Most in one symbol, as % of the equity, all strategies together
+  max_currency_exposure_pct: null       # Limit per foreign currency, as % of equity. null: shown, not limited
+  entry_collar_pct: 2.0                 # Orders before the open: worst entry price relative to the last close (%).
+                                        # Part of each release, so a change needs "research.py recheck"

@@ -7,6 +7,7 @@ and a clock. ``run()`` is one Atlas process. Call it again to restart Atlas.
 from __future__ import annotations
 
 import asyncio
+import copy
 import shutil
 import socket
 import sqlite3
@@ -22,6 +23,7 @@ from ibapi.order import Order
 
 from src.core import waiting
 from src.core.config import load_and_validate_config
+from src.core.portfolio import LIMITS, with_portfolio
 from src.core.releases import (
     Release,
     ReleaseError,
@@ -263,7 +265,12 @@ class Workspace:
         self._tested: dict[str, _Tested] = {}
         self.closing_rules: dict[str, Callable[[Any, PositionView], str | None]] = {}
         self.atlas = Atlas()
-        self.config: dict[str, Any] = yaml.safe_load((repo_root / REPO_CONFIG).read_text(encoding="utf-8"))
+        shipped = yaml.safe_load((repo_root / REPO_CONFIG).read_text(encoding="utf-8"))
+        shipped["storage"]["portfolio_file"] = str(repo_root / shipped["storage"]["portfolio_file"])
+        self.config: dict[str, Any] = with_portfolio(shipped)
+        del self.config["storage"]["portfolio_file"]
+        self.portfolio_apart = False
+        """Whether ``write_config()`` puts the strategies and limits into a portfolio file."""
         self.config["storage"]["historical_data_path"] = str(folder / "historical")
         self.config["capital"]["strategy_weights"] = {}
         self.config["risk"] |= AMOUNTS
@@ -316,8 +323,18 @@ class Workspace:
 
     def write_config(self) -> tuple[SystemConfig, Path]:
         """Write and load the configuration as it is now."""
-        path = self.folder / "config.yaml"
-        path.write_text(yaml.safe_dump(self.config), encoding="utf-8")
+        path, config = self.folder / "config.yaml", copy.deepcopy(self.config)
+        if self.portfolio_apart:
+            weights = config["capital"].pop("strategy_weights")
+            names = config["execution"].pop("strategies")
+            portfolio = {
+                "strategies": {name: {"weight": weights[name]} for name in names},
+                "risk": {limit: config["risk"].pop(limit) for limit in LIMITS if limit in config["risk"]},
+            }
+            config["storage"]["portfolio_file"] = str(self.folder / "portfolio.yaml")
+            text = yaml.safe_dump(portfolio, sort_keys=False)
+            (self.folder / "portfolio.yaml").write_text(text, encoding="utf-8")
+        path.write_text(yaml.safe_dump(config), encoding="utf-8")
         return load_and_validate_config(path), path
 
     def releases(self) -> ReleaseStore:

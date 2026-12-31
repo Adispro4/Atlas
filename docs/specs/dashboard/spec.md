@@ -625,10 +625,19 @@ strategies:
   trend_ko:                               # name of a release
     weight: 0.10
     drift_action: alert                   # or automatic. Everything else about it is in its release
-risk: {daily_loss_limit: 2000}             # in GBP. Today daily_loss_limit_usd, renamed with the London work
+risk: {daily_loss_limit: 2000}             # in GBP
 ```
 
 It is merged into `SystemConfig` at load, so the code behind it keeps reading `execution.*`, `capital.*` and `risk.*`.
+
+**As built in task 15:**
+
+- `src/core/portfolio.py` reads and checks it, for `live.py`, `research.py` and the dashboard. `storage.portfolio_file` names it. Without that setting all stays in the config file, which the tests and the dry run use. `drift_action` comes with task 19a, because no code reads it before.
+- `config/portfolio_paper.yaml` is in the repository, with the limits that stood in `config.yaml`. The live one is a template.
+- Limits that it may hold: the equity to start with, daily loss, kill switch level, largest position, amount and shares of one order, share of one symbol, foreign currency, and the 2% entry limit. The last one is part of releases: after a change they open nothing until `recheck`, and the page has to name them before it is saved (R55, tasks 17 and 28).
+- `live_state.sqlite` version 5 remembers for each strategy the weight and limits of its last start. A strategy that a normal shutdown or a crash left active is paused if they changed. One that Adam or a fault had stopped takes them over.
+- Limits are shared by strategies on the same symbol, and by all of a market if there is a limit on foreign currencies. Such strategies now wait for those further up in the file, until two minutes before the deadline. Before, universe strategies and late bars could overtake. The backtest went through single-symbol strategies first and now keeps the order of its list.
+- Buys that wait for the money from sells follow after the open, as soon as each strategy's sells have filled. The order of the file does not hold for them.
 
 **`strategy_registry.sqlite`:** built strategies with all their versions (`strategy_definitions`), next to the runs and releases made from them. **`dashboard.sqlite`:** `wishes` (R61), `jobs`, `promotions`, `config_changes`, `actions`, `incidents`, `drift_answers`, `reference_runs`. Nothing that trades reads it.
 
@@ -687,7 +696,7 @@ It is merged into `SystemConfig` at load, so the code behind it keeps reading `e
 
 **Stage 2: promotion to paper** (after the strategy backtest, stage 3)
 
-- [ ] 15. `[opus]` Portfolio file, its merge into the config, the check at start for changes without a pause, and the order of strategies. R30, R55, R66, R99
+- [x] 15. `[opus]` Portfolio file, its merge into the config, the check at start for changes without a pause, and the order of strategies. R30, R55, R66, R99
 - [ ] 16. `[opus]` API of `live.py`: token, state, connection, pause, resume, remove, stop, start again after errors. R28, R29, R41, R65, R97, R98, R100
 - [ ] 16a. `[opus]` Check at each start, after a reconnection and while running, all handled alike: pause after a difference, positions without a strategy, unknown prices, result in the API and on the page. R91
 - [ ] 17. `[opus]` Promote page, recheck, start and stop of paper trading, kill switch button. R15 to R27, R33

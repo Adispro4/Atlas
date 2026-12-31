@@ -28,6 +28,7 @@ STATE_TABLES = {
     "session_state",
     "strategy_positions",
     "strategy_state",
+    "strategy_terms",
     "strategy_trades",
 }
 AUDIT_TABLES = {

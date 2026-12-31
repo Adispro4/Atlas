@@ -457,7 +457,7 @@ def test_backtest_and_live_make_the_same_trades(harness: Harness, seed: int) -> 
     assert _shares_by_reason(backtest) == _shares_by_reason(live)
 
     # The scenario is worth something only if it covers the cases that matter.
-    reasons = {record.reason for record in result.signals}
+    reasons = {record.reason and record.reason.split(", already used by ")[0] for record in result.signals}
     assert {"concentration_limit", "price_cap_exceeded", "insufficient_capital"} <= reasons
     assert [(finding.symbol, finding.kind) for finding in result.findings] == [(JUMP[0], "jump"), (GAP[0], "missing")]
     skipped = [record.strategy for record in result.signals if "daily bars to check" in str(record.reason)]
@@ -484,7 +484,8 @@ def test_backtest_and_live_agree_with_a_limit_on_one_currency(harness: Harness) 
         for part in ("signals", "fills", "positions", "equity"):
             tested, traded = _of_day(getattr(backtest, part), day), _of_day(getattr(live, part), day)
             assert tested == traded, f"{part} on {day}\nbacktest: {tested}\nlive:     {traded}"
-    assert "currency_exposure_limit" in {record.reason for record in result.signals}
+    refused = {record.reason for record in result.signals if str(record.reason).startswith("currency_exposure_limit")}
+    assert "currency_exposure_limit, already used by swing, trend" in refused
     assert result.trades, "the limit does not stop everything"
 
 
@@ -505,7 +506,7 @@ def _check_replays(harness: Harness, market: Market, live: Records) -> None:
             traded = [record for record in live.signals if record[1] == name and record[0] >= past.start]
             for day in market.days[market.days.index(past.start) :]:
                 same = _of_day(replayed.signals, day), _of_day(traded, day)
-                if name not in ALONE and any(reason == "concentration_limit" for *_, reason, _ in same[1]):
+                if name not in ALONE and any("already used by" in str(reason) for *_, reason, _ in same[1]):
                     break
                 days += 1
                 assert same[0] == same[1], f"{name} from {past.start}, signals of {day}"

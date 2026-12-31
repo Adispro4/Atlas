@@ -100,6 +100,28 @@ def test_values_of_a_wrong_config_are_not_repeated(workspace: Path) -> None:
     assert "a-secret-token" not in str(raised.value)
 
 
+def test_the_portfolio_file_counts_as_part_of_the_config(workspace: Path) -> None:
+    portfolio = workspace / "config" / "portfolio.yaml"
+    portfolio.write_text("strategies: {ant: {weight: 0.2}}\nrisk: {daily_loss_limit: 77}\n", encoding="utf-8")
+    write_yaml(
+        workspace / "config" / "config.yaml", account_config("paper", 8421, portfolio_file="./config/portfolio.yaml")
+    )
+    settings = load_settings(_dashboard(workspace))
+    assert settings.accounts[0].portfolio_file == portfolio
+    assert settings.research.capital.strategy_weights == {"ant": 0.2}
+    assert settings.research.risk.daily_loss_limit == 77
+
+    write_yaml(
+        workspace / "config" / "second.yaml", account_config("live", 8422, portfolio_file="config/portfolio.yaml")
+    )
+    with pytest.raises(ConfigurationError, match="same portfolio file"):
+        load_settings(_dashboard(workspace, accounts=["config/config.yaml", "config/second.yaml"]))
+
+    portfolio.write_text("strategies: {ant: {weight: 2}}\n", encoding="utf-8")
+    with pytest.raises(ConfigurationError, match=r"portfolio\.yaml is not valid\. strategies\.ant\.weight"):
+        load_settings(_dashboard(workspace))
+
+
 @pytest.mark.parametrize("missing", ["config/nothing.yaml", "config"])
 def test_missing_config_file(workspace: Path, missing: str) -> None:
     with pytest.raises(ConfigurationError, match="Cannot read"):

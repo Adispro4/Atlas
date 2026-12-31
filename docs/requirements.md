@@ -37,6 +37,7 @@ storage:
   live_state_db: "./data/live_state.sqlite"
   audit_db: "./data/audit.sqlite"
   log_dir: "./logs"
+  portfolio_file: null  # Holds the strategies, weights and limits, see below. null: they stand in this file
 
 risk:
   base_currency: "GBP"  # GBP | USD: the base currency of the IBKR account
@@ -171,6 +172,21 @@ ranking:
     vol_adj_return_period: 14
   strategy_priority: []
 ```
+
+### Portfolio file
+
+`storage.portfolio_file` names a second file with what changes in daily use (`src/core/portfolio.py`). `config.yaml` uses `config/portfolio_paper.yaml`, the live template `config/portfolio_live.yaml`. The dashboard will write it.
+
+```yaml
+strategies:                # names of releases. Those further up get what is left of a shared limit first
+  trend_ko: {weight: 0.10}
+risk: {daily_loss_limit: 7800}
+```
+
+- It becomes `execution.strategies`, `capital.strategy_weights` and `risk` at load. Nothing else is allowed in it.
+- `risk` may hold `initial_equity`, `daily_loss_limit`, `kill_switch_max_drawdown_pct`, `max_position_size`, `per_strategy_max_notional`, `per_strategy_max_contracts`, `concentration_limit_pct`, `max_currency_exposure_pct` and `entry_collar_pct`.
+- IF a setting stands in both files, or a name stands in it twice, THEN nothing starts, with a message that names it.
+- IF `live.py` starts and the weight or one of these limits changed for a strategy that was not paused, THEN it pauses that strategy and sends an alert (`strategy_terms` in `live_state.sqlite` holds the values of the last start).
 
 ---
 

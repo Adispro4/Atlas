@@ -220,6 +220,7 @@ async def _run_gateway(config: SystemConfig, config_path: Path) -> None:  # noqa
     from src.execution.orchestration.release_loader import load_releases
     from src.execution.orchestration.run_window import hold_run_windows
     from src.execution.orchestration.schedule import MorningSchedule
+    from src.execution.orchestration.turns import MorningTurns
     from src.execution.orders.broker_events import BrokerEventProcessor
     from src.execution.orders.execution import ExecutionManager, VirtualLedger
     from src.execution.orders.price_steps import PriceRules
@@ -234,6 +235,7 @@ async def _run_gateway(config: SystemConfig, config_path: Path) -> None:  # noqa
     )
     from src.execution.orders.trading_hours import TradingHours
     from src.execution.shutdown import ShutdownManager
+    from src.execution.state.changed_terms import pause_after_changes
     from src.execution.state.history import EquityRecorder, TradingTerms, report_failure
     from src.execution.state.rate_history import complete_trades
     from src.execution.state.reconciliation import BootReconciler, ReconciliationResult
@@ -316,6 +318,8 @@ async def _run_gateway(config: SystemConfig, config_path: Path) -> None:  # noqa
             # Rehydrate positions from live_state.sqlite (Feature 4.5)
             loaded = state_persistence.rehydrate_positions(ledger)
             logger.info("Rehydrated %d positions from state DB", loaded, extra=_DOMAIN)
+
+            await pause_after_changes(state_persistence, config, releases.trading, context.notifier)
 
             # ── Feature 4.6: Boot reconciliation gate ────────────────
             kill_switch_event = asyncio.Event()
@@ -535,6 +539,7 @@ async def _run_gateway(config: SystemConfig, config_path: Path) -> None:  # noqa
             api_server = uvicorn.Server(api_config)
 
             # ── Feature 8.2: Universe Rebalance Scheduler + EOD Refresh ──
+            turns = MorningTurns(releases.trading, config)
             universe_schedulers = [
                 UniverseRebalanceScheduler(
                     context=context,
@@ -553,6 +558,7 @@ async def _run_gateway(config: SystemConfig, config_path: Path) -> None:  # noqa
                     checker=bar_checker,
                     releases=releases.trading,
                     notifier=context.notifier,
+                    turns=turns,
                 )
                 for schedule in schedules.values()
             ]
@@ -575,6 +581,7 @@ async def _run_gateway(config: SystemConfig, config_path: Path) -> None:  # noqa
                 ledger=ledger,
                 checker=bar_checker,
                 notifier=context.notifier,
+                turns=turns,
             )
             dispatcher = StrategyDispatcher(
                 daily_runner=daily_runner,

@@ -377,7 +377,7 @@ discovered → validated → backtested → promoted → active → paused → d
 ### Releases
 - Live trading runs releases only. A release is a copy of the strategy's code, parameters, symbols, schedule and settings as they were in the backtest, saved by `research.py promote` in `strategy_releases` (`src/core/releases.py`).
 - `promote` takes only the run that a passed check on unseen data made. The check, its walk-forward and, if numbers were ever tried over ranges, its search must have tested exactly this form with today's costs (`src/backtest/promotion.py`). No option skips a step. Tests that begin after them use `tests/passed_steps.py`.
-- `execution.strategies` lists release names. `live.py` does not start if `instruments`, `universe_strategies` or `strategy_dispatch_modes` are set in the file, because the release decides them.
+- The portfolio file of the account (`config/portfolio_paper.yaml`, `src/core/portfolio.py`) lists release names and weights. It becomes `execution.strategies` and `capital.strategy_weights`. `live.py` does not start if `instruments`, `universe_strategies` or `strategy_dispatch_modes` are set in the file, because the release decides them.
 - IF a release is missing, damaged, paper-only in live mode, or fails the validation gate, THEN that strategy does not trade, with a CRITICAL alert. The others do.
 - IF shared code or a setting that affects trades changed since the backtest, THEN the strategy only closes until `research.py recheck` finds the same trades, or it is promoted again. Both take effect at the next start.
 - Signals, orders and trades carry the `release_id`.

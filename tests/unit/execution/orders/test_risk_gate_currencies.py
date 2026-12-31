@@ -174,7 +174,8 @@ def test_gate_6_boundary_in_the_base_currency() -> None:
     passed = _evaluate(_gate(rates, equity="1867"), virtual_ledger=ledger, working_orders=working)
     refused = _evaluate(_gate(rates, equity="1866"), virtual_ledger=ledger, working_orders=working)
     assert passed.outcome == "accepted"
-    assert (refused.outcome, refused.gate_number, refused.rejection_reason) == ("rejected", 6, "concentration_limit")
+    assert (refused.outcome, refused.gate_number) == ("rejected", 6)
+    assert refused.rejection_reason == "concentration_limit, already used by other"
 
 
 def test_gate_7_asks_for_order_and_working_orders_in_the_base_currency() -> None:
@@ -252,12 +253,12 @@ def _limited(pct: float, equity: str | None = "10000") -> tuple[RiskGate, LiveRa
     return _gate(rates, config=config, equity=equity), rates
 
 
-def _expect(result: GateResult, refused: bool) -> None:
+def _expect(result: GateResult, refused: bool, users: str = "") -> None:
     if refused:
         assert (result.outcome, result.gate_number, result.rejection_reason) == (
             "rejected",
             6,
-            "currency_exposure_limit",
+            f"currency_exposure_limit{users}",
         )
     else:
         assert result.outcome == "accepted"
@@ -325,8 +326,9 @@ def test_a_short_entry_may_lower_the_net_exposure_but_not_turn_it_beyond_the_lim
 def test_working_entries_in_the_same_currency_count(limit: float, refused: bool) -> None:
     """10 working MSFT are 800 pounds and the order 400. The working VUKE are pounds."""
     gate, rates = _limited(limit)
-    working = [_order("MSFT", strategy="other"), _order("VUKE", strategy="other")]
-    _expect(_evaluate(gate, virtual_ledger=VirtualLedger(rates), working_orders=working), refused)
+    working = [_order("MSFT", strategy="other"), _order("VUKE", strategy="pounds")]
+    result = _evaluate(gate, virtual_ledger=VirtualLedger(rates), working_orders=working)
+    _expect(result, refused, ", already used by other")
 
 
 def test_the_currency_limit_needs_the_equity() -> None:
@@ -394,6 +396,29 @@ def test_a_second_fund_is_refused_while_an_entry_into_the_first_works() -> None:
     gate, rates = _group_gate()
     result = _evaluate(gate, symbol="VUAG", virtual_ledger=VirtualLedger(rates), working_orders=[_order("CSPX")])
     assert result.rejection_reason == "other_fund_of_the_group"
+
+
+def test_a_refused_second_fund_names_the_strategy_with_the_first() -> None:
+    gate, rates = _group_gate()
+    orders = [_order("CSPX", strategy="other")]
+    result = _evaluate(gate, symbol="VUAG", virtual_ledger=VirtualLedger(rates), working_orders=orders)
+    assert result.rejection_reason == "other_fund_of_the_group, already used by other"
+
+
+def test_the_other_side_of_a_currency_does_not_use_its_limit_up() -> None:
+    """The short position makes room, so only the long one is named."""
+    gate, rates = _limited(5.0)
+    ledger = VirtualLedger(rates)
+    for number, (name, symbol, shares) in enumerate((("long", "VUAG", 20), ("short", "AAPL", -10)), start=1):
+        ledger.on_fill(
+            strategy_name=name,
+            symbol=symbol,
+            fill_qty=Decimal(shares),
+            fill_price=Decimal(100),
+            perm_id=number,
+            timestamp=datetime.now(UTC),
+        )
+    _expect(_evaluate(gate, symbol="MSFT", virtual_ledger=ledger), True, ", already used by long")
 
 
 @pytest.mark.parametrize(

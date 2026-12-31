@@ -555,12 +555,20 @@ def test_above_the_currency_limit_entries_are_refused_and_exits_pass(harness: Ha
     """250 shares are 20% of equity, bought before a limit of 5% was set."""
     _in_session(harness)
 
+    def to(atlas: Atlas, state: str) -> None:
+        """Pause or resume, as the operator does around a change of limits."""
+        assert atlas.shutdown_manager is not None
+        atlas.shutdown_manager._state_persistence.transition_state("trend", state, reason="operator")
+
     async def buy(atlas: Atlas) -> None:
         await _buy(harness, atlas, 250)
+        to(atlas, "paused")
         await atlas.stop()
 
     async def limited(atlas: Atlas) -> None:
         await atlas.started()
+        assert (await atlas.want(10, "MSFT")).rejection_reason == "the strategy is paused"
+        to(atlas, "active")
         assert (await atlas.want(10, "MSFT")).rejection_reason == "currency_exposure_limit"
         assert (await atlas.want(260)).rejection_reason == "currency_exposure_limit", "adding is an entry"
         assert (await atlas.want(100)).status == "submitted", "a reduction passes"

@@ -29,31 +29,22 @@ storage:
   live_state_db: "./data/live/live_state.sqlite"
   audit_db: "./data/live/audit.sqlite"
   log_dir: "./logs"
+  portfolio_file: "./config/portfolio_live.yaml"   # Strategies, their weights, and the limits of this account
 
 # Risk management thresholds
 risk:
-  kill_switch_max_drawdown_pct: 5.0
   drawdown_reference: "high_water_mark"       # Global kill switch reference (KS-04)
   daily_drawdown_reference: "session_start"   # Daily circuit breaker reference
-  base_currency: "GBP"                        # Base currency of the IBKR account. All amounts below are in it
-  initial_equity: 78000                       # What Atlas trades with
-  max_position_size: 39000
-  daily_loss_limit: 7800
-  per_strategy_max_notional: 19500
-  per_strategy_max_contracts: 100
-  concentration_limit_pct: 30.0
-  max_currency_exposure_pct: null             # Limit per foreign currency, as % of equity. null: shown, not limited
+  base_currency: "GBP"                        # Base currency of the IBKR account. All amounts are in it
   margin_excess_liquidity_floor: 3900
   gap_scenario_action: "flatten_and_halt"
   reconciliation_policy: "halt_and_alert"     # "halt_and_alert" | "auto_adopt"
   price_cap_pct: 0.5                          # Max entry limit deviation from market (0.1-5.0%)
-  entry_collar_pct: 2.0                       # Orders before the open: worst entry price relative to the last close (%)
   liquidation_limit_steps_pct: [1.0, 3.0, 5.0]  # Kill switch: how far through the latest price, widened every 5 s until filled
 
 # Multi-strategy capital allocation
 capital:
   allocation_model: "weighted"
-  strategy_weights: {}
   reservation_mode: "hard"                    # Strictly reserved per strategy
 
 # Backtesting engine parameters
@@ -134,9 +125,6 @@ shutdown:
 execution:
   lifecycle_policy: "market_close"            # "market_close" | "indefinite" | "time_bound"
   time_bound_default_seconds: 30
-  # Strategies to trade: names of releases, made with "research.py promote" from a backtest that was good enough.
-  # Each needs a weight under capital.strategy_weights. What it trades, and when, is part of the release.
-  strategies: []
   # When strategies run on the last close, in the time of each market. After the deadline nothing is sent for the open.
   markets:
     US: {run: "09:00", deadline: "09:20"}       # New York time, deadline at most 09:25

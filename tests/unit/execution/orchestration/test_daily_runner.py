@@ -15,7 +15,7 @@ from hypothesis import given
 from hypothesis import strategies as st
 
 from src.core.bar_checks import BarChecker
-from src.core.config import DataConfig, ExecutionConfig, InstrumentConfig
+from src.core.config import DataConfig, ExecutionConfig, InstrumentConfig, SystemConfig
 from src.core.const import EXTRA_BARS
 from src.core.contracts import EquityContract
 from src.core.errors import IBKRError
@@ -23,6 +23,7 @@ from src.core.markets import LONDON, US
 from src.execution.orchestration import instruments, schedule
 from src.execution.orchestration.daily_runner import DailyRunner
 from src.execution.orchestration.instruments import Instrument, InstrumentFinder, OtherSymbol
+from src.execution.orchestration.turns import MorningTurns
 from src.execution.orders.execution import VirtualLedger
 from src.execution.orders.price_steps import PriceRules
 from src.strategy.models import PositionView
@@ -74,6 +75,7 @@ def _run(
     notifier: Any = None,
     ledger: VirtualLedger | None = None,
     london: Any = None,
+    turns: MorningTurns | None = None,
 ) -> tuple[list[Any], MagicMock]:
     """Run one morning. Returns the calls to the strategies, and the state database."""
     morning = MagicMock(last_session=LAST_SESSION, market=US)
@@ -81,6 +83,7 @@ def _run(
     morning.new_sessions.return_value = [LAST_SESSION]
     morning.new_sessions_of_other.side_effect = lambda _frequency, _day, calendar: [calendar.last_session]
     morning.can_retry.side_effect = [True] * (tries - 1) + [False]
+    morning.deadline.return_value = datetime.now(UTC) + timedelta(minutes=20)
     morning.sessions_held = AsyncMock(side_effect=_sessions_held)
     state = MagicMock()
     runner = DailyRunner(
@@ -93,6 +96,7 @@ def _run(
         ledger=ledger or VirtualLedger(),
         checker=BarChecker(DataConfig(), frozenset),
         notifier=notifier,
+        turns=turns,
     )
     calls: list[Any] = []
 
@@ -132,6 +136,32 @@ def test_late_bar_is_waited_for() -> None:
     requests = _Requests(late, TimeoutError(), _bars(100))
     calls, _state = _run(requests, _strategy())
     assert (len(calls), len(requests.asked)) == (1, 3)
+
+
+def _in_turn(*names: str) -> MorningTurns:
+    """All of them trade AAPL."""
+    form = SimpleNamespace(kind="single", symbols=["AAPL"])
+    return MorningTurns({name: MagicMock(release=SimpleNamespace(form=form)) for name in names}, SystemConfig())
+
+
+def test_a_strategy_does_not_overtake_one_with_late_bars() -> None:
+    """The first request fails. The second strategy would get its bars at once."""
+    requests = _Requests(TimeoutError(), _bars(100))
+    calls, _state = _run(requests, _strategy("first"), _strategy("second"), turns=_in_turn("first", "second"))
+    assert [name for name, *_ in calls] == ["first", "second"]
+
+
+def test_a_strategy_goes_ahead_once_the_one_before_is_given_up(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def never(self: Any, _schedule: Any, strategy: Any, *_args: Any) -> Any:
+        return "no bar" if strategy.name == "first" else await original(self, _schedule, strategy, *_args)
+
+    original = DailyRunner._bars_for
+    monkeypatch.setattr(DailyRunner, "_bars_for", never)
+    calls, state = _run(
+        _Requests(_bars(100)), _strategy("first"), _strategy("second"), turns=_in_turn("first", "second"), tries=2
+    )
+    assert [name for name, *_ in calls] == ["second"]
+    state.history.record_signal.assert_called_once_with("first", "missed", reason="no bar", symbol="AAPL")
 
 
 @pytest.mark.parametrize(

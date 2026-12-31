@@ -347,7 +347,8 @@ def two(first: dict[str, Any], second: dict[str, Any], weights: tuple[float, flo
 
 
 def test_orders_of_the_same_morning_count_for_the_concentration() -> None:
-    assert two(want(20), want(20), (0.5, 0.5), concentration_limit_pct=30.0) == [None, "concentration_limit"]
+    refused = "concentration_limit, already used by first"
+    assert two(want(20), want(20), (0.5, 0.5), concentration_limit_pct=30.0) == [None, refused]
 
 
 def test_each_strategy_has_its_own_capital() -> None:
@@ -429,7 +430,7 @@ def test_orders_of_the_same_morning_count_for_the_currency_limit() -> None:
         TradedStrategy(Scripted("second", script(want(20))), 0.5, "Y"),
     ]
     bars = {symbol: frame([FLAT, FLAT]) for symbol in "XY"}
-    for pct, expected in ((20.0, [None, None]), (19.99, [None, "currency_exposure_limit"])):
+    for pct, expected in ((20.0, [None, None]), (19.99, [None, "currency_exposure_limit, already used by first"])):
         tester = StrategyBacktester(
             config(max_currency_exposure_pct=pct), rates, initial_equity=Decimal(10_000), currencies=["GBP"]
         )
@@ -493,6 +494,26 @@ def test_a_basket_buys_whole_shares_by_weight_without_brackets() -> None:
     assert held(result) == {"X": 50, "Y": 25}
     assert result.trades == []
     assert outcomes(result, weekdays(3)[2]) == [(None, "no_signal", None)]
+
+
+@pytest.mark.parametrize("basket_first", [True, False])
+def test_the_order_of_the_list_decides_who_gets_the_rest_of_a_limit(basket_first: bool) -> None:
+    """Both want 2,000 dollars of X, and 3,000 are allowed. The kind of a strategy does not count."""
+    days = weekdays(2)
+    items = [
+        TradedStrategy(Scripted("single", script(want(20))), 0.5, "X"),
+        TradedStrategy(TwoBasket({"X": 0.4}), 0.5),
+    ]
+    first, second = reversed(items) if basket_first else items
+    tester = StrategyBacktester(
+        config(concentration_limit_pct=30.0), ExchangeRates({}), initial_equity=Decimal(10_000), currencies=["USD"]
+    )
+    bars = {symbol: frame([FLAT, FLAT]) for symbol in "XY"}
+    result = tester.run([first, second], bars, us(days), days[1])
+    assert [(record.strategy, record.outcome, record.reason) for record in result.signals] == [
+        (first.name, "submitted", None),
+        (second.name, "rejected", f"concentration_limit, already used by {first.name}"),
+    ]
 
 
 def test_buys_wait_for_the_money_from_the_sells() -> None:

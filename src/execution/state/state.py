@@ -38,7 +38,7 @@ from dataclasses import dataclass
 from datetime import UTC, date, datetime
 from decimal import Decimal
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from src.core.currency import VIEW_CURRENCIES, FillInViews, NewestRate, Profit
 from src.core.errors import PrecisionError, StateCorruptionError, StateError, StateTransitionError
@@ -254,7 +254,7 @@ _STATE_DB_DDLS: tuple[str, ...] = (
 
 # ── Schema versioning (C-26) ─────────────────────────────────────────────────
 
-CURRENT_SCHEMA_VERSION: int = 4
+CURRENT_SCHEMA_VERSION: int = 5
 """Current schema version for ``live_state.sqlite``.
 
 Version 1 represents the full schema including all tables, columns,
@@ -263,7 +263,8 @@ to trades and the daily halt to the session.  Version 3 adds the exit
 reason and the release to trades, and removes the table of rebalance
 cycles, which nothing filled.  Version 4 adds currencies and exchange
 rates to positions and trades, and the results of each trade in every view
-currency.  Future features that modify the schema increment this and add a migration function to
+currency.  Version 5 adds the weight and limits that each strategy last started
+with.  Future features that modify the schema increment this and add a migration function to
 ``_STATE_DB_MIGRATIONS``.
 """
 
@@ -371,12 +372,21 @@ def _migrate_v3_to_v4(conn: sqlite3.Connection) -> None:
     )
 
 
+def _migrate_v4_to_v5(conn: sqlite3.Connection) -> None:
+    """Add the weight and the limits of each strategy at its last start, see ``changed_terms.py``."""
+    conn.execute(
+        "CREATE TABLE IF NOT EXISTS strategy_terms "
+        "(strategy_name TEXT PRIMARY KEY, terms TEXT NOT NULL, since TEXT NOT NULL)"
+    )
+
+
 # Migration registry: version_number → migration function
 _STATE_DB_MIGRATIONS: dict[int, object] = {
     1: _migrate_v0_to_v1,
     2: _migrate_v1_to_v2,
     3: _migrate_v2_to_v3,
     4: _migrate_v3_to_v4,
+    5: _migrate_v4_to_v5,
 }
 
 
@@ -2252,6 +2262,52 @@ class StatePersistence:
             extra=_STRATEGY_DOMAIN,
         )
         return False
+
+    def pause_at_start(self, strategy_name: str, reason: str) -> bool:
+        """Pause a strategy that would otherwise become active at this start. Returns whether it would have.
+
+        The normal shutdown before has paused it too, but only until this
+        start. A strategy that the operator or a fault stopped stays as it is.
+        """
+        conn = self._check_conn()
+        row = conn.execute(
+            "SELECT current_state, transition_reason FROM strategy_state WHERE strategy_name = ?", (strategy_name,)
+        ).fetchone()
+        if row is None:
+            return False
+        state, old_reason = str(row[0]), row[1]
+        if state == "active":  # left by a crash
+            self.transition_state(strategy_name, "paused", reason=reason)
+            return True
+        if state != "paused" or old_reason != SHUTDOWN_PAUSE_REASON:
+            return False
+        now = datetime.now(UTC).isoformat()
+        conn.execute(
+            "UPDATE strategy_state SET transition_reason = ?, last_transition_at = ? WHERE strategy_name = ?",
+            (reason, now, strategy_name),
+        )
+        conn.commit()
+        self._write_audit_transition(strategy_name, state, state, reason, now)
+        return True
+
+    def load_terms(self, strategy_name: str) -> dict[str, Any] | None:
+        """The weight and limits with which the strategy last started, or ``None`` if it never has."""
+        row = (
+            self._check_conn()
+            .execute("SELECT terms FROM strategy_terms WHERE strategy_name = ?", (strategy_name,))
+            .fetchone()
+        )
+        return dict(json.loads(row[0])) if row is not None else None
+
+    def save_terms(self, strategy_name: str, terms: Mapping[str, Any]) -> None:
+        """Remember the weight and limits of this start."""
+        conn = self._check_conn()
+        conn.execute(
+            "INSERT INTO strategy_terms (strategy_name, terms, since) VALUES (?, ?, ?) "
+            "ON CONFLICT (strategy_name) DO UPDATE SET terms = excluded.terms, since = excluded.since",
+            (strategy_name, json.dumps(dict(terms), sort_keys=True), datetime.now(UTC).isoformat()),
+        )
+        conn.commit()
 
     def record_run(self, strategy_name: str, day: date) -> None:
         """Remember that a strategy's scheduled run of *day* is done."""

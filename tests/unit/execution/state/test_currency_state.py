@@ -218,7 +218,7 @@ def test_migration_from_version_3_keeps_the_data_and_calls_it_dollars(tmp_path: 
 
     async def body() -> None:
         async with _open(tmp_path) as (state, _ledger):
-            assert _rows(state, "SELECT MAX(version) FROM schema_version") == [(4,)]
+            assert _rows(state, "SELECT MAX(version) FROM schema_version") == [(5,)]
             assert _rows(state, "SELECT currency, gbp_rate, usd_rate FROM strategy_positions") == [("USD", None, None)]
             assert _rows(
                 state,

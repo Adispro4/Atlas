@@ -18,10 +18,11 @@ paths:
 - Each strategy calculates its own `target_position_size` via dynamic volatility metrics (ATR, std dev). Execution manager does NOT auto-size.
 - Stop-loss distances MUST be dynamic (volatility-based). NEVER hardcoded pip/point values.
 
-### Pre-Trade Static Matrix (from config.yaml → risk)
+### Pre-Trade Static Matrix (`risk` in the config and the portfolio file)
 - Per-strategy per-instrument caps (`risk.strategy_limits`: `max_shares`, `max_notional_usd`, `max_contracts`) are planned; the config model does not have them yet.
 - Global caps: `max_position_size`, `per_strategy_max_notional`, `concentration_limit_pct`. Amounts, equity and capital are in `risk.base_currency` (GBP); prices are converted at the rate of `LiveRates`. An entry is refused if that rate is older than four days.
-- Loaded at startup, treated as immutable.
+- Loaded at startup, treated as immutable. IF a weight or limit changed for a strategy that was not paused, THEN the next start pauses it, with an alert (`state/changed_terms.py`).
+- Strategies that share a limit send their morning orders in the order of the portfolio file, single-symbol and universe strategies alike (`orchestration/turns.py`). The strategy backtest does the same. A refusal by a shared limit names the strategies that use it up.
 
 ### Truncation Behavior
 - If `requested_qty > max_allowed_qty` → truncate to ceiling + log `[ORDER.MGMT] WARNING`.

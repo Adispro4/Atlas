@@ -20,6 +20,7 @@ from pydantic import BaseModel, Field, ValidationError, field_validator
 from src.core.config import SystemConfig, _resolve_env_vars
 from src.core.const import KILL_SWITCH_DIR
 from src.core.errors import ConfigurationError
+from src.core.portfolio import with_portfolio
 from src.core.run_window import trading_lock
 
 
@@ -67,6 +68,8 @@ class Account:
     kill_switch_file: Path
     lock_file: Path
     config_path: Path
+    portfolio_file: Path | None
+    """Which strategies trade, their weights and the limits. ``None`` if the config itself says so."""
 
     @property
     def log_file(self) -> Path:
@@ -120,7 +123,7 @@ def load_settings(path: Path) -> Settings:
 def _read(path: Path, model: type[_Model]) -> _Model:
     try:
         raw = yaml.safe_load(path.read_text(encoding="utf-8"))
-        return model.model_validate(_resolve_env_vars(raw if raw is not None else {}))
+        return model.model_validate(with_portfolio(_resolve_env_vars(raw if raw is not None else {})))
     except (OSError, UnicodeDecodeError) as exc:
         msg = f"Cannot read {path}: {exc}"
         raise ConfigurationError(msg) from exc
@@ -150,6 +153,7 @@ def _account(config_path: Path) -> Account:
         kill_switch_file=Path(KILL_SWITCH_DIR).resolve() / f"KILLSWITCH_{mode.upper()}",
         lock_file=trading_lock(mode).path,
         config_path=config_path,
+        portfolio_file=Path(config.storage.portfolio_file).resolve() if config.storage.portfolio_file else None,
     )
 
 
@@ -163,6 +167,8 @@ def _check_separate(accounts: tuple[Account, ...]) -> None:
             ("database", str(account.audit_db)),
             ("API port", str(account.api_port)),
         ]
+        if account.portfolio_file is not None:
+            shared.append(("portfolio file", str(account.portfolio_file)))
         if account.state_db == account.audit_db:
             msg = f"{account.config_path} uses one file for the state and the audit database: {account.state_db}"
             raise ConfigurationError(msg)

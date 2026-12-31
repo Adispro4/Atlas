@@ -35,6 +35,7 @@ if TYPE_CHECKING:
     from src.execution.orchestration.dispatcher import _ActiveStrategy
     from src.execution.orchestration.instruments import Instrument, InstrumentFinder
     from src.execution.orchestration.schedule import MorningSchedule
+    from src.execution.orchestration.turns import MorningTurns
     from src.execution.orders.execution import VirtualLedger
     from src.execution.orders.prices import PriceBook
     from src.execution.state.state import StatePersistence
@@ -47,6 +48,8 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 _DOMAIN: dict[str, str] = {"domain": "[STRATEGY.EXEC]"}
+_TURN_SECONDS: float = 0.2
+"""Between two looks at whether the strategies before are done."""
 
 
 class DailyRunner:
@@ -64,6 +67,7 @@ class DailyRunner:
         checker: BarChecker,
         notifier: NotifierProtocol | None = None,
         calendars: Mapping[str, MorningSchedule] | None = None,
+        turns: MorningTurns | None = None,
     ) -> None:
         self._schedules = schedules
         """By name of the market."""
@@ -76,6 +80,7 @@ class DailyRunner:
         self._ledger = ledger
         self._checker = checker
         self._notifier = notifier
+        self._turns = turns
 
     async def find_instrument(
         self, strategy_name: str, *stop: asyncio.Event, reads: Sequence[str] = ()
@@ -128,7 +133,14 @@ class DailyRunner:
 
         day: date | None = None
         while (day := await schedule.next_run(day, already_ran, *stop)) is not None:
-            await self._run_morning(schedule, day, due(day), dispatch, *stop)
+            today = due(day)
+            if self._turns is not None:
+                self._turns.only("single", strategies)
+                for strategy in strategies.values():
+                    instrument = strategy.instrument
+                    if instrument is not None and instrument.market is schedule.market and strategy not in today:
+                        self._turns.finished(strategy.name, day)
+            await self._run_morning(schedule, day, today, dispatch, *stop)
 
     async def _run_morning(
         self,
@@ -138,9 +150,8 @@ class DailyRunner:
         dispatch: Dispatch,
         *stop: asyncio.Event,
     ) -> None:
-        """Run each strategy as soon as the bar of the last session is there."""
+        """Run each strategy as soon as the bar of the last session is there and those before it have run."""
         fetched: dict[str, pd.DataFrame] = {}
-        missing: dict[str, str] = {}
         logger.info(
             "Morning run of %s in %s on the close of %s: %s",
             day,
@@ -150,9 +161,14 @@ class DailyRunner:
             extra=_DOMAIN,
         )
         while waiting:
+            held_back = False
+            missing: dict[str, str] = {}
             for strategy in list(waiting):
                 if any(event.is_set() for event in stop):
                     return
+                if self._turns is not None and self._turns.waits_for(strategy.name, day, schedule):
+                    held_back = True
+                    continue
                 bars = await self._bars_for(schedule, strategy, day, fetched)
                 if isinstance(bars, str):
                     missing[strategy.name] = bars
@@ -162,11 +178,13 @@ class DailyRunner:
                     await self._give_up(day, [strategy, *waiting], "the deadline for orders has passed")
                     return
                 await self._run_strategy(schedule, strategy, day, bars, dispatch)
-            if waiting and not schedule.can_retry():
-                for strategy in waiting:
-                    await self._give_up(day, [strategy], missing[strategy.name])
-                return
-            if waiting and not await sleep_or_stop(schedule_module.RETRY_SECONDS, *stop):
+                self._finished(strategy, day)
+            if missing and not schedule.can_retry():
+                for strategy in [strategy for strategy in waiting if strategy.name in missing]:
+                    waiting.remove(strategy)
+                    await self._give_up(day, [strategy], missing.pop(strategy.name))
+            pause = _TURN_SECONDS if held_back and not missing else schedule_module.RETRY_SECONDS
+            if waiting and not await sleep_or_stop(pause, *stop):
                 return
 
     async def _bars_for(
@@ -266,9 +284,14 @@ class DailyRunner:
             sessions_held=await schedule.sessions_held(held.entry_time.astimezone(schedule.market.zone).date()),
         )
 
+    def _finished(self, strategy: _ActiveStrategy, day: date) -> None:
+        if self._turns is not None:
+            self._turns.finished(strategy.name, day)
+
     async def _give_up(self, day: date, strategies: list[_ActiveStrategy], reason: str) -> None:
         """Log, record and report that these strategies skip the day. Their positions stay as they are."""
         for strategy in strategies:
+            self._finished(strategy, day)
             message = f"Strategy '{strategy.name}' sends no order for the open of {day}: {reason}"
             logger.critical(message, extra=_DOMAIN)
             symbol = strategy.instrument.symbol if strategy.instrument is not None else None

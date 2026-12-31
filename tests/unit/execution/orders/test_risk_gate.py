@@ -463,7 +463,7 @@ class TestGate6Concentration:
         gate = _make_gate(equity=Decimal("50000"))
         result = gate.evaluate(**_base_kwargs(virtual_ledger=_ledger(AAPL=91, MSFT=200)))
         assert (result.outcome, result.gate_number) == ("rejected", 6)
-        assert result.rejection_reason == "concentration_limit"
+        assert result.rejection_reason == "concentration_limit, already used by s1"
 
     def test_the_first_position_is_allowed(self) -> None:
         """It used to count as 100% of the portfolio."""
@@ -473,7 +473,7 @@ class TestGate6Concentration:
     def test_a_short_position_counts_as_exposure(self) -> None:
         gate = _make_gate(equity=Decimal("50000"))
         result = gate.evaluate(**_base_kwargs(virtual_ledger=_ledger(AAPL=-95)))
-        assert result.rejection_reason == "concentration_limit"
+        assert result.rejection_reason == "concentration_limit, already used by s1"
 
     @pytest.mark.parametrize("equity", [None, Decimal("0"), Decimal("-5")])
     def test_unknown_equity_rejects_opening(self, equity: Decimal | None) -> None:
@@ -484,7 +484,7 @@ class TestGate6Concentration:
         gate = _make_gate(equity=Decimal("50000"))
         orders = [_working("BUY", 60), _working("BUY", 60, strategy="other", filled=20)]
         result = gate.evaluate(**_base_kwargs(working_orders=orders))
-        assert result.rejection_reason == "concentration_limit"
+        assert result.rejection_reason == "concentration_limit, already used by other"
 
     @pytest.mark.parametrize(
         "order",

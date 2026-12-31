@@ -57,6 +57,7 @@ if TYPE_CHECKING:
     from src.execution.orchestration.instruments import InstrumentFinder
     from src.execution.orchestration.release_loader import TradingRelease
     from src.execution.orchestration.schedule import MorningSchedule
+    from src.execution.orchestration.turns import MorningTurns
     from src.execution.orders.execution import ExecutionManager, OrderResult
     from src.execution.orders.prices import PriceBook
     from src.execution.orders.ranking import SignalRanker
@@ -835,7 +836,9 @@ class UniverseRebalanceScheduler:
         notifier: NotifierProtocol | None = None,
         portfolio_risk_policy: PortfolioRiskPolicy | None = None,
         signal_ranker: SignalRanker | None = None,
+        turns: MorningTurns | None = None,
     ) -> None:
+        self._turns = turns
         self._context = context
         self._execution_manager = execution_manager
         self._state_persistence = state_persistence
@@ -872,6 +875,7 @@ class UniverseRebalanceScheduler:
             for name in strategies:
                 if self._market is US or await self._finder.confirm(name, self._symbols_of(name), *stop):
                     self._activate_strategy(name)
+            self._name_absent()
             if not self._active_universe_strategies:
                 logger.log(
                     logging.WARNING if strategies else logging.INFO,
@@ -890,6 +894,12 @@ class UniverseRebalanceScheduler:
             logger.info("Universe scheduler cancelled — exiting", extra=_DOMAIN)
         finally:
             self._active_universe_strategies.clear()
+
+    def _name_absent(self) -> None:
+        """Nobody has to wait for strategies of this market that do not run."""
+        if self._turns is not None:
+            here = [name for name in self._context.config.execution.universe_strategies if self._trades_here(name)]
+            self._turns.only("universe", self._active_universe_strategies, here)
 
     def _symbols_of(self, name: str) -> list[str]:
         item = self._releases.get(name)
@@ -917,10 +927,19 @@ class UniverseRebalanceScheduler:
     async def _run_morning(self, day: date, shutdown_event: asyncio.Event) -> None:
         """Rebalance every strategy that is due, then send the buys that had to wait for sells."""
         waiting: list[tuple[str, _WaitingBuys | None]] = []
-        for strategy in self._due(day):
+        due = self._due(day)
+        if self._turns is not None:
+            self._name_absent()
+            for name in self._active_universe_strategies.keys() - {strategy.name for strategy in due}:
+                self._turns.finished(name, day)
+        for strategy in due:
             if self._kill_switch_event.is_set() or shutdown_event.is_set():
                 return
-            done, buys = await self._run_rebalance_cycle(strategy, day, shutdown_event)
+            try:
+                done, buys = await self._run_rebalance_cycle(strategy, day, shutdown_event)
+            finally:
+                if self._turns is not None:
+                    self._turns.finished(strategy.name, day)
             if done:
                 waiting.append((strategy.name, buys))
         await asyncio.gather(*(self._finish(name, buys, day, shutdown_event) for name, buys in waiting))
@@ -1673,6 +1692,12 @@ class UniverseRebalanceScheduler:
 
         if portfolio_target is None:
             self._check_isolation(strategy)
+            return False, None
+
+        # Those before it in the configuration get what is left of a shared limit first.
+        if self._turns is not None and not await self._turns.wait(
+            name, day, self._schedule, self._kill_switch_event, shutdown_event
+        ):
             return False, None
 
         # (6.5a) Compute capital BEFORE risk validation (reused in step 7).

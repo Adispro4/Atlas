@@ -657,7 +657,7 @@ def test_the_second_fund_waits_until_the_first_is_closed(harness: Harness) -> No
         await atlas.started()
         await atlas.until(lambda: len(second.days) == 1, "the run while the entry works")
         await atlas.settle()
-        assert _signals(harness, "second") == [("rejected", "other_fund_of_the_group")]
+        assert _signals(harness, "second") == [("rejected", "other_fund_of_the_group, already used by first")]
         _london(harness, "2026-12-29T08:00:00")
         harness.broker.open_market("LONDON", CSPX=800.0)
         await atlas.until(lambda: atlas.held("first", "CSPX") == 10, "the CSPX fill")
@@ -668,7 +668,7 @@ def test_the_second_fund_waits_until_the_first_is_closed(harness: Harness) -> No
         _london(harness, "2026-12-30T07:15:00")
         await atlas.until(lambda: len(second.days) == 2, "the run while CSPX is held")
         await atlas.settle()
-        assert _signals(harness, "second")[-1] == ("rejected", "other_fund_of_the_group")
+        assert _signals(harness, "second")[-1] == ("rejected", "other_fund_of_the_group, already used by first")
         assert len(harness.broker.sent) == 3
 
         _london(harness, "2026-12-30T10:00:00")

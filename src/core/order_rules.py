@@ -37,6 +37,7 @@ __all__: list[str] = [
     "sessions_held",
     "shares_for_capital",
     "to_tick",
+    "used_up_by",
     "whole_shares",
 ]
 
@@ -127,6 +128,12 @@ def concentration_problem(exposure: Decimal, equity: Decimal | None, limit_pct: 
     if equity is None or equity <= _ZERO:
         return "equity_unknown"
     return "concentration_limit" if exposure > equity * limit_pct / _HUNDRED else None
+
+
+def used_up_by(problem: str, strategies: Iterable[str], *, but: str) -> str:
+    """The reason of a refusal, with the strategies other than *but* that already use the limit, if there are any."""
+    names = sorted({*strategies} - {but})
+    return f"{problem}, already used by {', '.join(names)}" if names and problem != "equity_unknown" else problem
 
 
 def currency_exposure_problem(

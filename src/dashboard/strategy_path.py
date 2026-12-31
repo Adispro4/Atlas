@@ -391,10 +391,11 @@ def _stamp(path: Path) -> tuple[int, int] | None:
     return found.st_mtime_ns, found.st_size
 
 
-def _state_of_files(database: Path, config: Path) -> tuple[object, ...]:
+def _state_of_files(database: Path, *configs: Path) -> tuple[object, ...]:
     """What the answer depends on. Equal as long as none of these files changed."""
     sources = sorted((str(path.relative_to(_SOURCES)), _stamp(path)) for path in _SOURCES.rglob("*.py"))
-    return _stamp(database), _stamp(database.with_name(f"{database.name}-wal")), _stamp(config), tuple(sources)
+    of_database = _stamp(database), _stamp(database.with_name(f"{database.name}-wal"))
+    return of_database, tuple(_stamp(config) for config in configs), tuple(sources)
 
 
 class PathCache:
@@ -408,10 +409,12 @@ class PathCache:
         """Where the strategies *names* stand, or all of them without a name."""
         database = database_of(dashboard)
         config = dashboard.settings.research_config_path
+        portfolio = dashboard.settings.research.storage.portfolio_file
+        configs = [config, *([Path(portfolio).resolve()] if portfolio else [])]
         async with self._lock:
             try:
                 # Taken before the command runs: what changes meanwhile is worked out again next time.
-                files = await run_in_threadpool(_state_of_files, database, config)
+                files = await run_in_threadpool(_state_of_files, database, *configs)
             except OSError as exc:
                 logger.warning("Cannot look at the files of the overview: %s", exc, extra=_DOMAIN)
                 return _failed("The research database or the config cannot be read.")

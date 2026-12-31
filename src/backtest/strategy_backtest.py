@@ -44,6 +44,7 @@ from src.core.order_rules import (
     sessions_held,
     shares_for_capital,
     to_tick,
+    used_up_by,
     whole_shares,
 )
 from src.core.precision import to_execution_decimal
@@ -484,12 +485,11 @@ class _Run:
         ]
         changes: list[_Change] = []
         waiting: list[_WaitingBuys] = []
-        for item in due:
-            if isinstance(item.strategy, BaseStrategy):
-                self._decide(item, item.strategy, day, past_sessions, changes)
-        for item in due:
+        for item in due:  # in the order of the list, which decides who gets what is left of a shared limit
             if isinstance(item.strategy, BaseUniverseStrategy):
                 self._rebalance(item, item.strategy, day, past_sessions, changes, waiting)
+            else:
+                self._decide(item, item.strategy, day, past_sessions, changes)
         self._trade_at_open(day, rates_of, bars, changes, waiting)
         self._trade_after_open(day, bars, changes)
 
@@ -865,24 +865,22 @@ class _Run:
         price = change.last_close * self._into_base(symbol, rates_of)
         size = min(order.quantity, largest_size(price, max_shares=self._max_shares, max_amounts=self._max_amounts))
         pending = self._pending([other for other in others if other is not change], rates_of)
-        in_symbol = size * price + sum((amount for (_, other), amount in pending.items() if other == symbol), _ZERO)
         of_strategy = size * price + sum((amount for (other, _), amount in pending.items() if other == name), _ZERO)
         for position in self._account.positions:
-            held = abs(position.quantity)
-            if position.symbol == symbol:
-                in_symbol += held * price
             if position.strategy == name:
+                held = abs(position.quantity)
                 of_strategy += held * self._marks[position.symbol] * self._into_base(position.symbol, rates_of)
-        concentration = concentration_problem(
-            in_symbol, self._equity, self._concentration_pct
-        ) or self._currency_problem(change, size * price * (1 if order.action == "BUY" else -1), others, rates_of)
+        value = size * price * (1 if order.action == "BUY" else -1)
+        shared_limit = self._concentration_problem(change, abs(value), price, pending) or self._currency_problem(
+            change, value, others, rates_of
+        )
 
         if self._terms is not None and self._terms.entry_block is not None:
             order.refused = self._terms.entry_block
         elif size <= _ZERO:
             order.refused = "truncated_to_zero"
-        elif concentration is not None:
-            order.refused = concentration
+        elif shared_limit is not None:
+            order.refused = shared_limit
         elif of_strategy > self._allocated(name):
             order.refused = "insufficient_capital"
         elif not price_is_acceptable(order.action, limit, change.last_close, self._collar_pct / 100, at_the_open=True):
@@ -897,6 +895,21 @@ class _Run:
                 self.result.shortened[name] += 1
             order.quantity = whole_shares(size)
 
+    def _concentration_problem(
+        self, change: _Change, order: Decimal, price: Decimal, pending: Mapping[tuple[str, str], Decimal]
+    ) -> str | None:
+        """Why the limit on one symbol refuses an entry of this value. All strategies count together."""
+        symbol = change.position.symbol
+        used = [
+            (position.strategy, abs(position.quantity) * price)
+            for position in self._account.positions
+            if position.symbol == symbol
+        ]
+        used += [(user, amount) for (user, other), amount in pending.items() if other == symbol and amount]
+        exposure = order + sum((amount for _, amount in used), _ZERO)
+        problem = concentration_problem(exposure, self._equity, self._concentration_pct)
+        return problem and used_up_by(problem, (user for user, _ in used), but=change.position.strategy)
+
     def _currency_problem(
         self, change: _Change, order: Decimal, others: Sequence[_Change], rates_of: date
     ) -> str | None:
@@ -904,21 +917,31 @@ class _Run:
         currency = self._exposure_of[change.position.symbol]
         if self._max_currency_pct is None or currency == self._base:
             return None
-        held = sum(
+        held = [
             (
-                position.quantity * self._marks[position.symbol] * self._into_base(position.symbol, rates_of)
-                for position in self._account.positions
-                if self._exposure_of[position.symbol] == currency
-            ),
-            _ZERO,
-        )
+                position.strategy,
+                position.quantity * self._marks[position.symbol] * self._into_base(position.symbol, rates_of),
+            )
+            for position in self._account.positions
+            if self._exposure_of[position.symbol] == currency
+        ]
         waiting = [
-            amount if other.order is not None and other.order.action == "BUY" else -amount
+            (name, amount if other.order is not None and other.order.action == "BUY" else -amount)
             for other in others
             if other is not change and self._exposure_of[other.position.symbol] == currency
-            for amount in self._pending([other], rates_of).values()
+            for (name, _), amount in self._pending([other], rates_of).items()
         ]
-        return currency_exposure_problem(held, order, waiting, self._equity, self._max_currency_pct)
+        problem = currency_exposure_problem(
+            sum((value for _, value in held), _ZERO),
+            order,
+            [value for _, value in waiting],
+            self._equity,
+            self._max_currency_pct,
+        )
+        if problem is None:
+            return None
+        same_side = (name for name, value in (*held, *waiting) if value * order > _ZERO)
+        return used_up_by(problem, same_side, but=change.position.strategy)
 
     # ── The session ──────────────────────────────────────────────────────
 

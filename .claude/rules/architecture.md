@@ -104,6 +104,7 @@ project-root/
 | File | Responsibility |
 |------|---------------|
 | `config.py` | Pydantic config model, YAML loading, validation (CV-01, CV-02). `ExecutionConfig.listing()`, `market_of()` and `contract()` say where a symbol is listed |
+| `portfolio.py` | The portfolio file of an account: strategies in order, weights and limits, merged into the config at load |
 | `markets.py` | The stock markets (US, London): time zone, regular hours, calendar symbol, when a daily bar is final, order types at the open. Facts that no setting may change |
 | `const.py` | System-wide constants, enums not tied to a specific module |
 | `precision.py` | `to_execution_decimal()` and numeric boundary utilities |
@@ -220,6 +221,7 @@ Decomposed into 5 cohesive subpackages plus 2 cross-cutting root modules. The ro
 |------|---------------|
 | `state.py` | SQLite state persistence, virtual ledger (SR-06–SR-08) |
 | `reconciliation.py` | Boot reconciliation gate — position and order verification (SR-01–SR-05) |
+| `changed_terms.py` | At a start, pauses strategies whose weight or limits changed while they were not paused |
 | `history.py` | Every strategy signal with its outcome, and daily equity and currency exposure in GBP and USD, for later analysis. Never blocks trading |
 | `rate_history.py` | At a start, fills in exchange rates of trades that have none, from IBKR's daily rates |
 | `_position_utils.py` | Position helper utilities |
@@ -232,6 +234,7 @@ Decomposed into 5 cohesive subpackages plus 2 cross-cutting root modules. The ro
 | `release_loader.py` | Loads the releases named in `execution.strategies`, refuses the rest, says why a strategy opens no positions |
 | `dispatcher.py` | Strategy dispatcher & computation budget enforcement (Phase 5.1) |
 | `schedule.py` | Calendar from IBKR and morning run times of one market (daily, weekly, monthly) |
+| `turns.py` | Lets strategies that share a limit send their morning orders in the order of the portfolio file |
 | `daily_runner.py` | Morning run of daily and weekly single-symbol strategies, one task for each market |
 | `instruments.py` | Confirms each contract with IBKR, and records its hours and price steps |
 | `broker_requests.py` | One-off IBKR requests: contract details, market rules, daily bars, past sessions, exchange rates |
@@ -412,6 +415,7 @@ src/notifications/ ← imported by execution, dashboard
 | File | Location | Purpose |
 |------|----------|---------|
 | `config.yaml` | `config/` | Primary system configuration |
+| `portfolio_paper.yaml` | `config/` | Strategies, weights and limits of the paper account. Nothing in it may also stand in `config.yaml` |
 | `.env` | project root | Secrets (gitignored) |
 | `.env.example` | `config/` | Template (committed) |
 | `pyproject.toml` | project root | Dependencies, Ruff, import-linter |

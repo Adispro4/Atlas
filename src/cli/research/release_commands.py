@@ -50,6 +50,8 @@ def _cmd_promote(args: argparse.Namespace, config: SystemConfig) -> int:
         + (
             "The configuration already lists it"
             if listed
+            else f"Add it with a weight to {portfolio}"
+            if (portfolio := config.storage.portfolio_file)
             else "Add it to execution.strategies and give it a weight in capital.strategy_weights"
         ),
         release_id=release.release_id,
@@ -98,7 +100,8 @@ def _cmd_retire(args: argparse.Namespace, config: SystemConfig) -> int:
         return 1
     logger.info("Release %s retired: %s", args.name, args.reason, extra=_DOMAIN)
     listed = args.name in config.execution.strategies
-    _say(args, "retired", args.name, "retired" + (". Remove it from execution.strategies" if listed else ""))
+    where = config.storage.portfolio_file or "execution.strategies"
+    _say(args, "retired", args.name, "retired" + (f". Remove it from {where}" if listed else ""))
     return 0
 
 

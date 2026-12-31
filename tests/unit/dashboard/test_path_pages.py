@@ -8,6 +8,7 @@ import os
 import shutil
 import sqlite3
 from contextlib import closing
+from dataclasses import replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -227,6 +228,11 @@ def test_the_answer_is_kept_until_something_that_it_depends_on_changes(
     (sources / "deep").mkdir(parents=True)
     (sources / "deep" / "code.py").write_text("a = 1", encoding="utf-8")
     monkeypatch.setattr(strategy_path, "_SOURCES", sources)
+    portfolio = tmp_path / "portfolio.yaml"
+    research = dashboard.settings.research
+    storage = research.storage.model_copy(update={"portfolio_file": str(portfolio)})
+    settings = replace(dashboard.settings, research=research.model_copy(update={"storage": storage}))
+    monkeypatch.setattr(dashboard, "settings", settings)
     fake = one(monkeypatch)
     database = DATABASE.resolve()
 
@@ -238,6 +244,7 @@ def test_the_answer_is_kept_until_something_that_it_depends_on_changes(
         database,
         database.with_name(f"{database.name}-wal"),
         dashboard.settings.research_config_path,
+        portfolio,
         sources / "deep" / "code.py",
         sources / "new.py",
     ]

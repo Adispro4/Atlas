@@ -30,13 +30,19 @@ from zoneinfo import ZoneInfo
 
 from src.core.const import KILL_SWITCH_DIR
 from src.core.markets import US
-from src.core.order_rules import concentration_problem, currency_exposure_problem, largest_size, price_is_acceptable
+from src.core.order_rules import (
+    concentration_problem,
+    currency_exposure_problem,
+    largest_size,
+    price_is_acceptable,
+    used_up_by,
+)
 from src.core.precision import to_execution_decimal
 from src.core.releases import same_group
 
 
 if TYPE_CHECKING:
-    from collections.abc import Awaitable, Callable, Sequence
+    from collections.abc import Awaitable, Callable, Mapping, Sequence
     from pathlib import Path
 
     from src.core.config import SystemConfig
@@ -1461,6 +1467,18 @@ class KillSwitchMonitor:
             await asyncio.sleep(self._evaluation_interval_seconds)
 
 
+def _users_of(symbol: str, pending: Mapping[tuple[str, str], Decimal], ledger: VirtualLedger | None) -> set[str]:
+    """The strategies that hold *symbol*, or have an entry into it at the broker."""
+    users = {name for (name, sym), value in pending.items() if sym == symbol and value}
+    if ledger is not None:
+        users |= {
+            name
+            for name, positions in ledger.get_all_positions().items()
+            if symbol in positions and positions[symbol].quantity
+        }
+    return users
+
+
 def _pending_changes(
     orders: Sequence[AuditedOrder],
     ledger: VirtualLedger | None,
@@ -1833,7 +1851,12 @@ class RiskGate:
                     strategy_name,
                     extra=_DOMAIN,
                 )
-                return GateResult(outcome="rejected", gate_number=6, rejection_reason="other_fund_of_the_group")
+                users = _users_of(pair[1], pending, virtual_ledger)
+                return GateResult(
+                    outcome="rejected",
+                    gate_number=6,
+                    rejection_reason=used_up_by("other_fund_of_the_group", users, but=strategy_name),
+                )
         order_notional = current_qty * base_price
         if not is_exit_order and self._equity_provider is not None:
             equity = self._equity_provider()
@@ -1844,6 +1867,7 @@ class RiskGate:
                         exposure += abs(strat_positions[symbol].quantity) * base_price
             reason = concentration_problem(exposure, equity, self._concentration_limit_pct)
             if reason is not None:
+                reason = used_up_by(reason, _users_of(symbol, pending, virtual_ledger), but=strategy_name)
                 logger.warning(
                     "Gate 6 REJECT: %s — strategy=%s symbol=%s exposure=%s equity=%s limit=%s%%",
                     reason,
@@ -1864,32 +1888,34 @@ class RiskGate:
             }
             currency = exposure_of[symbol]
             base = self._config.risk.base_currency
-            held = sum(
-                (v for (_, sym), v in virtual_ledger.values(base).items() if exposure_of[sym] == currency), _ZERO
-            )
+            held = [(name, v) for (name, sym), v in virtual_ledger.values(base).items() if exposure_of[sym] == currency]
+            waiting = [
+                (name, value)
+                for (name, sym), value in _pending_changes(
+                    working_orders, virtual_ledger, self._price_provider, self._rates
+                ).items()
+                if exposure_of[sym] == currency
+            ]
+            side = 1 if action == "BUY" else -1
             reason = None
             if currency != base:
                 reason = currency_exposure_problem(
-                    held,
-                    order_notional if action == "BUY" else -order_notional,
-                    [
-                        value
-                        for (_, sym), value in _pending_changes(
-                            working_orders, virtual_ledger, self._price_provider, self._rates
-                        ).items()
-                        if exposure_of[sym] == currency
-                    ],
+                    sum((value for _, value in held), _ZERO),
+                    side * order_notional,
+                    [value for _, value in waiting],
                     self._equity_provider() if self._equity_provider is not None else None,
                     self._max_currency_exposure_pct,
                 )
             if reason is not None:
+                same_side = (name for name, value in (*held, *waiting) if side * value > _ZERO)
+                reason = used_up_by(reason, same_side, but=strategy_name)
                 logger.warning(
                     "Gate 6 REJECT: %s — strategy=%s symbol=%s currency=%s held=%s order=%s limit=%s%%",
                     reason,
                     strategy_name,
                     symbol,
                     currency,
-                    held,
+                    sum((value for _, value in held), _ZERO),
                     order_notional,
                     self._max_currency_exposure_pct,
                     extra=_DOMAIN,
