@@ -356,6 +356,8 @@ class Workspace:
                 store.get_id(name)
             except ReleaseError:
                 store.add(replace(_release(name, tested, config), expected=self.expected))
+                if config.ibkr.trading_mode == "live":
+                    ReleaseStore.of(config).go_live(store.get(name), [], None)
         return store
 
     def change_code(self, name: str, old: str, new: str, **form_values: Any) -> None:
@@ -530,8 +532,7 @@ def _release(name: str, tested: _Tested, config: SystemConfig) -> Release:
         brackets=brackets_of(config, name) if tested.universe else None,
         code_hash=shared_code_hash(source),
     )
-    level = "live" if config.ibkr.trading_mode == "live" else "paper"
-    return Release(f"release-{name}", name, form, run_id="run", level=level)
+    return Release(f"release-{name}", name, form, run_id="run")
 
 
 def signal(
