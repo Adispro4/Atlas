@@ -807,6 +807,8 @@ It is merged into `SystemConfig` at load, so the code behind it keeps reading `e
 - [x] 19. `[sonnet]` Summaries and the alert for a dead process. R45, R46
 - [x] 19a. `[opus]` Drift check in `live.py`, prompts and answers, and the automatic version. It is here so that it runs from the first paper trade. R73, R94, R101, R103
 - [ ] 20. `[opus]` End to end, then paper TWS. **A strategy goes from research to paper trading**
+  - [x] With the simulated broker: `tests/e2e/test_from_idea_to_paper.py`, only through the pages, over three days
+  - [ ] Paper TWS: `tests/e2e/test_paper_dashboard.py` (one morning), and `test_paper_tws.py` again on this branch
 
 **Stage 3: trading pages**
 

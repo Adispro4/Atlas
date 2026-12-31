@@ -6,32 +6,25 @@ simulated, and the time is that of the test.
 
 from __future__ import annotations
 
-import os
 import re
-import time
 from datetime import date, datetime
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING
 
 import pandas as pd
 import pytest
-import yaml
-from fastapi.testclient import TestClient
 
 from src.backtest.sessions import sessions_of
 from src.core.markets import US
-from src.dashboard.app import create_app
-from src.dashboard.jobs import ENDED
-from src.dashboard.settings import load_settings
 from src.data.historical.metadata import MetadataIndex
 from src.data.historical.parquet_store import ParquetStore
-from tests.e2e.harness import _free_port
+from tests.e2e.dashboard_operator import Operator
 from tests.e2e.live_with_sim_broker import Simulation
 from tests.unit.strategy.built import CLOSE, below, side, single
 
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Iterator
+    from collections.abc import Iterator
 
     from tests.e2e.harness import Harness
 
@@ -43,22 +36,26 @@ _WEEK = (0.985, 1.0, 1.006, 1.012, 1.016)
 """Every fifth close is a dip, after which the price rises. The last close is one."""
 
 
-class Pc:
-    """The PC of the operator, who uses the dashboard only."""
+class Pc(Operator):
+    """The PC of the operator, with a year and a half of prices."""
 
     def __init__(self, harness: Harness) -> None:
         self.harness = harness
-        self.sim = Simulation(harness.folder)
+        harness.config["backtest"] |= {
+            "walk_forward_windows": 2,
+            "walk_forward_tuning_ratio": 2,
+            "search_processes": 1,
+            "least_unseen_trades": 5,
+        }
         self._store_prices()
-        self._write_config()
+        self.sim = Simulation(harness.folder)
         self.sim.prepare(harness.broker)
-        app = create_app(load_settings(harness.folder / "dashboard.yaml"))
-        self.jobs = app.state.jobs
-        self.jobs._script = _HERE / "research_at_test_time.py"
-        self.process = app.state.dashboard.trading["paper"]
-        self.process._script = _HERE / "live_with_sim_broker.py"
-        self.client = TestClient(app, base_url="http://127.0.0.1:8420")
-        self.headers = {"X-Atlas-Token": app.state.dashboard.token, "HX-Request": "true"}
+        super().__init__(
+            harness,
+            _HERE.parents[1],
+            research=_HERE / "research_at_test_time.py",
+            live=_HERE / "live_with_sim_broker.py",
+        )
 
     def _store_prices(self) -> None:
         days = sessions_of(US, date(2025, 7, 1), _LAST_CLOSE)
@@ -89,31 +86,9 @@ class Pc:
         broker.pound_in_dollars = 1.25
         broker.add_history("AAPL", closes[-60:], _LAST_CLOSE)
 
-    def _write_config(self) -> None:
-        folder, config = self.harness.folder, self.harness.config
-        for path in (_HERE.parents[1] / "src/strategy/implementations").glob("built_*.py"):
-            (folder / "src/strategy/implementations" / path.name).write_bytes(path.read_bytes())
-        config["backtest"] |= {
-            "walk_forward_windows": 2,
-            "walk_forward_tuning_ratio": 2,
-            "search_processes": 1,
-            "least_unseen_trades": 5,
-        }
-        config["monitoring"]["api_port"] = _free_port()
-        config["execution"]["strategies"] = []
-        self.harness.portfolio_apart = True
-        self.harness.write_config()
-        dashboard = {"research_config": "config.yaml", "accounts": ["config.yaml"]}
-        (folder / "dashboard.yaml").write_text(yaml.safe_dump(dashboard), encoding="utf-8")
-
-    def add_to_portfolio(self, name: str, weight: str) -> None:
-        form = self.client.get("/trading/paper").text
-        found = re.search(r'name="stamp" value="([^"]+)"', form)
-        assert found is not None, form
-        self.press("/trading/paper/add", name=name, weight=weight, stamp=found[1])
-        now = datetime.now().timestamp()
-        os.utime(self.harness.folder / "portfolio.yaml", (now, now))  # files have the real time, not that of the test
-        self.sim.set_clock()
+    def move_clock(self, text: str) -> None:
+        self.harness.set_time(text)
+        self.sim.set_clock(running=True)
 
     def open_market(self, day: str, price: float) -> None:
         self.move_clock(f"{day}T09:30:01")
@@ -127,10 +102,6 @@ class Pc:
         self.sim.call("add_history", symbol="AAPL", closes=self.closes[-60:], last=day)
         self.move_clock(f"{day}T16:30:00")
 
-    def held(self) -> dict[tuple[str, str], float]:
-        sql = "SELECT strategy_name, symbol, quantity FROM strategy_positions WHERE quantity != 0"
-        return {(name, symbol): quantity for name, symbol, quantity in self.harness.rows("live_state", sql)}
-
     def signals(self) -> int:
         [(count,)] = self.harness.rows("audit", "SELECT COUNT(*) FROM strategy_signals")
         return int(count)
@@ -139,52 +110,6 @@ class Pc:
         """The days that the drift check has measured."""
         sql = "SELECT session_date FROM drift_sessions WHERE begins = 0 ORDER BY id"
         return [day for (day,) in self.harness.rows("live_state", sql)]
-
-    def page(self, address: str) -> str:
-        answer = self.client.get(address)
-        assert answer.status_code == 200, (address, answer.text)
-        return re.sub(r"\s+", " ", re.sub(r"<[^>]+>", " ", answer.text))
-
-    def press(self, address: str, **form: Any) -> Any:
-        answer = self.client.post(address, data={"confirmed": "yes"} | form, headers=self.headers)
-        assert answer.status_code in (200, 204), (address, answer.text)
-        return answer
-
-    def run_job(self, address: str, **form: Any) -> str:
-        """Press a button that starts a run, and return the page of the run once it has finished."""
-        run = self.press(address, **form).headers["HX-Redirect"]
-        number = int(run.rsplit("/", 1)[1])
-        end = time.monotonic() + 240
-        while self.jobs.get(number).status not in ENDED:
-            assert time.monotonic() < end, self.jobs.tail(number, 30)
-            self.jobs.tick()
-            time.sleep(0.1)
-        job = self.jobs.get(number)
-        assert job.status.value == "finished", (job.error, self.jobs.tail(number, 40))
-        return self.page(run)
-
-    def wait(self, condition: Callable[[], Any], what: str, seconds: float = 30) -> Any:
-        end = time.monotonic() + seconds
-        while not (found := condition()):
-            if time.monotonic() > end:
-                output = (self.process.account.log_dir / "start_paper.txt").read_text(encoding="utf-8")[-4000:]
-                pytest.fail(f"timed out waiting for {what}\n{self.page('/parts/trading/paper')}\n{output}")
-            time.sleep(0.1)
-        return found
-
-    def shows(self, address: str, text: str, seconds: float = 30) -> None:
-        self.wait(lambda: text in self.page(address), f"'{text}' on {address}", seconds)
-
-    def move_clock(self, text: str) -> None:
-        self.harness.set_time(text)
-        self.sim.set_clock(running=True)
-
-    def end(self) -> None:
-        """Leave no process behind."""
-        child = self.process._child
-        if child is not None and child.poll() is None:
-            child.kill()
-            child.wait()
 
 
 @pytest.fixture
@@ -198,9 +123,7 @@ def test_from_a_new_strategy_to_a_filled_order_and_its_check(pc: Pc) -> None:
     rows = pc.harness.rows
 
     # Build it, test it, and promote what passed.
-    draft = {"definition": _IDEA, "symbol": "AAPL"}
-    saved = pc.client.post("/strategies/save", json=draft, headers=pc.headers)
-    assert saved.status_code == 200, saved.text
+    pc.save_strategy(_IDEA, "AAPL")
     pc.run_job("/strategies/dip/steps/start", step="cycle", until="", version="1", start="2025-08-01")
     path = pc.client.get("/parts/strategies/dip/path").text
     [run] = set(re.findall(r'href="/promote\?run=(\w+)&amp;strategy=dip"', path))
@@ -211,6 +134,7 @@ def test_from_a_new_strategy_to_a_filled_order_and_its_check(pc: Pc) -> None:
 
     # Give it money and start, before the market opens. Its last close was a dip, so it buys.
     pc.add_to_portfolio("dip_aapl", "25")
+    pc.sim.set_clock()
     pc.press("/trading/paper/start")
     pc.shows("/parts/trading/paper", "dip_aapl Active Weight 25.00%")
     assert "Changes wait for a restart" not in pc.page("/parts/trading/paper")
