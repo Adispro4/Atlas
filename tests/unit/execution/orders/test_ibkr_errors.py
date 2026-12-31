@@ -38,9 +38,9 @@ def _make_em(tmp_path: Path) -> ExecutionManager:
     """Create a fully wired ExecutionManager for error handling tests."""
     config = SystemConfig(
         risk={
-            "per_strategy_max_notional_usd": 25000,
+            "per_strategy_max_notional": 25000,
             "per_strategy_max_contracts": 100,
-            "max_position_size_usd": 50000,
+            "max_position_size": 50000,
             "concentration_limit_pct": 100.0,
         },
     )
@@ -331,9 +331,9 @@ def _make_em_no_audit() -> ExecutionManager:
     """Create an ExecutionManager WITHOUT audit_db_path for early-return tests."""
     config = SystemConfig(
         risk={
-            "per_strategy_max_notional_usd": 25000,
+            "per_strategy_max_notional": 25000,
             "per_strategy_max_contracts": 100,
-            "max_position_size_usd": 50000,
+            "max_position_size": 50000,
             "concentration_limit_pct": 100.0,
         },
     )

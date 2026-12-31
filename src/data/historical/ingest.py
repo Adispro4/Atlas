@@ -29,6 +29,7 @@ from src.core.config import DataConfig
 from src.data.historical import import_checks as checks
 from src.data.historical.import_preview import ImportPreview, bar_rows, bar_time
 from src.data.historical.import_validation import OhlcvValidator
+from src.data.historical.metadata import currency_conflict
 from src.data.historical.providers import check_provider
 
 
@@ -1064,7 +1065,19 @@ class DataIngester(OhlcvValidator):
         try:
             # One lock from reading the stored bars to the last write, so no download slips in between.
             with self._store.locked(config.symbol, config.sec_type, config.bar_size):
-                df_to_write, overlap_error = self._apply_overlap_policy(config, bars)
+                if self._metadata is None or config.currency is None:
+                    raise RuntimeError("an import needs the metadata of its store and a currency")
+                overlap_error = currency_conflict(
+                    self._metadata,
+                    config.symbol,
+                    config.sec_type,
+                    config.bar_size,
+                    config.currency,
+                    has_bars=self._store.exists(config.symbol, config.sec_type, config.bar_size),
+                )
+                df_to_write = bars
+                if overlap_error is None:
+                    df_to_write, overlap_error = self._apply_overlap_policy(config, bars)
                 if overlap_error is not None:
                     return IngestResult(success=False, warnings=warnings, error_message=overlap_error, preview=preview)
 

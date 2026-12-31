@@ -1,6 +1,6 @@
 {# One strategy of the form. row is None for the empty one that "Add a strategy" copies. #}
-{% macro versions(key, name, row) %}
-<div id="versions-{{ key }}" class="field">
+{% macro versions(key, name, row, oob=false) %}
+<div id="versions-{{ key }}" class="field"{% if oob %} hx-swap-oob="true"{% endif %}>
   <label for="version-{{ key }}">Version</label>
   <select id="version-{{ key }}" name="version-{{ key }}">
     {% if row and row.versions %}
@@ -14,8 +14,8 @@
 {% endmacro %}
 
 {# Where the prices come from. Nothing is shown while IBKR is the only choice. #}
-{% macro provider(form) %}
-<div id="provider-field" class="field"{% if form.providers == ["ibkr"] and not form.errors.get("provider") %} hidden{% endif %}>
+{% macro provider(form, oob=false) %}
+<div id="provider-field" class="field"{% if oob %} hx-swap-oob="true"{% endif %}{% if form.providers == ["ibkr"] and not form.errors.get("provider") %} hidden{% endif %}>
   {% if form.providers != ["ibkr"] or form.errors.get("provider") %}
   <label for="provider">Prices from</label>
   <select id="provider" name="provider" aria-describedby="provider-help error-provider">
@@ -27,8 +27,14 @@
 </div>
 {% endmacro %}
 
-{% macro info(key, row) %}
-<div id="info-{{ key }}" class="row-info">
+{% macro costs(form, oob=false) %}
+<dl id="cost-facts" class="facts"{% if oob %} hx-swap-oob="true"{% endif %}>
+  {% for name, value in form.costs %}<dt>{{ name }}</dt><dd>{{ value }}</dd>{% endfor %}
+</dl>
+{% endmacro %}
+
+{% macro info(key, row, oob=false) %}
+<div id="info-{{ key }}" class="row-info"{% if oob %} hx-swap-oob="true"{% endif %}>
   {% if row %}
   {% for text in row.errors %}<p class="field-error" id="row-error-{{ key }}-{{ loop.index }}">{{ text }}</p>{% endfor %}
   {% for note in row.notes %}<p class="notice">{{ note }}</p>{% endfor %}

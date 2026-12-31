@@ -25,6 +25,7 @@ from pydantic import ValidationError
 
 from src.core.config import SystemConfig
 from src.core.errors import PrecisionError
+from src.core.markets import US
 from src.execution.positions.portfolio_risk import (
     PortfolioValidationResult,
     PortfolioViolation,
@@ -49,8 +50,7 @@ def _make_context(
     ctx = MagicMock()
     ctx.config.execution.universe_strategies = universe_strategies or []
     ctx.config.execution.universe_bracket_overrides = {}
-    ctx.config.execution.daily_wake_time_et = "15:30"
-    ctx.config.execution.order_submission_deadline_et = "15:55"
+    ctx.config.execution.market_of.return_value = US
     ctx.config.execution.min_fresh_data_pct = 90.0
     ctx.config.backtest.universe_computation_timeout_sec = 10
     counter = {"val": 5000}
@@ -103,6 +103,7 @@ def _make_scheduler(
     gw.cancel_market_data = AsyncMock()
 
     return UniverseRebalanceScheduler(
+        rates=MagicMock(to_base=MagicMock(return_value=Decimal(1))),
         context=ctx,
         execution_manager=em,
         state_persistence=sp,

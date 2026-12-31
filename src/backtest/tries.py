@@ -33,7 +33,6 @@ if TYPE_CHECKING:
 __all__: list[str] = ["Setup", "Tried", "Tries", "Try", "process_count", "run_try"]
 
 _WAIT_SECONDS = 0.2
-_VIEW = "GBP"
 
 
 @dataclass(frozen=True)
@@ -68,7 +67,7 @@ class Try:
 
 @dataclass(frozen=True)
 class Tried:
-    """What a try reached, after costs, in GBP."""
+    """What a try reached, after costs, in the base currency."""
 
     total_return: float
     sharpe: float
@@ -95,8 +94,9 @@ def run_try(setup: Setup, one: Try, stop_requested: Callable[[], bool]) -> Tried
     if result.stopped:
         return None
     tables, _ = result_rows(plan, result)
+    view = setup.config.risk.base_currency
     [row] = tables["backtest_strategies"]
-    metrics = json.loads(row["metrics"])[_VIEW]
+    metrics = json.loads(row["metrics"])[view]
     for name in ("start_equity", "total_return", "max_drawdown"):
         if metrics[name] is None:
             msg = f"its {name.replace('_', ' ')} cannot be calculated"
@@ -105,8 +105,8 @@ def run_try(setup: Setup, one: Try, stop_requested: Callable[[], bool]) -> Tried
     days: list[tuple[date, float]] = []
     if one.with_days:
         before = metrics["start_equity"]
-        curve = [item for item in tables["backtest_equity"] if item["strategy"] and item["currency"] == _VIEW]
-        for day, item in zip([d for d in plan.sessions if d >= plan.first_day], curve, strict=True):
+        curve = [item for item in tables["backtest_equity"] if item["strategy"] and item["currency"] == view]
+        for day, item in zip([d for d in plan.days if d >= plan.first_day], curve, strict=True):
             if before <= 0:
                 msg = f"its capital was lost before {day}, so that day has no return"
                 raise StrategyBacktestError(msg)
@@ -140,14 +140,13 @@ def _plan(setup: Setup, one: Try) -> RunPlan:
         request,
         setup.config,
         lambda _run: setup.source,
-        setup.rates,
         load=lambda names, _root: {name: setup.symbols[name] for name in names},
         code_hash=setup.code_hash,
     )
-    if (plan.first_day, plan.sessions[-1]) != (one.start, one.end):
+    if (plan.first_day, plan.days[-1]) != (one.start, one.end):
         msg = (
             f"the stored daily bars do not allow a run from {one.start} to {one.end}: it could only go from "
-            f"{plan.first_day} to {plan.sessions[-1]}. Download the missing prices"
+            f"{plan.first_day} to {plan.days[-1]}. Download the missing prices"
         )
         raise StrategyBacktestError(msg)
     return plan

@@ -136,7 +136,7 @@ class ResearchTry:
 
 @dataclass(frozen=True)
 class ResearchDay:
-    """The return of one day of a test window of walk-forward, in GBP."""
+    """The return of one day of a test window of walk-forward, in the base currency."""
 
     window: int
     """Counted from 1."""

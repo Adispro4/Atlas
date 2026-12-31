@@ -230,7 +230,8 @@ class DataPages:
         research = settings.research
         self.dashboard = dashboard
         self.storage_root = Path(research.storage.historical_data_path).resolve()
-        self.prices = PriceData(self.storage_root, Path(research.storage.strategy_registry_db).resolve(), research.data)
+        registry = Path(research.storage.strategy_registry_db).resolve()
+        self.prices = PriceData(self.storage_root, registry, research.data, research.execution)
         self.uploads = settings.own_database.resolve().parent / "uploads"
         self.records: dict[str, _Upload] = {}
         self._guard = threading.Lock()
@@ -971,7 +972,7 @@ def import_bars(request: Request, upload_id: str) -> Response:
     root, provider = record.chart
     options = record.options
     series = Series(provider, options.symbol, options.sec_type, options.bar_size)
-    reader = PriceData(root, pages.prices.registry, pages.prices.data)
+    reader = PriceData(root, pages.prices.registry, pages.prices.data, pages.prices.execution)
     try:
         bars = reader.read(series)
         accepted, _problem = reader.accepted_jumps(series.symbol)

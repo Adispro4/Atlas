@@ -33,9 +33,9 @@ _ET = ZoneInfo("US/Eastern")
 def _make_config(**overrides: Any) -> SystemConfig:
     """Create a minimal SystemConfig with optional risk overrides."""
     risk = {
-        "per_strategy_max_notional_usd": 25000,
+        "per_strategy_max_notional": 25000,
         "per_strategy_max_contracts": 100,
-        "max_position_size_usd": 50000,
+        "max_position_size": 50000,
         "concentration_limit_pct": 30.0,
         **overrides,
     }
@@ -337,8 +337,8 @@ class TestGate5StaticSizeCap:
     def test_exceeds_per_strategy_notional_truncated(self) -> None:
         """Quantity exceeds per-strategy notional cap → truncated.
 
-        per_strategy_max_notional_usd=25000, per_strategy_max_contracts=1000,
-        max_position_size_usd=500000, last_price=150
+        per_strategy_max_notional=25000, per_strategy_max_contracts=1000,
+        max_position_size=500000, last_price=150
         → max qty by notional = 25000/150 = 166.666...
         → max qty by contracts = 1000
         → max qty by global = 500000/150 = 3333.33
@@ -346,9 +346,9 @@ class TestGate5StaticSizeCap:
         Request 200 → truncated to 166.67.
         """
         gate = _make_gate(
-            per_strategy_max_notional_usd=25000,
+            per_strategy_max_notional=25000,
             per_strategy_max_contracts=1000,
-            max_position_size_usd=500000,
+            max_position_size=500000,
         )
         result = gate.evaluate(**_base_kwargs(quantity=Decimal("200"), last_price=Decimal("150")))
         assert result.outcome == "truncated"
@@ -369,11 +369,11 @@ class TestGate5StaticSizeCap:
     def test_global_cap_more_restrictive(self) -> None:
         """Global cap more restrictive than per-strategy → uses global.
 
-        max_position_size_usd=1500, last_price=150 → max 10
-        per_strategy_max_notional_usd=25000 → max 166
+        max_position_size=1500, last_price=150 → max 10
+        per_strategy_max_notional=25000 → max 166
         Request 50 → truncated to 10 (global wins).
         """
-        gate = _make_gate(max_position_size_usd=1500)
+        gate = _make_gate(max_position_size=1500)
         result = gate.evaluate(**_base_kwargs(quantity=Decimal("50"), last_price=Decimal("150")))
         assert result.outcome == "truncated"
         assert result.final_quantity == Decimal("10")
@@ -385,10 +385,10 @@ class TestGate5StaticSizeCap:
         >0 for USD), the ceiling is always positive. This test verifies the
         Gate 5 truncation logic works correctly with tight caps.
         """
-        # per_strategy_max_notional_usd=100, last_price=150 → max qty ≈ 0.667
-        # per_strategy_max_contracts=100, max_position_size_usd=50000
+        # per_strategy_max_notional=100, last_price=150 → max qty ≈ 0.667
+        # per_strategy_max_contracts=100, max_position_size=50000
         # Request 10 shares at $150 = $1500 → truncated to 0.667
-        gate = _make_gate(per_strategy_max_notional_usd=100)
+        gate = _make_gate(per_strategy_max_notional=100)
         result = gate.evaluate(**_base_kwargs(quantity=Decimal("10"), last_price=Decimal("150")))
         assert result.outcome == "truncated"
         assert result.gate_number == 5
@@ -842,7 +842,7 @@ class TestGate5TruncatedToZeroSafetyNet:
     positive last_price, the ceiling is always > 0 — so this is a
     defensive safety net.
 
-    To exercise it, we set per_strategy_max_notional_usd so low that
+    To exercise it, we set per_strategy_max_notional so low that
     (max_notional / last_price) < requested quantity, but the ceiling
     is still positive. The truncation reduces to the ceiling, which is
     small but non-zero — so we verify the truncation path works with
@@ -856,14 +856,14 @@ class TestGate5TruncatedToZeroSafetyNet:
     def test_extreme_truncation_with_tiny_notional_cap(self) -> None:
         """Extremely tight notional cap → heavy truncation (ceiling still > 0).
 
-        per_strategy_max_notional_usd=1.0, last_price=1000.0
+        per_strategy_max_notional=1.0, last_price=1000.0
         → ceiling = 1.0 / 1000.0 = 0.001 (positive but tiny)
         → quantity=100 truncated to 0.001 (Gate 5 truncated, not zero)
         """
         gate = _make_gate(
-            per_strategy_max_notional_usd=1.0,
+            per_strategy_max_notional=1.0,
             per_strategy_max_contracts=10000,
-            max_position_size_usd=500000,
+            max_position_size=500000,
         )
         result = gate.evaluate(
             **_base_kwargs(
@@ -880,14 +880,14 @@ class TestGate5TruncatedToZeroSafetyNet:
     def test_truncation_selects_most_restrictive_ceiling(self) -> None:
         """When all three caps disagree, the most restrictive ceiling wins.
 
-        per_strategy_max_notional_usd=500 → 500/100 = 5.0
+        per_strategy_max_notional=500 → 500/100 = 5.0
         per_strategy_max_contracts=3       → 3.0
-        max_position_size_usd=200          → 200/100 = 2.0  ← wins
+        max_position_size=200          → 200/100 = 2.0  ← wins
         """
         gate = _make_gate(
-            per_strategy_max_notional_usd=500,
+            per_strategy_max_notional=500,
             per_strategy_max_contracts=3,
-            max_position_size_usd=200,
+            max_position_size=200,
         )
         result = gate.evaluate(
             **_base_kwargs(

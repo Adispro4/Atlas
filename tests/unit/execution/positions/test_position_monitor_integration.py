@@ -55,13 +55,13 @@ monitoring:
   api_port: 18421
 risk:
   kill_switch_max_drawdown_pct: 5.0
-  max_position_size_usd: 50000
-  daily_loss_limit_usd: 10000
-  per_strategy_max_notional_usd: 25000
+  max_position_size: 50000
+  daily_loss_limit: 10000
+  per_strategy_max_notional: 25000
   per_strategy_max_contracts: 100
   concentration_limit_pct: 30.0
-  margin_excess_liquidity_floor_usd: 5000
-  initial_equity_usd: 100000
+  margin_excess_liquidity_floor: 5000
+  initial_equity: 100000
   gap_scenario_action: "flatten_and_halt"
   reconciliation_policy: "halt_and_alert"
 capital:

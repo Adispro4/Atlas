@@ -121,7 +121,7 @@ from src.cli.research.universe_commands import (
 )
 
 # Re-export the shared formatters so old ``from commands import _fmt_*`` works.
-from src.cli.shared import _fmt_float, _fmt_int, _fmt_pct
+from src.cli.shared import _Default, _fmt_float, _fmt_int, _fmt_pct
 from src.core.config import SystemConfig, load_and_validate_config, resolve_config_path  # noqa: F401
 from src.core.logging import configure_logging
 
@@ -217,8 +217,8 @@ def _build_parser() -> argparse.ArgumentParser:
     dl.add_argument("--start", required=True, type=str, help="Start date (YYYYMMDD)")
     dl.add_argument("--end", default=None, type=str, help="End date (YYYYMMDD, default: today)")
     dl.add_argument("--sec-type", default="STK", choices=["STK", "OPT", "FUT"], help="Security type (default: STK)")
-    dl.add_argument("--exchange", default="SMART", type=str, help="Exchange (default: SMART)")
-    dl.add_argument("--currency", default="USD", type=str, help="Currency (default: USD)")
+    dl.add_argument("--exchange", default=_Default("SMART"), help="Exchange (default: that of the listing, else SMART)")
+    dl.add_argument("--currency", default=_Default("USD"), help="Currency (default: that of the listing, else USD)")
 
     # --- rates subcommand ---
     rates = subparsers.add_parser("rates", help="Download daily exchange rates from IBKR and keep them up to date")
@@ -500,7 +500,7 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     sb.add_argument("--start", type=str, help="First day to trade (YYYYMMDD)")
     sb.add_argument("--end", type=str, help="Last day (YYYYMMDD, default: newest stored bar)")
-    sb.add_argument("--initial-equity", type=float, help="In GBP (default: risk.initial_equity_usd converted)")
+    sb.add_argument("--initial-equity", type=float, help="In the base currency (default: risk.initial_equity)")
     sb.add_argument("--label", type=str, help="Name of the run")
     sb.add_argument("--created-by", type=str, help="Who asked for it (default: operator)")
     sb.add_argument("--batch", type=str, help="Name of the batch of ideas that it belongs to")

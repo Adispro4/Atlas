@@ -9,6 +9,8 @@ from typing import TYPE_CHECKING
 
 import pytest
 
+from src.core.config import MarketsConfig
+from src.core.markets import US
 from src.core.run_window import running_accounts
 from src.execution.orchestration import run_window
 
@@ -24,14 +26,11 @@ def _own_folder(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.chdir(tmp_path)
 
 
-def _config(strategies: tuple[str, ...] = ("a",)) -> SimpleNamespace:
+def _config() -> SimpleNamespace:
     return SimpleNamespace(
         ibkr=SimpleNamespace(trading_mode="paper"),
         execution=SimpleNamespace(
-            strategies=strategies,
-            universe_strategies=(),
-            daily_wake_time_et="09:00",
-            order_submission_deadline_et="09:25",
+            markets=MarketsConfig(US={"run": "09:00", "deadline": "09:25"}),
         ),
     )
 
@@ -58,7 +57,7 @@ def _sleeps(monkeypatch: pytest.MonkeyPatch, start: datetime, count: int) -> lis
 
     monkeypatch.setattr(run_window, "datetime", _Clock)
     monkeypatch.setattr(run_window, "sleep_until", sleep_until)
-    asyncio.run(run_window.hold_run_windows(_config()))  # type: ignore[arg-type]
+    asyncio.run(run_window.hold_run_windows(_config(), [US]))  # type: ignore[arg-type]
     return seen
 
 
@@ -81,12 +80,12 @@ def test_started_in_the_middle_of_a_window(monkeypatch: pytest.MonkeyPatch) -> N
 
 
 def test_follows_new_york_time_in_winter() -> None:
-    start, _ = run_window._window(_config(), date(2026, 12, 30))  # type: ignore[arg-type]
+    start, _ = run_window._windows(_config(), [US], date(2026, 12, 30))[0]  # type: ignore[arg-type]
     assert start == datetime(2026, 12, 30, 13, 45, tzinfo=UTC)
 
 
 def test_does_nothing_without_strategies() -> None:
-    asyncio.run(asyncio.wait_for(run_window.hold_run_windows(_config(strategies=())), 1.0))  # type: ignore[arg-type]
+    asyncio.run(asyncio.wait_for(run_window.hold_run_windows(_config(), []), 1.0))  # type: ignore[arg-type]
     assert running_accounts() == []
 
 

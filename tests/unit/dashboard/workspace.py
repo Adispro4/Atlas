@@ -14,7 +14,7 @@ import yaml
 
 from src.core.config import SystemConfig
 from src.execution.orders.execution import VirtualLedger
-from src.execution.state.history import HistoryStore
+from src.execution.state.history import HistoryStore, PortfolioEquity
 from src.execution.state.state import StatePersistence
 
 
@@ -67,12 +67,13 @@ def make_databases(
             pass
 
     asyncio.run(create())
+    # Without strategies the equity is the starting equity. The amount in dollars differs, to tell them apart.
     HistoryStore(audit_db).record_equity(
         date(2026, 3, 20),
-        equity=Decimal(equity),
-        initial_equity=Decimal(100000),
-        broker_net_liquidation=None,
-        strategies=[],
+        [
+            PortfolioEquity("GBP", Decimal(equity), None, []),
+            PortfolioEquity("USD", Decimal(equity) + 20000, None, []),
+        ],
     )
     now = datetime.now(UTC).isoformat()
     with closing(sqlite3.connect(state_db)) as connection, connection:

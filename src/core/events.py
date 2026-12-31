@@ -263,6 +263,14 @@ class ContractDetailsEvent(BaseGatewayEvent):
     contract_details: dict[str, Any]
 
 
+class MarketRuleEvent(BaseGatewayEvent):
+    """marketRule callback event: the lowest price and the price step of each range."""
+
+    type: str = "market_rule"
+    market_rule_id: int
+    steps: list[tuple[float, float]]
+
+
 # ── Time Events ───────────────────────────────────────────────────────────────
 
 

@@ -8,20 +8,24 @@ logging. Money is ``Decimal``.
 from __future__ import annotations
 
 import math
+from dataclasses import dataclass
 from datetime import timedelta
 from decimal import ROUND_DOWN, ROUND_HALF_UP, ROUND_UP, Decimal
 from typing import TYPE_CHECKING
 
 
 if TYPE_CHECKING:
-    from collections.abc import Collection
+    from collections.abc import Collection, Iterable
     from datetime import date
 
 
 __all__: list[str] = [
+    "US_STEPS",
+    "PriceSteps",
     "affordable_shares",
     "brackets_fit",
     "concentration_problem",
+    "currency_exposure_problem",
     "derived_entry_price",
     "exit_goal",
     "extends_position",
@@ -42,20 +46,43 @@ _HUNDRED = Decimal(100)
 # ── Prices ───────────────────────────────────────────────────────────────────
 
 
-def to_tick(price: Decimal, rounding: str = ROUND_HALF_UP) -> Decimal:
-    """Round a US stock price to what IBKR accepts: cents, or hundredths of a cent below $1."""
-    return price.quantize(Decimal("0.01") if price >= 1 else Decimal("0.0001"), rounding=rounding)
+@dataclass(frozen=True)
+class PriceSteps:
+    """The step between two valid prices, which depends on the price."""
+
+    ladder: tuple[tuple[Decimal, Decimal], ...]
+    """The lowest price of each range and its step, in rising order."""
+
+    def __post_init__(self) -> None:
+        lowest = [price for price, _ in self.ladder]
+        if not lowest or lowest != sorted(set(lowest)) or any(step <= _ZERO for _, step in self.ladder):
+            msg = f"not a ladder of price steps: {self.ladder}"
+            raise ValueError(msg)
+
+    def at(self, price: Decimal) -> Decimal:
+        """The step at *price*."""
+        return next((step for lowest, step in reversed(self.ladder) if price >= lowest), self.ladder[0][1])
 
 
-def derived_entry_price(action: str, last_close: Decimal, collar_pct: Decimal) -> Decimal:
+US_STEPS = PriceSteps(((_ZERO, Decimal("0.0001")), (Decimal(1), Decimal("0.01"))))
+"""US stocks: cents, or hundredths of a cent below $1."""
+
+
+def to_tick(price: Decimal, rounding: str = ROUND_HALF_UP, steps: PriceSteps = US_STEPS) -> Decimal:
+    """Round a price to one that IBKR accepts."""
+    step = steps.at(price)
+    return (price / step).to_integral_value(rounding) * step
+
+
+def derived_entry_price(action: str, last_close: Decimal, collar_pct: Decimal, steps: PriceSteps = US_STEPS) -> Decimal:
     """Limit of an entry at the open without a price of its own: at most *collar_pct* worse than the last close.
 
     See ``docs/design-notes.md`` #30.
     """
     collar = last_close * collar_pct / 100
     if action == "BUY":
-        return to_tick(last_close + collar, ROUND_DOWN)
-    return to_tick(last_close - collar, ROUND_UP)
+        return to_tick(last_close + collar, ROUND_DOWN, steps)
+    return to_tick(last_close - collar, ROUND_UP, steps)
 
 
 def price_is_acceptable(
@@ -99,6 +126,23 @@ def concentration_problem(exposure: Decimal, equity: Decimal | None, limit_pct: 
     if equity is None or equity <= _ZERO:
         return "equity_unknown"
     return "concentration_limit" if exposure > equity * limit_pct / _HUNDRED else None
+
+
+def currency_exposure_problem(
+    held: Decimal, order: Decimal, pending: Iterable[Decimal], equity: Decimal | None, limit_pct: Decimal
+) -> str | None:
+    """Beside Gate 6: why an entry into something that depends on a foreign currency is refused, or ``None``.
+
+    *held* is the net value that depends on this currency, *order* the signed
+    value of the entry, and *pending* the signed values that working entries
+    could add. Those of the other side do not count for or against the order,
+    because they may never fill.
+    """
+    if equity is None or equity <= _ZERO:
+        return "equity_unknown"
+    side = 1 if order > _ZERO else -1
+    after = side * (held + order) + sum((side * value for value in pending if side * value > _ZERO), _ZERO)
+    return "currency_exposure_limit" if after > equity * limit_pct / _HUNDRED else None
 
 
 def affordable_shares(free_capital: Decimal, price: Decimal) -> Decimal:

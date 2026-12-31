@@ -81,9 +81,9 @@ class TestKnownEventTypes:
     def test_is_frozenset(self) -> None:
         assert isinstance(KNOWN_EVENT_TYPES, frozenset)
 
-    def test_has_26_members(self) -> None:
+    def test_has_27_members(self) -> None:
         """Design doc code block defines 23 event type strings; prices and equity add 2."""
-        assert len(KNOWN_EVENT_TYPES) == 26
+        assert len(KNOWN_EVENT_TYPES) == 27
 
     def test_all_members_are_strings(self) -> None:
         for t in KNOWN_EVENT_TYPES:

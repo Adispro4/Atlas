@@ -35,9 +35,9 @@ _ET = ZoneInfo("US/Eastern")
 def _make_config(**overrides: Any) -> SystemConfig:
     """Create a minimal SystemConfig with optional risk overrides."""
     risk = {
-        "per_strategy_max_notional_usd": 25000,
+        "per_strategy_max_notional": 25000,
         "per_strategy_max_contracts": 100,
-        "max_position_size_usd": 50000,
+        "max_position_size": 50000,
         "concentration_limit_pct": 30.0,
         **overrides,
     }
@@ -324,7 +324,7 @@ class TestUniverseUnchangedGates:
 
     def test_gate5_size_cap_truncates(self) -> None:
         """Oversized quantity → Gate 5 truncates for universe."""
-        gate = _make_gate(per_strategy_max_notional_usd=1000)
+        gate = _make_gate(per_strategy_max_notional=1000)
         result = gate.evaluate(
             **_base_kwargs(
                 quantity=Decimal("1000"),

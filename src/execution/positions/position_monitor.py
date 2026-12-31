@@ -28,6 +28,7 @@ from src.core.errors import IBKRError
 from src.core.precision import to_execution_decimal
 from src.execution.state._position_utils import (
     compute_net_virtual_positions,
+    identity_by_symbol,
     newest_positions,
 )
 
@@ -518,7 +519,7 @@ class PositionMonitor:
             return None
 
         physical = newest_positions(reports)
-        self._physical_identity_map = {identity[0]: identity for identity in physical}
+        self._physical_identity_map = identity_by_symbol(physical, self._ledger.currency_of)
         return physical
 
     # ── Discrepancy Classification ───────────────────────────────────────

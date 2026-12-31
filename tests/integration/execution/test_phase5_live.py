@@ -213,8 +213,7 @@ async def _build_shutdown_manager(
     shutdown_event = asyncio.Event()
 
     equity_provider = TickBasedEquityProvider(
-        ledger=ledger,
-        initial_equity=to_execution_decimal(config.risk.initial_equity_usd),
+        ledger=ledger, initial_equity=to_execution_decimal(config.risk.initial_equity), currency="GBP"
     )
 
     execution_manager = ExecutionManager(
@@ -245,7 +244,7 @@ async def _build_shutdown_manager(
         gateway=gateway,
         state_persistence=sp,
         daily_circuit_breaker=daily_breaker,
-        initial_hwm=to_execution_decimal(config.risk.initial_equity_usd),
+        initial_hwm=to_execution_decimal(config.risk.initial_equity),
     )
 
     sp.update_phase("reconciling")
@@ -573,11 +572,11 @@ def test_equity_provider_with_real_position(tmp_path: Path) -> None:
     async def _run() -> None:
         config = _load_config()
         ctx, gw, oid, q, rl = _build_infra(config, tmp_path)
-        initial_equity = to_execution_decimal(config.risk.initial_equity_usd)
+        initial_equity = to_execution_decimal(config.risk.initial_equity)
 
         ledger = VirtualLedger()
         prices = PriceBook(gateway=gw)
-        provider = TickBasedEquityProvider(ledger=ledger, initial_equity=initial_equity, prices=prices)
+        provider = TickBasedEquityProvider(ledger=ledger, initial_equity=initial_equity, prices=prices, currency="GBP")
 
         async with gw:
             oid.seed(gw._next_valid_order_id)
@@ -963,11 +962,11 @@ def test_daily_breaker_bracket_preserving_cancel(tmp_path: Path) -> None:
                     state_persistence=sp,
                 )
                 # First call captures session-start equity
-                initial_equity = to_execution_decimal(config.risk.initial_equity_usd)
+                initial_equity = to_execution_decimal(config.risk.initial_equity)
                 breaker.evaluate(initial_equity)
 
                 # Second call with equity below limit triggers halt
-                loss_amount = to_execution_decimal(config.risk.daily_loss_limit_usd) + Decimal("1")
+                loss_amount = to_execution_decimal(config.risk.daily_loss_limit) + Decimal("1")
                 breached_equity = initial_equity - loss_amount
                 triggered = breaker.evaluate(breached_equity)
 

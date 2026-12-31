@@ -6,6 +6,7 @@ from datetime import UTC, date, datetime
 
 import pytest
 
+from src.core.markets import US
 from src.execution.orders.trading_hours import TradingHours
 
 
@@ -47,10 +48,14 @@ def test_open_and_opening_later(hours: TradingHours, utc: str, is_open: bool, op
 
 
 def test_a_holiday_is_known_and_an_unlisted_day_is_not(hours: TradingHours) -> None:
-    assert hours.knows("AAPL", date(2026, 12, 25))
-    assert hours.session("AAPL", date(2026, 12, 25)) is None
-    assert not hours.knows("AAPL", date(2026, 12, 30))
-    assert not hours.knows("MSFT", date(2026, 12, 29))
+    assert hours.session("MSFT", date(2026, 12, 29)) is None  # neither it nor its market has hours
+    hours.update_market(US, "20261225:0930-20261225:1600", "US/Eastern")
+    assert hours.session("AAPL", date(2026, 12, 25)) is None  # its own holiday, not the market's session
+    assert hours.session("MSFT", date(2026, 12, 25)) is not None
+    hours.update_market(US, HOURS, "US/Eastern")
+    assert hours.knows_market(US, date(2026, 12, 25))
+    assert hours.market_session(US, date(2026, 12, 25)) is None
+    assert not hours.knows_market(US, date(2026, 12, 30))
 
 
 @pytest.mark.parametrize(
@@ -58,17 +63,17 @@ def test_a_holiday_is_known_and_an_unlisted_day_is_not(hours: TradingHours) -> N
     [("", "US/Eastern"), ("20261229:open", "US/Eastern"), (HOURS, "Nowhere"), (HOURS, "")],
 )
 def test_unknown_symbol_and_unreadable_hours_count_as_closed(hours: TradingHours, text: str, zone: str) -> None:
-    """Until SPY's hours are known. They stand for every symbol without readable hours of its own."""
+    """Until the market's hours are known. They stand for every symbol without readable hours of its own."""
     now = datetime(2026, 12, 29, 15, 0, tzinfo=UTC)
     assert not hours.is_within_rth("MSFT", now)
     hours.update("MSFT", text, zone)
     assert not hours.is_within_rth("MSFT", now)
-    hours.update("SPY", HOURS, "US/Eastern")
+    hours.update_market(US, HOURS, "US/Eastern")
     assert hours.is_within_rth("MSFT", now)
     assert not hours.is_within_rth("MSFT", datetime(2026, 12, 25, 15, 0, tzinfo=UTC))
 
 
 def test_a_symbol_keeps_its_own_hours(hours: TradingHours) -> None:
-    hours.update("SPY", "20261229:0930-20261229:1600;20261223:CLOSED", "US/Eastern")
+    hours.update_market(US, "20261229:0930-20261229:1600;20261223:CLOSED", "US/Eastern")
     assert hours.is_within_rth("AAPL", datetime(2026, 12, 23, 15, 0, tzinfo=UTC))
     assert not hours.is_within_rth("MSFT", datetime(2026, 12, 23, 15, 0, tzinfo=UTC))

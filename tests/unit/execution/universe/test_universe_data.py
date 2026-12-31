@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from datetime import date
+from decimal import Decimal
 from typing import TYPE_CHECKING, Any
 from unittest.mock import MagicMock
 
@@ -12,6 +13,7 @@ import pytest
 from hypothesis import given, settings
 from hypothesis import strategies as st
 
+from src.core.config import ExecutionConfig
 from src.core.errors import IBKRError
 from src.data.historical.parquet_store import ParquetStore
 from src.execution.orchestration import schedule
@@ -56,8 +58,9 @@ def _load(store: Any, broker: _Broker, symbols: list[str], *, needed: float = 90
     inputs["schedule"].can_retry = lambda: next(remaining, False)
     inputs["schedule"].new_sessions.return_value = [LAST_SESSION]
     context = MagicMock()
-    context.config.execution.min_fresh_data_pct = needed
+    context.config.execution = ExecutionConfig(min_fresh_data_pct=needed)
     scheduler = UniverseRebalanceScheduler(
+        rates=MagicMock(to_base=MagicMock(return_value=Decimal(1))),
         context=context,
         execution_manager=MagicMock(),
         state_persistence=MagicMock(),
@@ -201,6 +204,12 @@ def test_prop_5_freshness_gate(data: st.DataObject) -> None:
 # ── The refresh after the close ──────────────────────────────────────────────
 
 
+def _us_context() -> MagicMock:
+    context = MagicMock()
+    context.config.execution = ExecutionConfig()
+    return context
+
+
 @pytest.mark.parametrize("text", ["20261228", "1798416000"])
 def test_bar_dates(text: str) -> None:
     parsed = _parse_bar_date(text)
@@ -219,7 +228,7 @@ def test_refresh_stores_todays_bar_only_after_the_close(
     """15:00 and 17:00 in New York."""
     time_machine.move_to(pd.Timestamp(f"2026-12-29T{hour}:00Z").to_pydatetime(), tick=False)
     store.write(daily_bars(last=date(2026, 12, 23)), "AAA", "STK", "1 day")
-    task = EODRefreshTask(MagicMock(), MagicMock(), store, asyncio.Event(), releases={})
+    task = EODRefreshTask(_us_context(), MagicMock(), store, asyncio.Event(), releases={})
     assert task._missing_duration("AAA", "STK") == "13 D"  # and a week that is known already
     assert task._missing_duration("BBB", "STK") == "1 D"
     bar = dict.fromkeys(("open", "high", "low", "close", "volume"), 100.0)
@@ -229,7 +238,7 @@ def test_refresh_stores_todays_bar_only_after_the_close(
 
 def test_refresh_leaves_a_split_to_the_next_morning(store: ParquetStore) -> None:
     store.write(daily_bars(100.0), "AAA", "STK", "1 day")
-    task = EODRefreshTask(MagicMock(), MagicMock(), store, asyncio.Event(), releases={})
+    task = EODRefreshTask(_us_context(), MagicMock(), store, asyncio.Event(), releases={})
     bar = dict.fromkeys(("open", "high", "low", "close", "volume"), 50.0)
     days = pd.bdate_range("2026-12-21", "2026-12-28")
     assert not task._write_bars([bar | {"date": f"{day:%Y%m%d}"} for day in days], "AAA", "STK")

@@ -937,14 +937,8 @@ class TestRehydratePositions:
             # Monkey-patch to_execution_decimal to fail for bad_strat's quantity
             from src.core.precision import to_execution_decimal as original_to_decimal
 
-            call_count = 0
-
             def _patched_to_decimal(value: float, **kwargs: object) -> Decimal:
-                nonlocal call_count
-                call_count += 1
-                # Each row has 3 monetary conversions (qty, avg_price, realized_pnl).
-                # First row: calls 1-3; second row: call 4 → raise
-                if call_count == 4:
+                if value == 50.0:
                     raise PrecisionError("test precision failure", value)
                 return original_to_decimal(value, **kwargs)
 

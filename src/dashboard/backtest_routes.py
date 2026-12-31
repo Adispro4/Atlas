@@ -27,6 +27,7 @@ from src.core.backtest_references import MAX_NOTE, ReferenceStore
 from src.core.config import TransactionCostConfig
 from src.core.const import SYMBOL_PATTERN
 from src.core.definitions import BUILT_FILES
+from src.core.markets import US
 from src.core.releases import open_read_only
 from src.dashboard.backtest_shared import (
     STATUS_WORDS,
@@ -404,14 +405,25 @@ def _repeat(run: data.Run, strategies: Sequence[Mapping[str, Any]]) -> list[dict
     return found
 
 
-def _settings_lines(run: data.Run) -> list[tuple[str, str]]:
+def _settings_lines(run: data.Run, symbols: Sequence[str]) -> list[tuple[str, str]]:
+    """The costs of the markets of *symbols* and the limits, from the settings that were saved with the run."""
     backtest = run.settings.get("backtest") or {}
     risk = run.settings.get("risk") or {}
-    costs = (backtest.get("transaction_costs") or {}).get("equities") or TransactionCostConfig().model_dump()
-    lines = cost_lines(costs, backtest.get("default_slippage_bps"), risk.get("entry_collar_pct"))
+    # Runs saved before there was a second market have no listings: all their symbols are US stocks.
+    listings = (run.settings.get("execution") or {}).get("listings") or {}
+    found = [listings.get(symbol) or {} for symbol in symbols]
+    lines = cost_lines(
+        [(item.get("market", US.name), item.get("currency", "USD")) for item in found],
+        (backtest.get("transaction_costs") or {}).get("equities") or TransactionCostConfig().model_dump(),
+        backtest.get("london_costs") or {},
+        backtest.get("default_slippage_bps"),
+        risk.get("entry_collar_pct"),
+    )
+    # Runs saved before the base currency was a setting name their amounts with _usd.
+    suffix, currency = ("", risk["base_currency"]) if "base_currency" in risk else ("_usd", "USD")
     limits = [
-        ("Daily loss limit (USD)", risk.get("daily_loss_limit_usd")),
-        ("Largest position (USD)", risk.get("max_position_size_usd")),
+        (f"Daily loss limit ({currency})", risk.get(f"daily_loss_limit{suffix}")),
+        (f"Largest position ({currency})", risk.get(f"max_position_size{suffix}")),
         ("Kill switch at a fall of (%)", risk.get("kill_switch_max_drawdown_pct")),
         ("One symbol at most (% of equity)", risk.get("concentration_limit_pct")),
     ]
@@ -459,7 +471,7 @@ def result(request: Request, run_id: str) -> HTMLResponse:
     symbols = store.symbols(run_id)
     context.update(
         repeat=_repeat(run, strategies),
-        settings_lines=_settings_lines(run),
+        settings_lines=_settings_lines(run, [str(row["symbol"]) for row in symbols]),
         symbol_rows=[
             [
                 row["symbol"],

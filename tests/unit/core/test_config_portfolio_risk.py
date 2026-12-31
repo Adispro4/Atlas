@@ -272,7 +272,7 @@ class TestRiskConfigPortfolioField:
     def test_existing_fields_preserved(self) -> None:
         risk = RiskConfig()
         assert risk.concentration_limit_pct == 30.0
-        assert risk.initial_equity_usd == 100_000.0
+        assert risk.initial_equity == 100_000.0
         assert risk.kill_switch_max_drawdown_pct == 5.0
 
 

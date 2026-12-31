@@ -6,10 +6,15 @@ from datetime import date
 from typing import TYPE_CHECKING, Any
 
 import pytest
+import yaml
+from fastapi.testclient import TestClient
 
-from src.backtest.sessions import us_sessions
+from src.backtest.sessions import sessions_of
 from src.core.definitions import DefinitionStore
+from src.core.markets import LONDON, US
 from src.core.research_store import ResearchPeriods, first_unseen_day
+from src.dashboard.app import create_app
+from src.dashboard.settings import load_settings
 from src.data.historical.parquet_store import ParquetStore
 from src.data.historical.providers import provider_root
 from src.strategy.building import save_draft
@@ -26,12 +31,11 @@ from tests.unit.dashboard.test_backtest_routes import (
     settings,  # noqa: F401
     text_of,
 )
-from tests.unit.strategy.built import CLOSE, above, number, side, single
+from tests.unit.dashboard.workspace import write_yaml
+from tests.unit.strategy.built import CLOSE, above, number, ranked, side, single
 
 
 if TYPE_CHECKING:
-    from fastapi.testclient import TestClient
-
     from src.dashboard.rendering import Dashboard
     from tests.unit.backtest.test_strategy_runs import Folder
 
@@ -50,7 +54,7 @@ def day(value: date) -> str:
 
 def expected_day() -> date:
     """What the first run from ``_START`` keeps the days from, by the rule of the backtest itself."""
-    return first_unseen_day(us_sessions(_START, _NEWEST), 0.3)
+    return first_unseen_day(sessions_of(US, _START, _NEWEST), 0.3)
 
 
 def keep_from(folder: Folder, name: str, first: date) -> None:  # noqa: F811
@@ -81,7 +85,7 @@ def test_the_form_says_before_the_start_what_is_tested_and_what_is_kept_aside(
 ) -> None:
     build(folder)
     unseen = expected_day()
-    before = max(d for d in us_sessions(_START, _NEWEST) if d < unseen)
+    before = max(d for d in sessions_of(US, _START, _NEWEST) if d < unseen)
 
     said = period_of(post(client, dashboard, _CHECK, form(DIP)).text)
 
@@ -368,3 +372,108 @@ def test_the_whole_request_of_the_form(
 
     wanted: Any = request_of(queued(client)[0])
     assert (wanted.develop, wanted.provider, wanted.created_by, wanted.unseen_from) == (True, "ibkr", "operator", None)
+
+
+# ── London and the base currency ─────────────────────────────────────────
+
+
+def _with_london(folder: Folder, base: str = "GBP") -> tuple[TestClient, Dashboard]:  # noqa: F811
+    """A dashboard whose research config lists ``LDN``, a fund in London, and has its prices."""
+    path = folder.root / "config" / "config.yaml"
+    raw = yaml.safe_load(path.read_text(encoding="utf-8"))
+    raw["execution"] = {"listings": {"LDN": {"primary_exchange": "LSEETF", "currency": "GBP", "market": "LONDON"}}}
+    raw["risk"] = {"base_currency": base}
+    write_yaml(path, raw)
+    folder.bars("LDN", market=LONDON)
+    app = create_app(load_settings(folder.root / "config" / "dashboard.yaml"))
+    return TestClient(app, base_url="http://127.0.0.1:8420"), app.state.dashboard
+
+
+def _page_of(client: TestClient, strategy: str) -> str:
+    return text_of(client.get(f"/backtests/new?strategy={strategy}"))
+
+
+def test_the_costs_are_those_of_the_market_of_the_strategy(folder: Folder) -> None:  # noqa: F811
+    client, _ = _with_london(folder)
+    build(folder, "us", "AAA")
+    build(folder, "uk", "LDN")
+
+    american = _page_of(client, "us")
+    british = _page_of(client, "uk")
+
+    assert "0.005 per share, at least 1, at most 0.5% of the value" in american
+    assert "London" not in american
+    assert "Commission for each order in London, listed in GBP" in british
+    assert "0.05% of the value of an order, at least 3 GBP, with no maximum" in british
+    assert "per share" not in british
+
+
+def test_two_strategies_of_two_markets_show_both_costs(folder: Folder) -> None:  # noqa: F811
+    client, dashboard = _with_london(folder)
+    build(folder, "us", "AAA")
+    build(folder, "uk", "LDN")
+    rows = [{"name": name, "shown": name, "version": "1"} for name in ("us", "uk")]
+
+    response = post(client, dashboard, _CHECK, form(*rows))
+
+    assert "Commission for each order in New York" in response.text
+    assert "Commission for each order in London, listed in GBP" in response.text
+    assert 'id="cost-facts" class="facts" hx-swap-oob="true"' in response.text
+    assert 'id="info-0" class="row-info" hx-swap-oob="true"' in response.text
+    assert 'id="provider-field" class="field" hx-swap-oob="true"' in response.text
+    assert "&#34;true" not in response.text
+    assert "A backtest refuses" not in response.text
+
+
+def test_a_strategy_of_two_markets_is_refused_before_the_start(folder: Folder) -> None:  # noqa: F811
+    client, dashboard = _with_london(folder)
+    definition = ranked("both", symbols=["AAA", "LDN"], hold=1)
+    save_draft(
+        read_draft({"definition": definition}),
+        DefinitionStore(folder.database),
+        implementations=folder.implementations,
+    )
+
+    response = post(client, dashboard, "/backtests/start", form({"name": "both", "shown": "both", "version": "1"}))
+
+    assert "both uses symbols from London and New York, which open at different times." in response.text
+    assert queued(client) == []
+
+
+def test_the_days_kept_aside_count_the_sessions_of_london(folder: Folder) -> None:  # noqa: F811
+    client, dashboard = _with_london(folder)
+    build(folder, "uk", "LDN")
+    days = sessions_of(LONDON, _START, _NEWEST)
+    unseen = first_unseen_day(days, 0.3)
+    assert unseen != expected_day()  # New York was closed on 16 February
+
+    response = post(client, dashboard, _CHECK, form({"name": "uk", "shown": "uk", "version": "1"}))
+
+    assert f"from {day(unseen)} are kept aside" in period_of(response.text)
+
+
+@pytest.mark.parametrize("base", ["GBP", "USD"])
+def test_the_starting_money_is_in_the_base_currency(folder: Folder, base: str) -> None:  # noqa: F811
+    client, _ = _with_london(folder, base)
+    build(folder)
+
+    text = _page_of(client, "")
+
+    assert f"Starting money in {base}" in text
+    assert f"the amount of the config, {base} 100,000, which is counted in {base}." in text
+    assert "Choose a strategy to see the commission" in text
+
+
+def test_run_again_does_not_take_over_an_amount_of_another_currency(
+    client: TestClient,
+    folder: Folder,  # noqa: F811
+) -> None:
+    build(folder)
+    run_id = built_run(folder, initial_equity=25000)
+    assert 'value="25000"' in client.get(f"/backtests/new?run={run_id}").text
+
+    other, _ = _with_london(folder, "USD")
+    page = other.get(f"/backtests/new?run={run_id}")
+
+    assert 'value="25000"' not in page.text
+    assert "counted in GBP, so its amount is not filled in." in text_of(page)

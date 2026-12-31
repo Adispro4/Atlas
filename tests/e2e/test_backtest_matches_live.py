@@ -364,12 +364,18 @@ class _SameUniverse(BaseUniverseStrategy):
 
 
 def _trade_backtest(
-    harness: Harness, market: Market, name: str | None = None, past: TradedPast | None = None
+    harness: Harness,
+    market: Market,
+    name: str | None = None,
+    past: TradedPast | None = None,
+    *,
+    currencies: tuple[str, ...] = ("USD",),
 ) -> tuple[Records, StrategyBacktestResult]:
     """The run of all strategies, or of *name* alone over its *past*."""
     config = load_and_validate_config(harness.folder / "config.yaml")
-    equity = Decimal(str(config.risk.initial_equity_usd)) if past is None else past.terms[past.start].account_equity
-    tester = StrategyBacktester(config, ExchangeRates({}), initial_equity=equity, currencies=["USD"])
+    equity = Decimal(str(config.risk.initial_equity)) if past is None else past.terms[past.start].account_equity
+    rates = ExchangeRates({("GBP", "USD"): dict.fromkeys(market.days, Decimal(1))})  # as the simulated broker
+    tester = StrategyBacktester(config, rates, initial_equity=equity, currencies=currencies)
     records = Records()
     rules = {"ruled": market.closing_rule(records.told)}
     items = [
@@ -384,10 +390,10 @@ def _trade_backtest(
         columns = ["open", "high", "low", "close", "volume"]
         frames[symbol] = pd.DataFrame([row[1:] for row in rows], columns=columns, index=index)
     if past is None:
-        result = tester.run(items, frames, market.days, market.days[HISTORY])
+        result = tester.run(items, frames, {"US": market.days}, market.days[HISTORY])
     else:
         items = [item for item in items if item.name == name]
-        result = tester.run(items, frames, market.days, past.start, past=past)
+        result = tester.run(items, frames, {"US": market.days}, past.start, past=past)
 
     for record in result.signals:
         wanted = float(record.wanted or 0)
@@ -424,10 +430,10 @@ def _short_waits(monkeypatch: pytest.MonkeyPatch) -> None:
 def _settings(harness: Harness) -> None:
     harness.config["risk"] |= {
         "kill_switch_max_drawdown_pct": 100.0,
-        "daily_loss_limit_usd": 1e9,
-        "initial_equity_usd": 50_000.0,
-        "max_position_size_usd": 20_000.0,
-        "per_strategy_max_notional_usd": 12_000.0,
+        "daily_loss_limit": 1e9,
+        "initial_equity": 50_000.0,
+        "max_position_size": 20_000.0,
+        "per_strategy_max_notional": 12_000.0,
         "per_strategy_max_contracts": 150,
         "concentration_limit_pct": 30.0,
     }
@@ -467,6 +473,21 @@ def test_backtest_and_live_make_the_same_trades(harness: Harness, seed: int) -> 
     _check_replays(harness, market, live)
 
 
+def test_backtest_and_live_agree_with_a_limit_on_one_currency(harness: Harness) -> None:
+    """The account counts in pounds, so every share here is dollar exposure."""
+    _settings(harness)
+    harness.config["risk"]["max_currency_exposure_pct"] = 40.0
+    market = _market(2, 25)
+    live = _trade_live(harness, market)
+    backtest, result = _trade_backtest(harness, market, currencies=("GBP", "USD"))
+    for day in market.days[HISTORY:]:
+        for part in ("signals", "fills", "positions", "equity"):
+            tested, traded = _of_day(getattr(backtest, part), day), _of_day(getattr(live, part), day)
+            assert tested == traded, f"{part} on {day}\nbacktest: {tested}\nlive:     {traded}"
+    assert "currency_exposure_limit" in {record.reason for record in result.signals}
+    assert result.trades, "the limit does not stop everything"
+
+
 def _check_replays(harness: Harness, market: Market, live: Records) -> None:
     """Each release alone over the days it traded does the same again, also from a later day with its position.
 
@@ -478,7 +499,7 @@ def _check_replays(harness: Harness, market: Market, live: Records) -> None:
     for name in STRATEGIES | UNIVERSES:
         release_id = harness.releases().get(name).release_id
         for start in (None, market.days[HISTORY + 9], market.days[HISTORY + 24]):
-            past = read_traded_past(name, release_id, *databases, start=start)
+            past = read_traded_past(name, release_id, *databases, base_currency="GBP", start=start)
             began_with += len(past.positions)
             replayed, _result = _trade_backtest(harness, market, name, past)
             traded = [record for record in live.signals if record[1] == name and record[0] >= past.start]

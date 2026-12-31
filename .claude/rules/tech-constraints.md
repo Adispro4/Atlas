@@ -16,6 +16,7 @@ paths:
 - Use `decimal.Decimal` for ALL live order sizing, PnL accounting, capital allocation, fee computations, account balance checks, and risk gate threshold comparisons.
 - NEVER use `float` or `numpy.float64` for real money, position sizes, or fees in the live path.
 - NEVER mix `float` and `Decimal` arithmetic. Convert explicitly at the boundary.
+- NEVER add amounts of different currencies directly. Convert with `LiveRates` or `ExchangeRates` first.
 
 ### Type Casting Boundary
 - ALL float64→Decimal transitions route through `to_execution_decimal()` in `src/core/precision.py`.

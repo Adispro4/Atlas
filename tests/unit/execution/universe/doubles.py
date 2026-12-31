@@ -25,6 +25,7 @@ def morning_inputs(*, past_deadline: bool = False) -> dict[str, Any]:
     schedule.can_retry.return_value = not past_deadline
     return {
         "schedule": schedule,
+        "finder": MagicMock(confirm=AsyncMock(return_value=True)),
         "requests": MagicMock(daily_bars=AsyncMock(return_value=[])),
         "prices": PriceBook(gateway=MagicMock()),
         "checker": BarChecker(DataConfig(), frozenset),

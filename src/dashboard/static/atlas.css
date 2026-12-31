@@ -61,6 +61,7 @@ p:last-child { margin-bottom: 0; }
 
 .skip { position: absolute; left: -999px; }
 .skip:focus { left: var(--space); top: var(--space); background: var(--surface); padding: var(--space); z-index: 1; }
+[hidden] { display: none !important; }
 .hidden { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 
 .topbar {

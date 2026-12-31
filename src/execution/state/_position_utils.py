@@ -21,7 +21,7 @@ from src.core.precision import to_execution_decimal
 
 
 if TYPE_CHECKING:
-    from collections.abc import Iterable
+    from collections.abc import Callable, Iterable
 
     from src.execution.orders.execution import VirtualLedger
 
@@ -30,6 +30,7 @@ __all__: list[str] = [
     "DEFAULT_IDENTITY_SUFFIX",
     "build_contract_identity",
     "compute_net_virtual_positions",
+    "identity_by_symbol",
     "newest_positions",
     "validate_position_event",
 ]
@@ -40,12 +41,9 @@ _DOMAIN: dict[str, str] = {"domain": "[ORDER.MGMT]"}
 """Logging domain tag per product_requirements.md §3."""
 
 DEFAULT_IDENTITY_SUFFIX: tuple[str, str, str] = ("STK", "SMART", "USD")
-"""Fallback ``(secType, exchange, currency)`` when no broker-reported
-identity is available for a symbol.  Correct for US equities on
-SMART routing — the only asset class at current project scope.
+"""``(secType, exchange, currency)`` of a US stock, when the broker reports no such position.
 
-When CT-01 (multi-asset contract model) adds secType/exchange/currency
-to ``VirtualPosition``, this fallback becomes unnecessary.
+The position's own currency replaces the last one.
 """
 
 
@@ -121,6 +119,17 @@ def newest_positions(events: Iterable[dict[str, Any]]) -> dict[tuple[str, str, s
     }
 
 
+def identity_by_symbol(
+    physical: Iterable[tuple[str, str, str, str]], currency_of: Callable[[str], str]
+) -> dict[str, tuple[str, str, str, str]]:
+    """The broker's identity of each symbol, in the currency that Atlas trades it in.
+
+    One ticker can have listings in several currencies, such as VUSA in London
+    and Amsterdam. A position in another currency is not the one of Atlas.
+    """
+    return {identity[0]: identity for identity in physical if identity[3] == currency_of(identity[0])}
+
+
 def compute_net_virtual_positions(
     ledger: VirtualLedger,
     physical_identity_map: dict[str, tuple[str, str, str, str]] | None = None,
@@ -130,14 +139,12 @@ def compute_net_virtual_positions(
     Groups all strategy positions by ``(symbol, secType, exchange,
     currency)`` and sums quantities using ``Decimal`` arithmetic.
 
-    Since ``VirtualPosition`` only stores ``symbol`` (no secType,
-    exchange, currency), the method resolves full contract identity
-    via *physical_identity_map* — a symbol→identity lookup built
-    from broker-reported positions during reconciliation.
-    If a symbol appears in the physical map, the broker's identity
-    tuple is used (ensuring the virtual key matches the physical
-    key for the same symbol).  Otherwise, ``DEFAULT_IDENTITY_SUFFIX``
-    is applied as a fallback.
+    The exchange is resolved via *physical_identity_map* — a
+    symbol→identity lookup built from broker-reported positions during
+    reconciliation.  If a symbol appears there in the currency of the
+    position, the broker's identity tuple is used (ensuring the virtual
+    key matches the physical key).  Otherwise, ``DEFAULT_IDENTITY_SUFFIX``
+    and the position's currency are applied as a fallback.
 
     Parameters
     ----------
@@ -162,10 +169,9 @@ def compute_net_virtual_positions(
 
     for strategy_positions in all_positions.values():
         for position in strategy_positions.values():
-            identity = physical_identity_map.get(
-                position.symbol,
-                (position.symbol, *DEFAULT_IDENTITY_SUFFIX),
-            )
+            identity = physical_identity_map.get(position.symbol)
+            if identity is None or identity[3] != position.currency:
+                identity = (position.symbol, *DEFAULT_IDENTITY_SUFFIX[:2], position.currency)
             current = net_positions.get(identity, Decimal("0"))
             net_positions[identity] = current + position.quantity
 

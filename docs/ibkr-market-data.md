@@ -1,7 +1,7 @@
 # IBKR Market Data Configuration Notes
 
 Account-specific settings and implications for the live data pipeline and integration tests.
-Last updated: 2026-09-15.
+Last updated: 2026-12-30.
 
 ---
 
@@ -34,6 +34,50 @@ The free Cboe One/IEX non-consolidated stream is available in the TWS GUI but
 requires a separate paid API market data subscription to stream via the API.
 Delayed data (type 3) works without the paid subscription and is sufficient
 for integration test verification (proves the subscription pipeline works).
+
+---
+
+## Account currency and cash
+
+Checked on paper TWS on 30 December 2026. The account's base currency is GBP. `reqAccountUpdates` sends
+`NetLiquidation` in GBP only, and `CashBalance` for each currency held plus `BASE`, the total. `GBP.USD` comes from
+IDEALPRO as `MIDPOINT` bars, free of charge and without the 15 minutes of delay.
+
+## Funds listed in London
+
+| Symbol | exchange | primaryExchange | Currency | Smallest commission quoted by TWS |
+|--------|----------|-----------------|----------|-----------------------------------|
+| CSPX | SMART | LSEETF | USD | 4.00 USD |
+| VUAG | SMART | LSEETF | GBP | 3.00 GBP |
+| VUSA | SMART | LSEETF | GBP | |
+
+- SMART finds CSPX only with the listing exchange. VUSA is also listed in Amsterdam in EUR.
+- Daily bars need no subscription. Two years of them were downloaded for each fund.
+- Listings are set in `execution.listings`. Downloads, backtests and live trading all use them.
+- IBKR's [fixed prices](https://www.interactivebrokers.co.uk/en/pricing/commissions-stocks.php) are 0.05% of the value,
+  at least 3.00 GBP or 4.00 USD. They are the defaults of `backtest.london_costs`.
+
+### Hours and calendar
+
+- The regular session is 08:00 to 16:30 London time. IBKR reports the hours of these funds as 09:00 to 17:50 in time
+  zone `MET`, so Atlas keeps only the part inside the regular session (`src/execution/orders/trading_hours.py`).
+- London's holidays differ from New York's: London was closed on 28 December 2026. 31 December is a half day.
+- Live trading takes London's hours and past sessions from CSPX. Backtests take `XLON` from `exchange_calendars`.
+
+### Price steps
+
+- `minTick` is not the price step (VUAG: `minTick` 0.0001, step 0.02 at 112). The steps depend on the price and come
+  from a market rule. Contract details list `validExchanges` and `marketRuleIds` in the same order, and Atlas asks for
+  the rule of `SMART` with `reqMarketRule`.
+- Steps at the prices of 29 December 2026: CSPX 0.01, VUAG 0.02, VUSA 0.0025.
+
+### Still waiting for the paper test
+
+- Whether the account may buy these funds. The commissions above are quotes, not fills.
+- Order type at the open: whether a `DAY` limit sent before 08:00 takes part in the auction, and how `MTL` with `AUC`
+  fills. Atlas uses these two today (`src/core/markets.py`).
+- `python -m tools.london_open check --log check.jsonl` asks TWS what each order would cost and places none.
+  `run --log run.jsonl` trades on a paper account, and starts between 07:00 and 07:47 in London.
 
 ---
 
@@ -101,6 +145,8 @@ Options (checked on paper TWS, 29 December 2026):
 
 - **IBKR has no daily bars of option contracts.** It answers with error 162, "No data of type EODChart". Hourly bars work, so build daily bars from those.
 - **Implied volatility history** (`whatToShow="OPTION_IMPLIED_VOLATILITY"`) works for the underlying stock.
+
+London-listed ETFs (checked on paper TWS, 29 December 2026): two years of daily bars of CSPX (USD), VUAG and VUSA (both GBP) download without a subscription. CSPX is found through SMART only with `primaryExchange="LSEETF"`. `minTick` is not their price step, which comes from `reqMarketRule`. `OPG` orders are not offered. Details: `docs/specs/london-etfs/spec.md`.
 
 ---
 

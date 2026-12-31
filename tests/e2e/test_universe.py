@@ -39,8 +39,8 @@ class _Plan:
 def _start(harness: Harness, plan: _Plan, *, symbols: list[str] = SYMBOLS, frequency: str = "daily") -> None:
     harness.config["risk"] |= {
         "per_strategy_max_contracts": 5_000,
-        "per_strategy_max_notional_usd": 100_000,
-        "max_position_size_usd": 100_000,
+        "per_strategy_max_notional": 100_000,
+        "max_position_size": 100_000,
         "concentration_limit_pct": 100.0,
     }
     harness.add_universe_strategy("momentum", symbols, plan, frequency=frequency)

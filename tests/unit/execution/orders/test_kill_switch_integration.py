@@ -43,14 +43,14 @@ def _make_mock_config(
     max_drawdown_pct: float = 5.0,
     gap_scenario_action: str = "flatten_and_halt",
     trading_mode: str = "paper",
-    daily_loss_limit_usd: float = 10000.0,
+    daily_loss_limit: float = 10000.0,
     log_dir: str = "./logs",
 ) -> Any:
     """Create a mock config matching SystemConfig shape."""
     config = MagicMock()
     config.risk.kill_switch_max_drawdown_pct = max_drawdown_pct
     config.risk.gap_scenario_action = gap_scenario_action
-    config.risk.daily_loss_limit_usd = daily_loss_limit_usd
+    config.risk.daily_loss_limit = daily_loss_limit
     config.ibkr.trading_mode = trading_mode
     config.storage.log_dir = log_dir
     return config

@@ -34,7 +34,7 @@ def _hashes(account: Account) -> list[str]:
 
 
 def test_no_files_yet(account: Account) -> None:
-    snapshot = read_account(account)
+    snapshot = read_account(account, "GBP")
 
     assert (snapshot.equity, snapshot.open_positions, snapshot.last_heartbeat, snapshot.problems) == (
         None,
@@ -52,7 +52,7 @@ def test_empty_databases_have_nothing_yet(account: Account) -> None:
         connection.execute("CREATE TABLE other (x)")
     connection.close()
 
-    snapshot = read_account(account)
+    snapshot = read_account(account, "GBP")
 
     assert (snapshot.equity, snapshot.open_positions, snapshot.problems) == (None, None, ())
 
@@ -61,7 +61,7 @@ def test_databases_of_the_real_code_are_read_and_left_alone(account: Account) ->
     make_databases(account.state_db, account.audit_db, equity="101234.56", positions=2)
     before = _hashes(account)
 
-    snapshot = read_account(account)
+    snapshot = read_account(account, "GBP")
 
     assert snapshot.problems == ()
     assert snapshot.equity is not None
@@ -79,14 +79,14 @@ def test_a_path_with_special_characters(tmp_path: Path, account: Account) -> Non
     moved = replace(account, state_db=folder / "s.sqlite", audit_db=folder / "a.sqlite")
     make_databases(moved.state_db, moved.audit_db, positions=1)
 
-    assert read_account(moved).open_positions == 1
+    assert read_account(moved, "GBP").open_positions == 1
 
 
 def test_damaged_file_is_a_problem_in_words(account: Account) -> None:
     make_databases(account.state_db, account.audit_db)
     account.audit_db.write_bytes(b"this is not a database, " * 200)
 
-    snapshot = read_account(account)
+    snapshot = read_account(account, "GBP")
 
     assert snapshot.equity is None
     assert snapshot.open_positions == 2
@@ -102,7 +102,7 @@ def test_locked_database_is_a_problem_in_words(account: Account, monkeypatch: py
         writer.execute("PRAGMA journal_mode=DELETE")
         writer.execute("BEGIN EXCLUSIVE")
 
-        snapshot = read_account(account)
+        snapshot = read_account(account, "GBP")
     finally:
         writer.close()
 
@@ -119,7 +119,7 @@ def test_writer_in_the_middle_of_a_write_does_not_stop_reading(account: Account)
         writer.execute("BEGIN EXCLUSIVE")
         writer.execute("UPDATE portfolio_equity SET equity = 1")
 
-        snapshot = read_account(account)
+        snapshot = read_account(account, "GBP")
     finally:
         writer.close()
 
@@ -138,7 +138,7 @@ def test_wrong_values_are_a_problem(account: Account, column: str, value: object
         connection.execute(f"UPDATE portfolio_equity SET {column} = ?", (value,))  # noqa: S608
     connection.close()
 
-    snapshot = read_account(account)
+    snapshot = read_account(account, "GBP")
 
     assert snapshot.equity is None
     assert len(snapshot.problems) == 1
@@ -150,7 +150,7 @@ def test_missing_column_is_a_problem(account: Account) -> None:
         connection.execute("CREATE TABLE portfolio_equity (session_date TEXT)")
     connection.close()
 
-    assert "no such column" in read_account(account).problems[0]
+    assert "no such column" in read_account(account, "GBP").problems[0]
 
 
 def test_stopped_then_running(account: Account) -> None:

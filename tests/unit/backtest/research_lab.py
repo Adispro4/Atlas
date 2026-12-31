@@ -7,8 +7,9 @@ from typing import TYPE_CHECKING, Any
 
 import pandas as pd
 
-from src.backtest.sessions import us_sessions
+from src.backtest.sessions import sessions_of
 from src.core.definitions import DefinitionStore
+from src.core.markets import US
 from src.core.research_store import ResearchPeriods, ResearchStore
 from src.strategy.building import check_draft, save_draft
 from src.strategy.ranges import Range
@@ -48,7 +49,7 @@ class Lab(Folder):
         self.define(DIP)
 
     def rates(self) -> None:
-        days = us_sessions(FIRST, TODAY.date())
+        days = sessions_of(US, FIRST, TODAY.date())
         values = [1.25 + 0.001 * (number % 10) for number in range(len(days))]
         frame = pd.DataFrame(
             dict.fromkeys(("open", "high", "low", "close"), values) | {"volume": 0.0},

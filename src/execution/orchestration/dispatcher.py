@@ -46,7 +46,7 @@ if TYPE_CHECKING:
     from src.execution.orchestration.release_loader import TradingRelease
     from src.execution.orders.execution import ExecutionManager
     from src.execution.orders.ranking import SignalRanker
-    from src.execution.orders.risk import DrawdownMonitor
+    from src.execution.orders.risk import BaseRates, DrawdownMonitor
     from src.execution.state.state import StatePersistence
     from src.gateway.gateway import IBKRGateway
     from src.strategy.base import BaseStrategy
@@ -707,6 +707,7 @@ class StrategyDispatcher:
         releases: Mapping[str, TradingRelease],
         capital_allocator: CapitalAllocator | None = None,
         equity_provider: DrawdownMonitor | None = None,
+        rates: BaseRates | None = None,
         notifier: NotifierProtocol | None = None,
         signal_ranker: SignalRanker | None = None,
         daily_runner: DailyRunner | None = None,
@@ -723,6 +724,7 @@ class StrategyDispatcher:
         self._releases = releases
         self._capital_allocator = capital_allocator
         self._equity_provider = equity_provider
+        self._rates = rates
         self._notifier = notifier
         self._signal_ranker = signal_ranker
 
@@ -1092,11 +1094,12 @@ class StrategyDispatcher:
             else:
                 if self._equity_provider is not None:
                     self._capital_allocator.update_account_equity(await self._equity_provider.get_equity())
+                rate = self._rates.to_base(active.contract.symbol) if self._rates is not None else Decimal(1)
                 shares = shares_for_capital(
                     signal.signal,
                     to_execution_decimal(signal.capital_share or 0.0),
                     self._capital_allocator.get_capital_summary(active.name).allocated,
-                    to_execution_decimal(last_price),
+                    to_execution_decimal(last_price) * rate,
                     held=held,
                 )
                 if not shares and not held:

@@ -14,6 +14,7 @@ from typing import TYPE_CHECKING, Any, Literal
 
 from pydantic import ValidationError
 
+from src.cli.research.data_commands import equity_spec
 from src.cli.shared import _DOMAIN
 from src.data.historical import import_checks as checks
 from src.data.historical.compare_providers import Comparison, compare
@@ -40,9 +41,9 @@ def add_ingest_arguments(parser: argparse.ArgumentParser) -> None:
     add("--bar-size", required=True, help="Bar size, such as '1 day' or '5 mins'")
     add("--provider", default=None, help="Where the prices come from, such as yahoo (small letters, digits, _)")
     add("--preset", default="auto", choices=["auto", "databento"], help="Layout of the file")
-    add("--currency", default=None, help="Currency of the prices, unless a column of the file gives it")
+    add("--currency", default=None, help="Currency of the prices (default: a column of the file, or the listing)")
     add("--sec-type", default="STK", help="Security type (default: STK)")
-    add("--exchange", default="SMART", help="Exchange (default: SMART)")
+    add("--exchange", default=None, help="Exchange (default: that of the listing, else SMART)")
     add("--timezone", default=None, help="IANA time zone of times without an offset")
     add("--delimiter", default=None, help="Single character or 'auto'")
     add("--file-symbol", default=None, help="The symbol to take from a file that holds several")
@@ -91,7 +92,7 @@ def _refused(args: argparse.Namespace, message: str) -> int:
     return 1
 
 
-def _options(args: argparse.Namespace) -> IngestConfig:
+def _options(args: argparse.Namespace, config: SystemConfig) -> IngestConfig:
     """Raises ``ValueError`` or ``OSError``."""
     file_path = Path(args.file).resolve()
     if not file_path.exists():
@@ -115,13 +116,17 @@ def _options(args: argparse.Namespace) -> IngestConfig:
         "low_col", "close_col", "volume_col",
     )  # fmt: skip
     values = {name: getattr(args, name) for name in names}
+    values["exchange"] = values["exchange"] or "SMART"
+    if args.symbol in config.execution.listings:
+        listed = equity_spec(config, args.symbol, args.exchange, args.currency)
+        values |= {"exchange": listed.exchange, "currency": listed.currency}
     return IngestConfig(file_path=file_path, overlap_policy=overlap, splits=tuple(splits), **values)
 
 
 def _cmd_ingest(args: argparse.Namespace, config: SystemConfig) -> int:
     """Import a price file, or with ``--preview`` only say what it holds. Exit code 1 if it cannot be imported."""
     try:
-        options = _options(args)
+        options = _options(args, config)
     except ValidationError as exc:
         return _refused(args, f"Invalid ingest configuration: {exc}")
     except (ValueError, OSError) as exc:

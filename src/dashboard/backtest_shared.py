@@ -10,11 +10,12 @@ from starlette.exceptions import HTTPException
 
 from src.core import backtest_results as data
 from src.core.backtest_compare import FIGURE_NAMES
+from src.core.markets import LONDON, US
 from src.dashboard.formatting import MINUS, NONE, money, percent
 
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping
+    from collections.abc import Iterable, Mapping
 
     from fastapi import Request
 
@@ -172,19 +173,48 @@ def version_words(version: str | None) -> str:
     return f"{commit[:12]}{', with changes that were not committed' if plus else ''}"
 
 
-def cost_lines(costs: Mapping[str, Any], slippage_bps: object, collar_pct: object) -> list[tuple[str, str]]:
+def _commission_words(costs: Mapping[str, Any], currency: str = "") -> str:
+    """One commission setting in words. *currency* is that of the minimum, if it is known."""
     rate = data.number(costs.get("rate")) or 0.0
     if costs.get("model") == "basis_points":
-        commission = f"{rate / 100:g}% of the value of an order"
+        words = f"{rate / 100:g}% of the value of an order"
     else:
-        commission = f"{rate:g} per share"
-    commission += f", at least {data.number(costs.get('minimum')) or 0:g}"
+        words = f"{rate:g} per share"
+    words += f", at least {data.number(costs.get('minimum')) or 0:g}{f' {currency}' if currency else ''}"
     if maximum := data.number(costs.get("maximum_pct")):
-        commission += f", at most {maximum:g}% of the value"
+        return f"{words}, at most {maximum:g}% of the value"
+    return f"{words}, with no maximum"
+
+
+def cost_lines(
+    listings: Iterable[tuple[str, str]],
+    us_costs: Mapping[str, Any],
+    london_costs: Mapping[str, Mapping[str, Any]],
+    slippage_bps: object,
+    collar_pct: object,
+) -> list[tuple[str, str]]:
+    """The costs of the symbols whose market and listing currency are in *listings*.
+
+    The rule of the backtest: London has costs by the currency of the listing,
+    every other symbol has the US costs of equities.
+    """
+    found = set(listings)
+    london = sorted({currency for market, currency in found if market == LONDON.name})
+    lines: list[tuple[str, str]] = []
+    if any(market != LONDON.name for market, _ in found):
+        where = f" in {US.city}" if london else ""
+        lines.append((f"Commission for each order{where}, in the currency of the price", _commission_words(us_costs)))
+    lines += [
+        (
+            f"Commission for each order in {LONDON.city}, listed in {currency}",
+            _commission_words(london_costs.get(currency) or {}, currency),
+        )
+        for currency in london
+    ]
     slippage = data.number(slippage_bps) or 0.0
     collar = data.number(collar_pct) or 0.0
     return [
-        ("Commission for each order, in the currency of the price", commission),
+        *lines,
         ("Slippage", f"{slippage / 100:g}% of the price, against you"),
         ("Entry limit", f"an entry at the open pays at most {collar:g}% worse than the last close"),
     ]

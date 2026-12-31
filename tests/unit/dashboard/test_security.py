@@ -229,7 +229,7 @@ def test_text_from_a_config_path_is_shown_escaped(workspace: Path) -> None:
 
 
 def _break(monkeypatch: pytest.MonkeyPatch) -> None:
-    def fail(account: Account) -> None:
+    def fail(account: Account, currency: str) -> None:
         msg = "secret detail DU1234567"
         raise RuntimeError(msg)
 

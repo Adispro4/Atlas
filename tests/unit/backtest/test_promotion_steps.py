@@ -205,7 +205,7 @@ def test_a_strategy_written_as_code_takes_the_same_steps(lab: Lab) -> None:
 def test_the_turnover_of_a_universe_strategy_is_limited(lab: Lab) -> None:
     lab.bars("AAA", first=date(2025, 1, 2))
     lab.bars("BBB", first=date(2025, 1, 2))
-    lab.backtest["most_yearly_turnover"] = 3
+    lab.backtest["most_yearly_turnover"] = 2
     # It changes from one symbol to the other every week.
     source = with_parameters(UNIVERSE).replace(
         "{symbol: 0.4 for symbol in universe_data}",
@@ -219,9 +219,9 @@ def test_the_turnover_of_a_universe_strategy_is_limited(lab: Lab) -> None:
     done = check(lab, strategy="pair", run=developed)
 
     assert done.result is not None
-    # A tenth of the capital, 100 shares of about 100 dollars, changes hands in 27 of the 36 weeks.
-    assert done.result["turnover"] == pytest.approx(0.1 * 27 / (256 / 365.25), rel=0.1)
-    assert any("at most 3 times are allowed" in reason for reason in done.result["reasons"])
+    # 8% of the capital of about 125,000 dollars, 100 shares of about 100, changes hands in 27 of the 36 weeks.
+    assert done.result["turnover"] == pytest.approx(0.08 * 27 / (256 / 365.25), rel=0.1)
+    assert any("at most 2 times are allowed" in reason for reason in done.result["reasons"])
 
 
 def _dip(lab: Lab) -> StrategyRun:

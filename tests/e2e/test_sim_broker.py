@@ -8,6 +8,7 @@ from typing import Any
 
 import pytest
 from ibapi.client import EClient
+from ibapi.contract import Contract
 from ibapi.execution import ExecutionFilter
 from ibapi.order import Order
 from ibapi.order_cancel import OrderCancel
@@ -65,6 +66,8 @@ _CALLBACKS = frozenset(
         "accountDownloadEnd",
         "connectionClosed",
         "currentTime",
+        "marketRule",
+        "historicalSchedule",
     }
 )
 
@@ -213,3 +216,110 @@ def test_trading_hours_and_history_follow_the_calendar(harness: Any) -> None:
     assert hours[3] == "20270101:CLOSED"
     broker.add_history("AAPL", [1.0, 2.0, 3.0], last=date(2026, 12, 28))
     assert [row[0].day for row in broker.bars["AAPL"]] == [24, 25, 28]
+
+
+# ── London ───────────────────────────────────────────────────────────────
+
+
+@pytest.fixture
+def london(broker: SimBroker) -> SimBroker:
+    broker.london = {"VUAG": "GBP"}
+    return broker
+
+
+def _asked_for(symbol: str, currency: str, exchange: str) -> Contract:
+    contract = Contract()
+    contract.symbol, contract.secType, contract.exchange = symbol, "STK", "SMART"
+    contract.currency, contract.primaryExchange = currency, exchange
+    return contract
+
+
+def test_a_london_fund_is_found_only_with_its_listing(london: SimBroker) -> None:
+    client = Client().start()
+    client.reqContractDetails(1, _asked_for("VUAG", "GBP", "LSEETF"))
+    client.reqContractDetails(2, _asked_for("CSPX", "USD", "LSEETF"))  # the calendar fund, without being listed
+    client.reqContractDetails(3, _asked_for("VUAG", "GBP", ""))
+    client.reqContractDetails(4, _asked_for("VUAG", "USD", "LSEETF"))
+    client.placeOrder(5, _asked_for("VUAG", "GBP", ""), _order("BUY", 10, lmtPrice=100))
+    client.finish()
+
+    (vuag, cspx) = [args[1] for args in client.named("contractDetails")]
+    assert (vuag.contract.currency, vuag.contract.primaryExchange, vuag.timeZoneId) == ("GBP", "LSEETF", "MET")
+    assert (cspx.contract.currency, vuag.priceMagnifier) == ("USD", 1)
+    assert vuag.contract.conId != cspx.contract.conId
+    assert [(args[0], args[2]) for args in client.named("error")] == [(3, 200), (4, 200), (5, 200)]
+    assert london.sent == []
+
+
+def test_london_hours_and_holidays_are_its_own(harness: Any) -> None:
+    broker = harness.broker
+    broker.london = {"VUAG": "GBP"}
+    broker.london_holidays = {date(2027, 1, 1)}
+    broker.london_half_days = {date(2026, 12, 31)}
+    hours = broker.liquid_hours(market="LONDON").split(";")
+    assert hours[0] == "20261229:0900-20261229:1750"
+    assert hours[2:4] == ["20261231:0900-20261231:1330", "20270101:CLOSED"]
+    assert broker.liquid_hours().split(";")[2] == "20261231:0930-20261231:1600"
+
+
+@pytest.mark.parametrize(
+    ("symbol", "price", "valid"),
+    [
+        ("VUAG", 99.99, True),
+        ("VUAG", 100.02, True),
+        ("VUAG", 100.01, False),
+        ("VUSA", 109.7525, True),
+        ("VUSA", 109.751, False),
+        ("CSPX", 800.75, True),
+        ("CSPX", 800.755, False),
+        ("AAPL", 0.9999, True),
+        ("AAPL", 1.005, False),
+    ],
+)
+def test_a_price_between_two_steps_is_rejected(london: SimBroker, symbol: str, price: float, valid: bool) -> None:
+    london.london |= {"VUSA": "GBP"}
+    client = Client().start()
+    client.placeOrder(1, london.contract(symbol), _order("BUY", 10, lmtPrice=price))
+    client.finish()
+    assert [args[2] for args in client.named("error")] == ([] if valid else [110])
+    assert len(london.sent) == valid
+
+
+def test_the_market_rule_gives_the_steps(london: SimBroker) -> None:
+    client = Client().start()
+    client.reqContractDetails(1, london.contract("VUAG"))
+    client.finish()
+    ((_, details),) = client.named("contractDetails")
+    client = Client().start()
+    client.reqMarketRule(int(details.marketRuleIds.split(",")[0]))
+    client.finish()
+    ((_, increments),) = client.named("marketRule")
+    assert [(step.lowEdge, step.increment) for step in increments] == [(0.0, 0.01), (100.0, 0.02)]
+
+
+@pytest.mark.parametrize(("symbol", "tif"), [("VUAG", "OPG"), ("AAPL", "AUC")])
+def test_each_exchange_has_its_own_auction_order(london: SimBroker, symbol: str, tif: str) -> None:
+    client = Client().start()
+    client.placeOrder(1, london.contract(symbol), _order("SELL", 10, "MTL", tif=tif))
+    client.finish()
+    assert [args[2] for args in client.named("error")] == [201]
+
+
+@pytest.mark.parametrize("most", [None, 4])
+def test_the_london_auction_fills_and_the_rest_becomes_a_limit(london: SimBroker, most: float | None) -> None:
+    client = Client().start()
+    client.placeOrder(1, london.contract("VUAG"), _order("BUY", 10, "MTL", tif="AUC"))
+    client.placeOrder(2, london.contract("AAPL"), _order("BUY", 10, "MKT", tif="OPG"))
+    london.faults.auction_fills = most
+    london.open_market("LONDON", VUAG=112.0, AAPL=100.0)
+    assert (london.position("VUAG"), london.position("AAPL")) == (most or 10, 0)
+    assert not london.market_open, "New York is still closed"
+    if most:
+        order = london.orders[1].order
+        assert (order.orderType, order.lmtPrice, order.tif) == ("LMT", 112.0, "DAY")
+    london.close_market()
+    assert london.orders[1].working == bool(most)
+    london.close_market("LONDON")
+    client.finish()
+    assert not london.orders[1].working
+    assert {args[0].currency for args in client.named("commissionAndFeesReport")} == {"GBP"}

@@ -63,11 +63,14 @@ class AccountState:
 
 @dataclass(frozen=True)
 class EquityRecord:
-    """The last row of ``portfolio_equity``. Amounts are in USD."""
+    """The newest row of ``portfolio_equity``. ``equity`` is in ``currency``."""
 
     session_date: date
     as_of: datetime
     equity: Decimal
+    currency: str
+    in_dollars_only: bool = False
+    """The database was written before both currencies were stored."""
 
 
 @dataclass(frozen=True)
@@ -102,21 +105,19 @@ def account_state(account: Account) -> AccountState:
     return AccountState(RunState.RUNNING if running else RunState.STOPPED, running)
 
 
-def read_account(account: Account) -> AccountSnapshot:
-    """The last recorded equity, the open positions and the last heartbeat."""
+def read_account(account: Account, currency: str) -> AccountSnapshot:
+    """The last recorded equity, the open positions and the last heartbeat.
+
+    The equity is in *currency* if the newest day has a row for it. Otherwise it is
+    in the currency of the row that there is, which the record says.
+    """
     problems: list[str] = []
     equity: EquityRecord | None = None
     positions: int | None = None
     heartbeat: datetime | None = None
 
     try:
-        row = _last_row(
-            account.audit_db,
-            "portfolio_equity",
-            "SELECT session_date, as_of, equity FROM portfolio_equity ORDER BY session_date DESC LIMIT 1",
-        )
-        if row is not None:
-            equity = EquityRecord(date.fromisoformat(str(row[0])), _moment(row[1]), _amount(row[2]))
+        equity = _last_equity(account.audit_db, currency)
     except (sqlite3.Error, OSError, ValueError, ArithmeticError) as exc:
         problems.append(_problem(account.audit_db, exc))
 
@@ -167,15 +168,46 @@ def file_facts(path: Path) -> FileFacts:
     return FileFacts(path, size, modified)
 
 
-def _last_row(path: Path, table: str, query: str) -> tuple[object, ...] | None:
+def _last_equity(path: Path, currency: str) -> EquityRecord | None:
+    """The newest equity. A database before version 4 has one row for each day, in dollars."""
+    old = not _has_column(path, "portfolio_equity", "currency")
+    if old:
+        query = "SELECT session_date, as_of, equity, 'USD' FROM portfolio_equity ORDER BY session_date DESC LIMIT 1"
+        parameters: tuple[object, ...] = ()
+    else:
+        query = (
+            "SELECT session_date, as_of, equity, currency FROM portfolio_equity "
+            "ORDER BY session_date DESC, currency = ? DESC LIMIT 1"
+        )
+        parameters = (currency,)
+    row = _last_row(path, "portfolio_equity", query, parameters)
+    if row is None:
+        return None
+    return EquityRecord(date.fromisoformat(str(row[0])), _moment(row[1]), _amount(row[2]), str(row[3]), old)
+
+
+def _connect(path: Path) -> sqlite3.Connection:
+    return sqlite3.connect(f"{path.as_uri()}?mode=ro", uri=True, timeout=_TIMEOUT_SECONDS)
+
+
+def _has_column(path: Path, table: str, column: str) -> bool:
+    """Whether *table* has *column*. ``True`` while the file or table is not there, as a new one will."""
+    if not path.exists():
+        return True
+    with closing(_connect(path)) as connection:
+        found = {str(row[1]) for row in connection.execute("SELECT * FROM pragma_table_info(?)", (table,))}
+    return not found or column in found
+
+
+def _last_row(path: Path, table: str, query: str, parameters: tuple[object, ...] = ()) -> tuple[object, ...] | None:
     """The first row of *query*, or ``None`` while the file or *table* is not there yet."""
     if not path.exists():
         return None
-    with closing(sqlite3.connect(f"{path.as_uri()}?mode=ro", uri=True, timeout=_TIMEOUT_SECONDS)) as connection:
+    with closing(_connect(path)) as connection:
         known = connection.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?", (table,))
         if known.fetchone() is None:
             return None
-        row: tuple[object, ...] | None = connection.execute(query).fetchone()
+        row: tuple[object, ...] | None = connection.execute(query, parameters).fetchone()
         return row
 
 

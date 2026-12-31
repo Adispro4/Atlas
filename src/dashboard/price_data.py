@@ -12,10 +12,10 @@ import math
 import re
 import sqlite3
 import threading
-from bisect import bisect_right
+from bisect import bisect_left, bisect_right
 from contextlib import closing
 from dataclasses import dataclass, replace
-from datetime import UTC, date, datetime, timedelta
+from datetime import UTC, date, datetime
 from functools import lru_cache
 from typing import TYPE_CHECKING
 
@@ -31,10 +31,11 @@ from src.data.historical.providers import list_providers, provider_root
 
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping, Sequence
+    from collections.abc import Collection, Mapping, Sequence
     from pathlib import Path
 
-    from src.core.config import DataConfig
+    from src.core.config import DataConfig, ExecutionConfig
+    from src.core.markets import Market
 
 
 __all__: list[str] = [
@@ -62,7 +63,7 @@ READ_ERRORS = (OSError, ValueError, KeyError, TypeError, pa.ArrowException)
 
 _SEC_TYPES: tuple[str, ...] = ("STK", "OPT", "FUT", "CASH", "IDX")
 _SESSION_TYPES: frozenset[str] = frozenset({"STK", "IDX"})
-"""Security types that trade on the sessions of the stock exchange."""
+"""Security types that trade on the sessions of a stock market."""
 _BAR_SIZES: dict[str, str] = {size.replace(" ", ""): size for size in VALID_BAR_SIZES}
 _STAMPS = re.compile(r"_(\d{8}_\d{6})_(\d{8}_\d{6})\.parquet$")
 _STAMP_FORMAT = "%Y%m%d_%H%M%S"
@@ -91,7 +92,7 @@ class Series:
     label: str | None = None
     filename: str | None = None
     behind: int | None = None
-    """Sessions between the newest daily bar and the last closed session."""
+    """Sessions of its market between the newest daily bar and the last closed session."""
     problem: str | None = None
 
     @property
@@ -176,33 +177,38 @@ def difference_points(one: pd.DataFrame, two: pd.DataFrame, daily: bool) -> list
     ]
 
 
-@lru_cache(maxsize=8)
-def _calendar_sessions(first_year: int, last_year: int) -> tuple[list[date], list[datetime]]:
-    """The days and closing times of the New York Stock Exchange in these years."""
+@lru_cache(maxsize=16)
+def _calendar_sessions(calendar_name: str, first_year: int, last_year: int) -> tuple[list[date], list[datetime]]:
+    """The days and closing times of one exchange calendar in these years."""
     try:
         import exchange_calendars  # type: ignore[import-untyped]
     except ImportError as exc:
         msg = "The exchange calendar is not installed. Run: uv sync --extra dev --extra research"
         raise PriceDataError(msg) from exc
     try:
-        calendar = exchange_calendars.get_calendar("XNYS", start=date(first_year, 1, 1), end=date(last_year, 12, 31))
+        calendar = exchange_calendars.get_calendar(
+            calendar_name, start=date(first_year, 1, 1), end=date(last_year, 12, 31)
+        )
     except ValueError as exc:
-        msg = f"The exchange calendar has no sessions for {first_year} to {last_year}: {exc}"
+        msg = f"The exchange calendar {calendar_name} has no sessions for {first_year} to {last_year}: {exc}"
         raise PriceDataError(msg) from exc
     days = [stamp.date() for stamp in calendar.sessions]
     closes = [close.to_pydatetime() for close in calendar.closes]
     return days, closes
 
 
-def sessions(start: date, end: date) -> list[date]:
-    """The days from *start* to *end*, both included, on which the New York Stock Exchange was open.
+def sessions(start: date, end: date, markets: Collection[Market]) -> list[date]:
+    """The days from *start* to *end*, both included, on which at least one of *markets* was open.
 
     Raises ``PriceDataError``.
     """
     if start > end:
         return []
-    days, _ = _calendar_sessions(start.year, end.year)
-    return days[bisect_right(days, start - timedelta(days=1)) : bisect_right(days, end)]
+    found: set[date] = set()
+    for market in markets:
+        days, _ = _calendar_sessions(market.exchange_calendar, start.year, end.year)
+        found.update(days[bisect_left(days, start) : bisect_right(days, end)])
+    return sorted(found)
 
 
 def _query(database: Path, table: str, sql: str, parameters: Sequence[object] = ()) -> list[Mapping[str, object]]:
@@ -252,10 +258,12 @@ def _may_have_placeholders(metadata: pq.FileMetaData) -> bool:
 class PriceData:
     """The stored prices of all providers, for reading only."""
 
-    def __init__(self, storage_root: Path, registry: Path, data: DataConfig) -> None:
+    def __init__(self, storage_root: Path, registry: Path, data: DataConfig, execution: ExecutionConfig) -> None:
         self.storage_root = storage_root
         self.registry = registry
         self.data = data
+        self.execution = execution
+        """Says which market each symbol is listed in."""
         self._facts: dict[tuple[Path, int, int], _FileFacts] = {}
         self._guard = threading.Lock()
 
@@ -356,7 +364,7 @@ class PriceData:
             return []
         marked = frozenset((series.symbol, day) for day in accepted)
         checker = BarChecker(self.data, lambda: marked)
-        stored = sessions(bars.index.min().date(), bars.index.max().date())
+        stored = sessions(bars.index.min().date(), bars.index.max().date(), [self.execution.market_of(series.symbol)])
         before = usable["close"].shift(1)
         up = (usable["high"] / before - 1) * 100
         down = (usable["low"] / before - 1) * 100
@@ -491,24 +499,29 @@ class PriceData:
             filename=_text(newest.get("import_filename")),
         )
 
-    @staticmethod
-    def _with_age(series: list[Series], now: datetime, problems: list[str]) -> list[Series]:
-        """Each daily series with the number of closed sessions after its newest bar."""
-        dated = [
-            item
-            for item in series
-            if item.bar_size == "1 day" and item.sec_type in _SESSION_TYPES and item.last is not None
-        ]
-        if not dated:
-            return series
-        oldest = min(item.last.date() for item in dated if item.last is not None)
-        try:
-            days, closes = _calendar_sessions(min(oldest.year, now.year - 1), now.year)
-        except PriceDataError as exc:
-            problems.append(str(exc))
-            return series
-        closed = bisect_right(closes, now)
-        ages = {
-            item.key: max(0, closed - bisect_right(days, item.last.date())) for item in dated if item.last is not None
-        }
+    def _with_age(self, series: list[Series], now: datetime, problems: list[str]) -> list[Series]:
+        """Each daily series with the number of closed sessions of its market after its newest bar."""
+        dated: dict[str, list[Series]] = {}
+        markets: dict[str, Market] = {}
+        for item in series:
+            if item.bar_size == "1 day" and item.sec_type in _SESSION_TYPES and item.last is not None:
+                market = self.execution.market_of(item.symbol)
+                markets[market.name] = market
+                dated.setdefault(market.name, []).append(item)
+        ages: dict[tuple[str, str, str, str], int] = {}
+        for name, items in dated.items():
+            oldest = min(item.last.date() for item in items if item.last is not None)
+            try:
+                days, closes = _calendar_sessions(
+                    markets[name].exchange_calendar, min(oldest.year, now.year - 1), now.year
+                )
+            except PriceDataError as exc:
+                problems.append(str(exc))
+                continue
+            closed = bisect_right(closes, now)
+            ages |= {
+                item.key: max(0, closed - bisect_right(days, item.last.date()))
+                for item in items
+                if item.last is not None
+            }
         return [replace(item, behind=ages.get(item.key)) for item in series]

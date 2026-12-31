@@ -25,7 +25,7 @@ The dashboard plan replaces them by steps on the live rules (R84 to R86). Until 
 
 ## Tables that are never filled (found 29 December 2026)
 
-- [ ] `drift_evaluations` (`DriftMonitor` is never evaluated), `signal_rankings` (`live.py` passes no ranker), `signal_audit` (no writer). Dashboard plan R92.
+- [ ] `drift_evaluations` (`DriftMonitor` is never evaluated) and `signal_rankings` (`live.py` passes no ranker). Dashboard plan R92.
 
 - [ ] **`research.py update` can join bars from before and after a split.** It downloads new bars only. A large split shows as a jump in the backtest's findings, a small one not. Compare overlapping days with `scale_change()` (`src/core/bar_checks.py`), as the live scheduler does, and download the whole history again. T2.
 
@@ -41,13 +41,13 @@ Left out of that work:
 - [ ] **Margin** (IBKR `ExcessLiquidity`, requirement RM-05) was never built. Dashboard plan task 23 shows it. A limit on it is needed before futures and short positions.
 
 - [ ] **The API of `live.py` accepts requests from any website open in the browser**, because it checks neither origin nor a token. Planned: same, R41.
-- [ ] **`signal_audit` is never written.** Signals are in `strategy_signals` (`src/execution/state/history.py`). The London work drops the table with schema version 3.
+- [ ] **An older `audit.sqlite` still has the empty table `signal_audit`.** Atlas no longer creates it, and no migration drops it (`src/execution/state/state.py`). T3.
 - [ ] **Missed mornings leave no signal row** if Atlas was not running or had no trading calendar. Rows exist only for runs that began. A page must report a trading day without rows as missed.
 - [ ] **Intraday strategies, deferred by Adam (29 December 2026).** They need a paid IBKR API data subscription, which Adam will arrange. Then: call `reqMarketDataType` in `live.py`, read delayed tick types on paper, route historical-wake replies per request, prefill warm-up bars in tick mode, and run the end-to-end tests for both dispatch modes. Until then they are refused at activation.
 - [ ] **A split before the open is not noticed until the bars of that day are there.** Orders on the morning of a split still use the old price and quantity, and the ledger, stop-loss and target of a held position stay on the old scale. Boot reconciliation finds the wrong quantity at the next start only. IBKR sends no notice of coming splits through the API that Atlas uses. T2.
 - [ ] **Limits per position, sector and turnover have no effect live.** `live.py` creates neither `PortfolioRiskPolicy` (`risk.portfolio`) nor `SignalRanker` (`ranking`), so these settings are read and ignored. The strategy backtest ignores them too, as it follows live. Connect both in live and in the backtest, or refuse a config that sets them. T2.
 - [ ] **Drift is never evaluated**, and `DriftMonitor._execute_flatten()` empties the ledger without sending an order. Do not connect it as it is. Dashboard plan R73 and R103 replace its calculation and its close step.
-- [ ] **Futures, options and forex** need a contract multiplier and currency in the ledger before they can trade live.
+- [ ] **Futures, options and forex** need a contract multiplier in the ledger before they can trade live. It has a currency, GBP or USD only.
 - [ ] **Built-in strategies cannot trade live.** `sma_crossover` and `rsi_mean_reversion` return a fixed 0 from `generate_signals()`.
 - [ ] **`pause` shutdown mode** exits the process, so `resume` cannot be reached.
 - [ ] **A position closed in TWS adds no profit or loss** to the ledger, because the price is not known. Equity is off by that amount until corrected.
@@ -56,11 +56,19 @@ Left out of that work:
 - [ ] **Small daily corrections.** A daily universe strategy trades every difference of one share. A minimum trade size per symbol would save commissions.
 - [ ] **Universe ranking** (`ranking.universe_ranking_enabled`, not connected in `live.py`) skips buys that lack capital instead of waiting for the sells.
 - [ ] **Alerts.** Several `send_alert()` calls do not match `NotifierProtocol` (no `event_type`, or an unknown severity), in `shutdown.py`, `drift.py`, `ranking.py`, `risk.py` and `dispatcher.py`. No notifier exists yet. Correct them when it is built.
-- [ ] **Kill switch without a connection.** If TWS is disconnected at that moment, nothing is cancelled or sold. The stops and targets stay, the log says so, and Atlas exits. It could wait a short time for the connection instead.
+- [ ] **Kill switch without a connection.** If TWS is disconnected at that moment, Atlas cannot liquidate: nothing is cancelled or sold. The stops and targets stay, the log says so, and Atlas exits. It could wait a short time for the connection instead.
 - [ ] **Expiry of `time_bound` entries** marks the order `CANCELLED_EXPIRED` before IBKR confirms the cancel, so a fill in between looks like a fill of a cancelled order. Only intraday entries use it.
 - [ ] **US ETFs cannot be bought on this account.** IBKR refuses SPY with error 201, because it has no Key Information Document for retail clients under MiFID. Expect the same for other US ETFs. Their data downloads normally, and SPY's trading hours still serve as the calendar. The refusal comes only with the first order, so a strategy on a US ETF activates and then never trades. Check for this at activation.
 - [ ] **Account names and the handshake cross threads directly.** `nextValidId` sets an `asyncio.Event`, and `managedAccounts` an attribute, from the ibapi thread. The rules want janus for this, but its dispatcher starts only after `connect()`. The rules should name this exception, or `connect()` should read the queue itself.
 - [ ] **Market data after code 1101.** TWS drops data requests then. Account updates are requested again, and tick subscriptions are not. Needed for intraday strategies.
+
+## London and currencies (found 30 December 2026)
+
+- [ ] **A position that reconciliation adopts has entry price 0** (`_apply_adoption()` in `src/execution/state/reconciliation.py`, policy `auto_adopt`), so its full value counts as profit, or as loss if it is short. Equity and the equity peak are then wrong. T2.
+- [ ] **`risk.margin_excess_liquidity_floor` is read by no code.** It is validated in `src/core/config.py`, and `live.py` requires it in the file. See RM-05 below.
+- [ ] **The signal ranker does not convert its notionals** (`src/execution/orders/ranking.py`): quantity times price, in the listing's currency, is compared with capital in the base currency. It has no effect while `live.py` passes no ranker. Convert before connecting it.
+- [ ] **Backtests round prices to cents**, not to the steps of a London fund (`src/backtest/strategy_backtest.py` calls `to_tick()` and `derived_entry_price()` without steps). The difference is below one step, at most 0.02%. T3.
+- [ ] **In a backtest with both markets, London's day is complete before New York decides**, stops and targets of the whole London session included, although New York's run is during London's day. Each turn uses the exchange rate of the last session of its own market. T3.
 
 ## Deferred by Adam (29 December 2026)
 
@@ -148,7 +156,8 @@ From running the live tests that place no orders on paper TWS: 47 of 65 passed.
 
 ### T3: Consider for Future
 
-- [ ] `src/gateway/gateway.py` / `_enqueue_kill_signal()` (line ~1370) — Uses `asyncio.get_event_loop()` which is deprecated in Python 3.12+ when no running loop exists. The fallback path handles `RuntimeError` and sets the event directly, which is correct, but `asyncio.get_running_loop()` would be more idiomatic when called from within async context. **Consider**: Replace with `asyncio.get_running_loop()` and keep the `RuntimeError` fallback for the cross-thread call path where no loop is running in the calling thread.
+- [ ] `src/gateway/gateway.py` / `IBKRGateway._enqueue_kill_signal()` is unused: only tests call it. Remove it or connect it, and correct the exception in `.claude/rules/tech-constraints.md` §2 to match.
+- [ ] `src/gateway/gateway.py` / `_enqueue_kill_signal()` — Uses `asyncio.get_event_loop()` which is deprecated in Python 3.12+ when no running loop exists. The fallback path handles `RuntimeError` and sets the event directly, which is correct, but `asyncio.get_running_loop()` would be more idiomatic when called from within async context. **Consider**: Replace with `asyncio.get_running_loop()` and keep the `RuntimeError` fallback for the cross-thread call path where no loop is running in the calling thread.
 - [ ] `live.py` / `_signal_handler()` (line ~155) — Uses `sys.exit(0)` directly from a signal handler. In an asyncio context, this raises `SystemExit` which may not cleanly cancel the event loop or allow `__aexit__` to run the disconnect sequence. **Consider**: When Feature 5.5 (Graceful Shutdown) is specified, replace with a shutdown event pattern: set a `shutdown_event` from the signal handler, and have the main coroutine await it to initiate orderly teardown.
 
 

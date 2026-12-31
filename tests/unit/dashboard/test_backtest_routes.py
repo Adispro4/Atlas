@@ -22,13 +22,13 @@ from src.dashboard.jobs import JobStatus
 from src.dashboard.settings import load_settings
 from src.strategy.building import save_draft
 from src.strategy.definition import read_draft
-from tests.unit.backtest.test_strategy_runs import TODAY, Folder, buyer
+from tests.unit.backtest.test_strategy_runs import TODAY, Folder, buyer, london_buyer
 from tests.unit.dashboard.workspace import account_config, write_yaml
 from tests.unit.strategy.built import CLOSE, above, number, side, single
 
 
 if TYPE_CHECKING:
-    from collections.abc import Iterator
+    from collections.abc import Callable, Iterator
 
     from fastapi.testclient import TestClient
     from httpx import Response
@@ -387,7 +387,7 @@ def test_the_form_shows_versions_prices_and_costs(client: TestClient, folder: Fo
     assert "AAA: daily prices from 3 Nov 2025 to 13 Mar 2026." in page.text
     assert "per share" in page.text
     assert "Slippage" in page.text
-    assert "USD 100,000" in page.text
+    assert "GBP 100,000" in page.text
 
 
 def test_a_valid_form_queues_the_request_that_the_command_takes(
@@ -747,3 +747,54 @@ def test_an_older_run_says_that_it_has_no_comparison(client: TestClient, folder:
     assert "This run was saved without the comparison with holding." in page.text
     assert client.get(f"/backtests/{run_id}/curves").json()["holding"] == {}
     assert client.get(f"/parts/backtests/{run_id}/equity").status_code == 200
+
+
+# ── The settings of a saved run ──────────────────────────────────────────
+
+
+def _change_settings(folder: Folder, run_id: str, change: Callable[[dict[str, Any]], None]) -> None:
+    with closing(sqlite3.connect(folder.database)) as connection, connection:
+        [text] = connection.execute("SELECT settings FROM backtest_runs WHERE run_id = ?", (run_id,)).fetchone()
+        settings = json.loads(text)
+        change(settings)
+        connection.execute("UPDATE backtest_runs SET settings = ? WHERE run_id = ?", (json.dumps(settings), run_id))
+
+
+def test_the_limits_of_a_run_are_named_in_its_base_currency(client: TestClient, folder: Folder) -> None:
+    run_id = run(folder, buyer())
+
+    text = text_of(client.get(f"/backtests/{run_id}"))
+
+    assert "Daily loss limit (GBP)" in text
+    assert "Largest position (GBP) 50,000" in text
+    assert "(USD)" not in text
+    assert "per share" in text
+
+
+def test_a_run_saved_before_the_base_currency_keeps_its_dollars(client: TestClient, folder: Folder) -> None:
+    run_id = run(folder, buyer())
+
+    def as_before(settings: dict[str, Any]) -> None:
+        risk = settings["risk"]
+        del risk["base_currency"]
+        risk["daily_loss_limit_usd"] = 1234
+        risk["max_position_size_usd"] = 4321
+        del risk["daily_loss_limit"], risk["max_position_size"], settings["backtest"]["london_costs"]
+        del settings["execution"]["listings"]
+
+    _change_settings(folder, run_id, as_before)
+    text = text_of(client.get(f"/backtests/{run_id}"))
+
+    assert "Daily loss limit (USD) 1,234" in text
+    assert "Largest position (USD) 4,321" in text
+    assert "per share" in text
+
+
+def test_a_run_of_a_london_fund_shows_the_costs_of_london(client: TestClient, folder: Folder) -> None:
+    run_id = run(folder, london_buyer(folder))
+
+    text = text_of(client.get(f"/backtests/{run_id}"))
+
+    assert "Commission for each order in London, listed in USD" in text
+    assert "0.05% of the value of an order, at least 4 USD, with no maximum" in text
+    assert "per share" not in text

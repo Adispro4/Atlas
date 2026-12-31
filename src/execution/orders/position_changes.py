@@ -16,8 +16,7 @@ from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from typing import TYPE_CHECKING, Any
 
-from src.core.contracts import EquityContract
-from src.core.order_rules import exit_goal, extends_position, to_tick, whole_shares
+from src.core.order_rules import exit_goal, extends_position, whole_shares
 from src.core.precision import to_execution_decimal
 from src.execution.orders.execution import OrderResult
 from src.execution.orders.risk import BracketPolicy
@@ -191,7 +190,7 @@ class PositionChanger:
             position = ledger.get_position(strategy_name, symbol)
             change = PositionChange(
                 strategy_name=strategy_name,
-                contract=EquityContract(symbol=symbol),
+                contract=self._manager.contract(symbol),
                 target=position.quantity,
                 last_price=position.avg_entry_price,
                 bar_close_time=datetime.now(UTC),
@@ -314,7 +313,9 @@ class PositionChanger:
     async def _send_exit(self, change: PositionChange, quantity: Decimal, *, in_auction: bool) -> OrderResult:
         limit_price = None
         if not in_auction:
-            limit_price = to_tick(self._price(change) * (1 + EXIT_THROUGH if quantity > _ZERO else 1 - EXIT_THROUGH))
+            limit_price = self._manager.round_price(
+                change.symbol, self._price(change) * (1 + EXIT_THROUGH if quantity > _ZERO else 1 - EXIT_THROUGH)
+            )
         action = _action(quantity)
         gate_result = self._manager.check_risk(
             change, action=action, quantity=abs(quantity), limit_price=limit_price, is_exit=True

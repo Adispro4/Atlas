@@ -82,7 +82,7 @@ class BrokerEventProcessor:
         if kind == "exec_details":
             self._execution_manager.apply_execution(event)
         elif kind == "commission_report":
-            self._execution_manager.apply_commission(event["exec_id"], event["commission"])
+            self._execution_manager.apply_commission(event["exec_id"], event["commission"], event["currency"])
         elif kind == "order_status":
             await self._handle_status(event)
         elif kind == "error":

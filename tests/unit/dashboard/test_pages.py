@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import sqlite3
 import subprocess
 import sys
+from contextlib import closing
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -39,10 +41,10 @@ def test_stored_figures_of_a_stopped_account_are_marked_as_old(client: TestClien
     text = client.get("/").text
 
     assert "Last recorded equity" in text
-    assert "USD\u00a0101,234.56" in text
+    assert "GBP\u00a0101,234.56" in text
+    assert "USD\u00a0" not in text
     assert "For 20 Mar 2026, as of just now" in text
     assert "As of just now" in text
-    assert "does not store GBP values yet" in text
 
 
 def test_figures_of_a_running_account(client: TestClient, settings: Settings) -> None:
@@ -101,7 +103,6 @@ def test_switches_change_the_pages(client: TestClient, dashboard: Dashboard) -> 
     text = client.get("/").text
     assert '<html lang="en" data-theme="dark">' in text
     assert 'aria-pressed="true">USD</button>' in text
-    assert "does not store GBP values" not in text
 
 
 def test_system_page(client: TestClient, dashboard: Dashboard, settings: Settings) -> None:
@@ -157,3 +158,56 @@ def test_the_api_of_live_does_not_load_the_dashboard() -> None:
     done = subprocess.run([sys.executable, "-c", code], cwd=_REPOSITORY, capture_output=True, text=True, check=False)  # noqa: S603
 
     assert done.returncode == 0, done.stderr
+
+
+def _switch_to(client: TestClient, dashboard: Dashboard, currency: str) -> None:
+    client.post("/settings/currency", data={"value": currency}, headers={"X-Atlas-Token": dashboard.token})
+
+
+def test_equity_follows_the_currency_switch(client: TestClient, dashboard: Dashboard, settings: Settings) -> None:
+    make_databases(settings.accounts[0].state_db, settings.accounts[0].audit_db)
+
+    _switch_to(client, dashboard, "USD")
+    text = client.get("/parts/overview").text
+
+    assert "USD\u00a0121,234.56" in text
+    assert "GBP\u00a0" not in text
+    assert "There is no amount" not in text
+
+
+def test_a_day_without_the_currency_of_the_switch_is_shown_in_its_own(client: TestClient, settings: Settings) -> None:
+    make_databases(settings.accounts[0].state_db, settings.accounts[0].audit_db)
+    with closing(sqlite3.connect(settings.accounts[0].audit_db)) as connection, connection:
+        connection.execute("DELETE FROM portfolio_equity WHERE currency = 'GBP'")
+
+    text = client.get("/").text
+
+    assert "USD\u00a0121,234.56" in text
+    assert "There is no amount in GBP for this day, so this one is in USD." in text
+
+
+def test_a_database_with_one_row_for_each_day_is_shown_in_dollars(
+    client: TestClient, dashboard: Dashboard, settings: Settings
+) -> None:
+    audit = settings.accounts[0].audit_db
+    with closing(sqlite3.connect(audit)) as connection, connection:
+        connection.execute(
+            "CREATE TABLE portfolio_equity (session_date TEXT PRIMARY KEY, as_of TEXT, equity REAL, "
+            "initial_equity REAL, exposure REAL, broker_net_liquidation REAL)"
+        )
+        connection.execute(
+            "INSERT INTO portfolio_equity VALUES ('2026-03-19', '2026-03-19T21:00:00+00:00', 99000, 1, 0, NULL), "
+            "('2026-03-20', '2026-03-20T21:00:00+00:00', 98765.43, 1, 0, NULL)"
+        )
+    before = audit.read_bytes()
+
+    pounds = client.get("/").text
+    _switch_to(client, dashboard, "USD")
+    dollars = client.get("/").text
+
+    assert "USD\u00a098,765.43" in pounds
+    assert "before Atlas stored amounts in GBP, so this amount is in USD." in pounds
+    assert "cannot be read" not in pounds
+    assert "USD\u00a098,765.43" in dollars
+    assert "before Atlas stored" not in dollars
+    assert audit.read_bytes() == before

@@ -14,7 +14,10 @@ import numpy as np
 import pandas as pd
 import pytest
 
+from src.core.config import ExecutionConfig
+from src.core.markets import LONDON, US
 from src.dashboard import data_routes
+from src.dashboard.price_data import PriceData, sessions
 from src.data.historical.accepted_jumps import accept_jump
 from src.data.historical.metadata import MetadataIndex
 from src.data.historical.parquet_store import ParquetStore
@@ -167,6 +170,55 @@ def test_age_counts_closed_sessions(app: FastAPI, client: TestClient, workspace:
     weekend = prices.listing(datetime(2026, 3, 8, 12, 0, tzinfo=UTC)).series[0]
 
     assert (weekend.behind, before_close.behind, after_close.behind) == (0, 0, 1)
+
+
+def _london(app: FastAPI) -> PriceData:
+    """The prices of the app, with ``VUSA`` listed in London."""
+    execution = ExecutionConfig.model_validate(
+        {"listings": {"VUSA": {"primary_exchange": "LSEETF", "currency": "GBP", "market": "LONDON"}}}
+    )
+    prices: PriceData = app.state.data_pages.prices
+    return PriceData(prices.storage_root, prices.registry, prices.data, execution)
+
+
+def test_age_counts_the_sessions_of_each_market(app: FastAPI, client: TestClient, workspace: Path) -> None:
+    # London was open on 16 February 2026 and New York was not.
+    for symbol in ("SPY", "VUSA"):
+        store_bars(workspace, symbol, make_bars([10], ["2026-02-13"]))
+
+    listed = _london(app).listing(datetime(2026, 2, 16, 23, 0, tzinfo=UTC)).series
+
+    assert {item.symbol: item.behind for item in listed} == {"SPY": 0, "VUSA": 1}
+
+
+def test_a_london_day_closes_at_the_london_time(app: FastAPI, client: TestClient, workspace: Path) -> None:
+    store_bars(workspace, "VUSA", make_bars([10], ["2026-02-13"]))
+    prices = _london(app)
+
+    ages = [prices.listing(datetime(2026, 2, 16, 16, minute, tzinfo=UTC)).series[0].behind for minute in (29, 30)]
+
+    assert ages == [0, 1]
+
+
+def test_missing_days_are_those_of_the_market_of_the_symbol(app: FastAPI, client: TestClient, workspace: Path) -> None:
+    for symbol in ("SPY", "VUSA"):
+        store_bars(workspace, symbol, make_bars([10, 10], ["2026-02-13", "2026-02-17"]))
+    prices = _london(app)
+
+    missing = {}
+    for item in prices.listing().series:
+        found = prices.findings(item, prices.read(item), [])
+        missing[item.symbol] = [finding.day for finding in found or [] if finding.kind == "missing"]
+
+    assert missing == {"SPY": [], "VUSA": [date(2026, 2, 16)]}
+
+
+def test_sessions_of_two_markets_count_each_day_once() -> None:
+    first, last = date(2026, 2, 13), date(2026, 2, 17)
+
+    assert sessions(first, last, [US]) == [first, last]
+    assert sessions(first, last, [US, LONDON]) == [first, date(2026, 2, 16), last]
+    assert sessions(last, first, [US]) == []
 
 
 def test_placeholders_are_not_prices(client: TestClient, workspace: Path) -> None:

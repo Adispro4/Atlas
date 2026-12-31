@@ -100,18 +100,20 @@ class TradedPast:
 
 
 def read_traded_past(
-    name: str, release_id: str, state_db: Path, audit_db: Path, *, start: date | None = None
+    name: str, release_id: str, state_db: Path, audit_db: Path, *, base_currency: str, start: date | None = None
 ) -> TradedPast:
     """Read what the release *release_id* did under *name*, from its first day or from *start*.
 
     The position on the first day may come from an earlier release of the same
-    name. Raises ``ReleaseError`` if there is nothing to read.
+    name. Days on which Atlas counted in another currency than *base_currency*
+    are left out. Raises ``ReleaseError`` if there is nothing to read.
     """
     try:
         with closing(open_read_only(audit_db)) as connection:
             connection.row_factory = sqlite3.Row
             signals = connection.execute(
-                "SELECT recorded_at, outcome, reason, signal, target_quantity, capital, account_equity, entry_block "
+                "SELECT recorded_at, outcome, reason, signal, target_quantity, capital, account_equity, entry_block, "
+                "base_currency "
                 "FROM strategy_signals WHERE strategy_name = ? AND release_id = ? ORDER BY id",
                 (name, release_id),
             ).fetchall()
@@ -131,7 +133,11 @@ def read_traded_past(
         msg = f"the databases of the account cannot be read ({state_db}, {audit_db}: {exc})"
         raise ReleaseError(msg) from exc
 
-    terms = _terms(row for row in signals if start is None or _day(row["recorded_at"]) >= start)
+    terms = _terms(
+        row
+        for row in signals
+        if (start is None or _day(row["recorded_at"]) >= start) and row["base_currency"] in (None, base_currency)
+    )
     if not terms:
         msg = f"release {release_id} of {name} has not traded{f' since {start}' if start else ''} in this account"
         raise ReleaseError(msg)

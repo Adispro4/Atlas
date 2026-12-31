@@ -163,7 +163,7 @@ class SignalOutput(BaseModel):
 - Integer values only (`-1`, `0`, `1`). String aliases are documentation only.
 - Validate every signal via `SignalOutput` before routing to execution manager.
 - `target_position_size` is absolute quantity (not percentage). Execution manager computes delta.
-- With `capital_share`, the runner works out whole shares from the strategy's allocated capital of that morning and the last close (`shares_for_capital()` in `src/core/order_rules.py`). `target_position_size` must then be 0 to close, or any value above 0. A position on the same side keeps its size.
+- With `capital_share`, the runner works out whole shares from the strategy's allocated capital of that morning (base currency) and the last close converted into it (`shares_for_capital()` in `src/core/order_rules.py`). `target_position_size` must then be 0 to close, or any value above 0. A position on the same side keeps its size.
 - `metadata` MUST include indicator values used in signal decision (audit trail).
 - NEVER return `None`. If no signal computable: `{"signal": 0, "confidence": 0.0, "target_position_size": 0.0, "metadata": {"stop_loss_price": ..., "take_profit_price": ...}}`.
 
@@ -250,9 +250,11 @@ class AbstractStrategyEvaluator(abc.ABC):
 - All metrics (Sharpe, Sortino, drawdown) computed AFTER friction.
 - Pre-evaluation gate: post-friction Sharpe ≤ 0 → immediate discard before polymorphic evaluation.
 - Total friction cost logged as % of gross PnL in backtest reports.
+- The strategy backtest takes the costs of a symbol's market: `backtest.london_costs` by listing currency for London, else `backtest.transaction_costs.equities`.
 
 ### Default Costs (from config.yaml)
-- Equities: $0.005/share, $1.00 min, 0.5% max
+- US equities: $0.005/share, $1.00 min, 0.5% max
+- London funds: 0.05% of the value, at least 3.00 GBP or 4.00 USD, no maximum
 - Futures: $0.85/contract
 - Options: $0.65/contract, $1.00 min
 - FX: 0.2 basis points
@@ -277,6 +279,9 @@ CREATE TABLE IF NOT EXISTS strategy_positions (
     perm_id INTEGER,
     unrealized_pnl REAL NOT NULL DEFAULT 0.0,
     realized_pnl REAL NOT NULL DEFAULT 0.0,
+    currency TEXT NOT NULL DEFAULT 'USD', -- of the prices and of realized_pnl
+    gbp_rate REAL,                        -- entry rates, weighted by cost
+    usd_rate REAL,
     UNIQUE(strategy_name, symbol)
 );
 
@@ -292,13 +297,20 @@ CREATE TABLE IF NOT EXISTS strategy_trades (
     commission REAL NOT NULL DEFAULT 0.0,
     realized_pnl_delta REAL NOT NULL DEFAULT 0.0,
     exit_reason TEXT,                -- why the position got smaller, NULL for an entry
-    release_id TEXT                  -- the release of the order that filled
+    release_id TEXT,                 -- the release of the order that filled
+    currency TEXT NOT NULL DEFAULT 'USD',
+    commission_currency TEXT NOT NULL DEFAULT 'USD',
+    gbp_rate REAL, usd_rate REAL,    -- rate of the day of the fill
+    price_pnl_gbp REAL, currency_pnl_gbp REAL, price_pnl_usd REAL, currency_pnl_usd REAL,
+    commission_gbp REAL, commission_usd REAL
 );
 ```
 
 - Update on every fill event. Persist to SQLite on every fill + periodic heartbeat (30s default).
 - No shared state between strategy instances.
 - Use `decimal.Decimal` for PnL calculations (convert to float for SQLite storage only).
+- Positions and `realized_pnl` are in the listing's currency. Never add them across symbols: use `VirtualLedger.valuation()` or `values()` with a view currency, which count each entry at its own rate.
+- `_write_position()` in `state.py` is the only statement that writes `strategy_positions`. A new column goes there.
 - Rehydrate from SQLite on process restart before activating strategies. The FIFO lots come back from `strategy_trades`, so average price and profit stay the same.
 - FIFO cost basis for realized PnL.
 
@@ -334,7 +346,7 @@ CREATE TABLE IF NOT EXISTS strategy_trades (
 On every `live.py` startup, BEFORE activating any strategy:
 1. Request all positions via `reqPositions()`.
 2. Query SQLite: `SELECT * FROM strategy_positions`.
-3. Compare: `sum(virtual_qty per symbol across all strategies) == physical_qty per symbol`.
+3. Compare: `sum(virtual_qty per symbol across all strategies) == physical_qty per symbol`, by ticker and currency. A broker position in another currency than the symbol's listing is not Atlas's, and is never adopted.
 4. ANY discrepancy (even 1 share) → CRITICAL notification + HALT (configurable: `halt_and_alert` or `auto_adopt` for paper).
 
 - Block all order submissions until reconciliation passes.
@@ -369,4 +381,6 @@ discovered → validated → backtested → promoted → active → paused → d
 - IF a release is missing, damaged, paper-only in live mode, or fails the validation gate, THEN that strategy does not trade, with a CRITICAL alert. The others do.
 - IF shared code or a setting that affects trades changed since the backtest, THEN the strategy only closes until `research.py recheck` finds the same trades, or it is promoted again. Both take effect at the next start.
 - Signals, orders and trades carry the `release_id`.
+- All symbols of a release, extra ones included, belong to one market. An account trades only one symbol of a `group`, across all releases in use.
+- The `execution.listings` entries of a release's symbols are among its tested settings, so a change needs `recheck` or a new promotion.
 - NEVER add a way to trade a strategy without a release, for tests either. Tests make releases in their own temporary database.

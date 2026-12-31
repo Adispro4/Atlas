@@ -112,7 +112,7 @@ def _fields(data: RunData) -> dict[str, object]:
         "Last day": run.last_day,
         "Start asked for": request.get("start"),
         "End asked for": request.get("end"),
-        "Starting equity in GBP": run.initial_equity,
+        f"Starting equity in {(run.settings.get('risk') or {}).get('base_currency', 'GBP')}": run.initial_equity,
         "Provider of prices": request.get("provider", "ibkr"),
         "Stopped before the unseen days": bool(request.get("develop")),
         "Unseen days from": request.get("unseen_from"),

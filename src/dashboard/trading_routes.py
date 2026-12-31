@@ -37,8 +37,14 @@ class _Card:
         return self.entry.status.state is RunState.RUNNING
 
 
+def _currency(dashboard: Dashboard) -> str:
+    """The currency of the switch."""
+    return dashboard.database.get_setting("currency") or "GBP"
+
+
 def _cards(dashboard: Dashboard) -> list[_Card]:
-    return [_Card(entry, read_account(entry.account)) for entry in dashboard.statuses()]
+    currency = _currency(dashboard)
+    return [_Card(entry, read_account(entry.account, currency)) for entry in dashboard.statuses()]
 
 
 @router.get("/")
@@ -52,8 +58,7 @@ def overview(request: Request) -> HTMLResponse:
 def overview_part(request: Request) -> HTMLResponse:
     """The cards alone, for the refresh."""
     dashboard: Dashboard = request.app.state.dashboard
-    currency = dashboard.database.get_setting("currency") or "GBP"
-    return dashboard.render("parts/overview.html", cards=_cards(dashboard), currency=currency)
+    return dashboard.render("parts/overview.html", cards=_cards(dashboard), currency=_currency(dashboard))
 
 
 @router.get("/parts/status")

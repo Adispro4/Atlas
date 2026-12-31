@@ -95,6 +95,9 @@ All market data normalized to lowercase columns:
 - Zipline bundle ingest drops the `synthetic` column during compilation (bcolz format needs only OHLCV).
 
 ### Parquet Storage
+- Files are named by ticker, so one ticker has one currency. `currency_conflict()` in `metadata.py` refuses bars of a second one.
+- `research.py download` takes exchange and currency from `execution.listings`. A London fund needs its `primaryExchange`, or IBKR may not find it.
+- Daily exchange rates for backtests come from `research.py rates` (`CASH/GBP.USD`).
 - Single file per symbol per bar size: `{symbol}_{barsize}_{YYYYMMDD_HHMMSS_start}_{YYYYMMDD_HHMMSS_end}.parquet`
 - Rename file after every append to reflect new end timestamp.
 - Deduplicate at chunk boundaries using timestamp key.
@@ -262,12 +265,14 @@ Run on EVERY higher-timeframe bar emission:
 
 ## 15. Daily Strategy Scheduling
 
-- Daily (`"1 day"`) strategies run once per trading day, before the open, on bars up to the last completed session. No event loop, no live quotes, and never a bar of the current day.
-- Times are US/Eastern and configurable: `daily_wake_time_et` (09:00) and `order_submission_deadline_et` (09:20, at most 09:25).
+- Daily (`"1 day"`) strategies run once per trading day of their symbol's market, before its open, on bars up to its last completed session. No event loop, no live quotes, and never a bar of the current day.
+- `execution.markets` gives `run` and `deadline` for each market, in its own time zone. Defaults: US 09:00 and 09:20 New York (deadline at most 09:25), London 07:15 and 07:45 London (at most 07:49).
 - The release of each strategy gives its symbol and its `schedule`: `daily` or `weekly`. Weekly means the first session on or after `weekly_rebalance_day` of that week.
-- The calendar comes from IBKR: the hours of SPY say whether today is a trading day, and its past sessions (`whatToShow="SCHEDULE"`) say which daily bar must be the newest. No bar for that session: ask again until 5 minutes before the deadline, then send nothing and log CRITICAL.
-- A start between the wake time and the deadline runs at once. After the deadline the run is skipped and reported, never made up later in the day.
-- Every historical and contract request has its own request ID and its own event queue (`broker_requests.py`), so answers cannot be mixed up.
+- The calendar comes from IBKR: the hours of the market's calendar symbol (SPY for the US, CSPX for London) say whether today is a trading day, and its past sessions (`whatToShow="SCHEDULE"`) say which daily bar must be the newest. No bar for that session: ask again until 5 minutes before the deadline, then send nothing and log CRITICAL.
+- A start between the run time and the deadline runs at once. After the deadline the run is skipped and reported, never made up later in the day.
+- Each market has its own `MorningSchedule` and task. A missing calendar or a fault in one must not stop the other.
+- A daily bar of the current day is unfinished until the market's `bar_final` (US 16:15, London 16:45).
+- Every historical and contract request has its own request ID and its own event queue (`broker_requests.py`), so answers cannot be mixed up. A market rule answer names the rule, not the request.
 
 ---
 

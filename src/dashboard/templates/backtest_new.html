@@ -52,10 +52,10 @@
       </div>
       {{ parts.provider(form) }}
       <div class="field">
-        <label for="equity">Starting money in GBP</label>
+        <label for="equity">Starting money in {{ base_currency }}</label>
         <input id="equity" name="equity" type="text" inputmode="decimal" autocomplete="off" value="{{ form.equity_text }}"
                aria-describedby="equity-help error-equity">
-        <small id="equity-help">Leave empty to use the amount of the config, {{ config_equity }}, changed into pounds at the rate of the first day.</small>
+        <small id="equity-help">Leave empty to use the amount of the config, {{ config_equity }}.{% if other_currency %} The run that this is filled from counted in {{ other_currency }}, so its amount is not filled in.{% endif %}</small>
         <p id="error-equity" class="field-error"></p>
       </div>
       <div class="field">
@@ -79,9 +79,7 @@
 
   <section class="card">
     <header class="card-head"><h2>Costs that are counted</h2></header>
-    <dl class="facts">
-      {% for name, value in assumptions %}<dt>{{ name }}</dt><dd>{{ value }}</dd>{% endfor %}
-    </dl>
+    {{ parts.costs(form) }}
     <p class="muted">These come from the research config and cannot be changed here.</p>
   </section>
 

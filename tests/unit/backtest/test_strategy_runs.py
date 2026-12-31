@@ -15,7 +15,8 @@ import pytest
 import time_machine
 from pydantic import ValidationError
 
-from src.backtest.sessions import us_sessions
+from src.backtest import strategy_runs
+from src.backtest.sessions import sessions_of
 from src.backtest.strategy_runs import (
     RunEvent,
     RunStore,
@@ -31,6 +32,7 @@ from src.backtest.strategy_runs import (
 )
 from src.core.backtest_results import BacktestStore
 from src.core.config import SystemConfig
+from src.core.markets import LONDON, US
 from src.core.traded_past import DayTerms, TradedPast
 from src.data.historical.accepted_jumps import accept_jump
 from src.data.historical.metadata import MetadataIndex
@@ -40,6 +42,8 @@ from src.data.historical.parquet_store import ParquetStore
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterator, Sequence
     from pathlib import Path
+
+    from src.core.markets import Market
 
 
 TODAY = datetime(2026, 3, 16, 12, tzinfo=UTC)
@@ -133,6 +137,7 @@ class Folder:
         self.write_strategy("tuned", TUNED)
         self.store = ParquetStore(root / "historical")
         self.events: list[RunEvent] = []
+        self.listings: dict[str, dict[str, str]] = {}
 
     def settings(self) -> SystemConfig:
         return SystemConfig.model_validate(
@@ -141,7 +146,8 @@ class Folder:
                     "historical_data_path": str(self.root / "historical"),
                     "strategy_registry_db": str(self.database),
                     "log_dir": str(self.root / "logs"),
-                }
+                },
+                "execution": {"listings": self.listings},
             }
         )
 
@@ -149,9 +155,14 @@ class Folder:
         (self.implementations / f"{name}.py").write_text(source, encoding="utf-8")
 
     def bars(
-        self, symbol: str, first: date = FIRST_BAR, last: date = date(2026, 3, 16), skip: Sequence[date] = ()
+        self,
+        symbol: str,
+        first: date = FIRST_BAR,
+        last: date = date(2026, 3, 16),
+        skip: Sequence[date] = (),
+        market: Market = US,
     ) -> None:
-        days = [day for day in us_sessions(first, last) if day not in skip]
+        days = [day for day in sessions_of(market, first, last) if day not in skip]
         closes = [100 + (number % 11) - (number % 5) for number in range(len(days))]
         frame = pd.DataFrame(
             {
@@ -167,7 +178,7 @@ class Folder:
         self.store.write(frame, symbol, "STK", "1 day")
 
     def rates(self) -> None:
-        days = us_sessions(date(2025, 11, 3), TODAY.date())
+        days = sessions_of(US, date(2025, 11, 3), TODAY.date())
         values = [1.25 + 0.001 * (number % 10) for number in range(len(days))]
         frame = pd.DataFrame(
             dict.fromkeys(("open", "high", "low", "close"), values) | {"volume": 0.0},
@@ -232,11 +243,11 @@ def test_a_finished_run_is_saved_in_both_currencies(folder: Folder) -> None:
     )[0]
     assert (status, label, error) == ("finished", "first", None)
     assert (first, last, progress) == ("2026-02-02", "2026-03-13", "2026-03-13")  # today is left out
-    assert equity == pytest.approx(100_000 / 1.25, rel=0.01)
+    assert equity == 100_000.0  # risk.initial_equity is in the base currency
     assert folder.one("notices", run_id) == "[]"
     assert set(json.loads(folder.one("settings", run_id))) == {"risk", "execution", "backtest", "data"}
     assert json.loads(folder.one("request", run_id))["strategies"][0]["symbol"] == "AAA"
-    days = len(us_sessions(date(2026, 2, 2), date(2026, 3, 13)))
+    days = len(sessions_of(US, date(2026, 2, 2), date(2026, 3, 13)))
     assert folder.rows("SELECT strategy, currency, COUNT(*) FROM backtest_equity GROUP BY 1, 2") == [
         ("", "GBP", days),
         ("", "USD", days),
@@ -320,7 +331,7 @@ def test_it_starts_later_and_ends_earlier_than_asked_and_says_so(folder: Folder)
 
     assert ended == "finished"
     first = folder.one("first_day", run_id)
-    assert first == us_sessions(date(2026, 1, 20), date(2026, 2, 10))[5].isoformat()
+    assert first == sessions_of(US, date(2026, 1, 20), date(2026, 2, 10))[5].isoformat()
     notices = json.loads(folder.one("notices", run_id))
     assert notices == [event.text for event in folder.events if event.kind == "notice"]
     assert notices[0].startswith(f"starts on {first}, not 2026-01-02")
@@ -635,3 +646,54 @@ def test_a_replay_of_a_release_saves_no_comparison(folder: Folder) -> None:
 
     assert events[-1].kind == "finished", events[-1].text
     assert _comparison_rows(folder, run_id) == 0
+
+
+# ── Two markets ──────────────────────────────────────────────────────────────
+
+
+def london_buyer(folder: Folder, first: date = FIRST_BAR) -> StrategyRun:
+    """Like ``buyer``, on a fund that is listed in London."""
+    folder.listings["LDN"] = {"primary_exchange": "LSEETF", "currency": "USD", "market": "LONDON"}
+    folder.write_strategy("london", SINGLE.replace('"buyer"', '"london"'))
+    folder.bars("LDN", first=first, market=LONDON)
+    return StrategyRun(name="london", symbol="LDN", weight=0.5)
+
+
+def test_a_run_over_two_markets_counts_each_day_once(folder: Folder, monkeypatch: pytest.MonkeyPatch) -> None:
+    """New York was closed on 16 February and London open."""
+    monkeypatch.setattr(strategy_runs, "_PROGRESS_SECONDS", 0.0)
+    run_id, ended = folder.run(buyer(weight=0.5), london_buyer(folder))
+
+    assert ended == "finished"
+    us = [day.isoformat() for day in sessions_of(US, date(2026, 2, 2), date(2026, 3, 13))]
+    london = [day.isoformat() for day in sessions_of(LONDON, date(2026, 2, 2), date(2026, 3, 13))]
+    days = sorted({*us, *london})
+    assert "2026-02-16" not in us
+    assert [event.day.isoformat() for event in folder.events if event.day] == days
+    assert folder.events[-2].share == 1.0
+    assert folder.one("notices", run_id) == "[]"
+    by_day = "SELECT day FROM backtest_equity WHERE strategy = '' AND currency = 'GBP' ORDER BY day"
+    assert [row[0] for row in folder.rows(by_day)] == days
+    signals = "SELECT day FROM backtest_signals WHERE strategy = ? ORDER BY day"
+    assert [row[0] for row in folder.rows(signals, "buyer")] == us
+    assert [row[0] for row in folder.rows(signals, "london")] == london
+    assert folder.rows("SELECT COUNT(*) FROM backtest_findings") == [(0,)]
+    assert repeat_run(run_id, "london", folder.settings()) is None
+
+
+def test_the_warm_up_counts_the_sessions_of_the_market(folder: Folder) -> None:
+    """Five bars of the London fund from 11 February on are there on 18 February."""
+    run_id, ended = folder.run(buyer(weight=0.5), london_buyer(folder, first=date(2026, 2, 11)))
+
+    assert ended == "finished"
+    assert folder.one("first_day", run_id) == "2026-02-18"
+
+
+def test_a_strategy_of_two_markets_fails_the_run(folder: Folder) -> None:
+    london_buyer(folder)
+    folder.write_strategy("tuned", TUNED.replace('["BBB"]', '["LDN"]'))
+
+    run_id, ended = folder.run(StrategyRun(name="tuned", symbol="AAA"))
+
+    assert ended == "failed"
+    assert "uses symbols from London and New York" in folder.one("error", run_id)

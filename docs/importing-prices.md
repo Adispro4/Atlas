@@ -40,6 +40,7 @@ A European file with semicolons, decimal commas and dates such as `02/01/2024`:
 python research.py ingest --file cspx.csv --symbol CSPX --bar-size "1 day" --provider mybroker --currency GBP --delimiter ";" --date-order dmy --preview
 ```
 
+- For a symbol in `execution.listings`, `--currency` and `--exchange` are those of the listing. Another currency is refused.
 - Columns are recognised by their usual names. Name others with `--timestamp-col`, `--open-col`, `--high-col`,
   `--low-col`, `--close-col` and `--volume-col`.
 - With an adjusted close and a close, open, high and low are adjusted by the same factor.

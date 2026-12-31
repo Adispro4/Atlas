@@ -156,7 +156,7 @@ def test_morning_run(tws: PaperTws) -> None:
         return signal(1, stop=round(close * 0.9, 2), goal=round(close * 1.1, 2), price=price)
 
     def basket(data: dict[str, Any]) -> dict[str, Any]:
-        capital = _WEIGHT * tws.config["risk"].get("initial_equity_usd", 100_000)
+        capital = _WEIGHT * tws.config["risk"].get("initial_equity", 100_000)
         return {
             "positions": {symbol: 1.5 * close_of(data[symbol]) / capital for symbol in ("PEP", "INTC")},
             "confidence": 1.0,

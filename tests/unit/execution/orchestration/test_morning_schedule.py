@@ -13,8 +13,9 @@ from hypothesis import strategies as st
 
 from src.core.config import ExecutionConfig
 from src.core.errors import IBKRError
+from src.core.markets import US
 from src.execution.orchestration import schedule as schedule_module
-from src.execution.orchestration.schedule import ET, MorningSchedule
+from src.execution.orchestration.schedule import MorningSchedule
 from src.execution.orders.trading_hours import TradingHours
 
 
@@ -33,7 +34,7 @@ class _Calendar:
         if self.failures:
             self.failures -= 1
             raise TimeoutError
-        today = datetime.now(ET).date()
+        today = datetime.now(US.zone).date()
         days = [today + timedelta(days=ahead) for ahead in range(6)]
         parts = [f"{d:%Y%m%d}:0930-{d:%Y%m%d}:1600" if self._opens(d) else f"{d:%Y%m%d}:CLOSED" for d in days]
         return [{"liquidHours": ";".join(parts), "timeZoneId": "US/Eastern"}]
@@ -42,7 +43,7 @@ class _Calendar:
         self.asked_since.append(since)
         if since < date(2025, 1, 1):
             raise TimeoutError
-        today = datetime.now(ET).date()
+        today = datetime.now(US.zone).date()
         days = (since + timedelta(days=n) for n in range((today - since).days + 1))
         return {day for day in days if self._opens(day)}
 

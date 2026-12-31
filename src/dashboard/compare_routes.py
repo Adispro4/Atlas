@@ -85,8 +85,8 @@ def _setting_words(name: str, value: object) -> str:
         words = "Yes" if value else "No"
     elif isinstance(value, list):
         words = ", ".join(str(item) for item in value) or "None"
-    elif isinstance(value, float) and name.endswith(" in GBP"):
-        words = money(value, "GBP")
+    elif isinstance(value, float) and name.startswith("Starting equity in "):
+        words = money(value, name.rpartition(" ")[2])
     elif isinstance(value, float):
         words = f"{int(value):,}" if value.is_integer() else f"{value:.10g}"
     elif name in _DAY_NAMES:

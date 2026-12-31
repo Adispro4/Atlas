@@ -8,11 +8,13 @@ Requirements traced: Req 1.1-1.11, 2.1-2.7.
 from __future__ import annotations
 
 import asyncio
+from decimal import Decimal
 from typing import Any
 from unittest.mock import MagicMock
 from zoneinfo import ZoneInfo
 
 from src.core.errors import ConfigurationError
+from src.core.markets import US
 from src.execution.universe.universe_scheduler import (
     UniverseRebalanceScheduler,
     _ActiveUniverseStrategy,
@@ -30,15 +32,12 @@ _US_EASTERN = ZoneInfo("US/Eastern")
 def _make_config(
     *,
     universe_strategies: list[str] | None = None,
-    daily_wake_time_et: str = "15:30",
-    order_submission_deadline_et: str = "15:55",
     weekly_rebalance_day: int = 0,
 ) -> MagicMock:
     """Build a mock config."""
     cfg = MagicMock()
     cfg.execution.universe_strategies = universe_strategies or []
-    cfg.execution.daily_wake_time_et = daily_wake_time_et
-    cfg.execution.order_submission_deadline_et = order_submission_deadline_et
+    cfg.execution.market_of.return_value = US
     cfg.execution.weekly_rebalance_day = weekly_rebalance_day
     cfg.execution.universe_bracket_overrides = {}
     cfg.execution.min_fresh_data_pct = 90.0
@@ -83,6 +82,7 @@ def _make_scheduler(
     ca.validate_activation = MagicMock()
 
     return UniverseRebalanceScheduler(
+        rates=MagicMock(to_base=MagicMock(return_value=Decimal(1))),
         context=ctx,
         execution_manager=em,
         state_persistence=sp,

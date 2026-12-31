@@ -41,12 +41,15 @@ risk:
   kill_switch_max_drawdown_pct: 5.0
   drawdown_reference: "high_water_mark"
   daily_drawdown_reference: "session_start"
-  max_position_size_usd: 50000
-  daily_loss_limit_usd: 10000
-  per_strategy_max_notional_usd: 25000
+  base_currency: "GBP"                        # Base currency of the IBKR account. All amounts below are in it
+  initial_equity: 78000                       # What Atlas trades with
+  max_position_size: 39000
+  daily_loss_limit: 7800
+  per_strategy_max_notional: 19500
   per_strategy_max_contracts: 100
   concentration_limit_pct: 30.0
-  margin_excess_liquidity_floor_usd: 5000
+  max_currency_exposure_pct: null             # Limit per foreign currency, as % of equity. null: shown, not limited
+  margin_excess_liquidity_floor: 3900
   gap_scenario_action: "flatten_and_halt"
   # In dry_run mode, simulated positions accumulate in the virtual ledger
   # across sessions.  On restart, boot reconciliation compares these against
@@ -72,6 +75,9 @@ backtest:
   transaction_cost_model: "tiered"
   oos_split_ratio: 0.3
   data_split_method: "temporal"
+  london_costs:                               # Symbols listed in London, by listing currency
+    GBP: {model: "basis_points", rate: 5, minimum: 3.00, maximum_pct: 0}   # 0.05%, at least 3 GBP, no maximum
+    USD: {model: "basis_points", rate: 5, minimum: 4.00, maximum_pct: 0}   # 0.05%, at least 4 USD, no maximum
   transaction_costs:
     equities:
       model: "per_share"
@@ -141,6 +147,11 @@ shutdown:
 execution:
   lifecycle_policy: "market_close"
   time_bound_default_seconds: 30
+  # Symbols that are not US stocks. A backtest uses the same entry, so a change here needs "research.py recheck".
+  listings:
+    CSPX: {primary_exchange: LSEETF, currency: USD, market: LONDON, group: SP500}
+    VUAG: {primary_exchange: LSEETF, currency: GBP, market: LONDON, exposure: USD, group: SP500}  # priced in GBP, holds US shares
+    VUSA: {primary_exchange: LSEETF, currency: GBP, market: LONDON, exposure: USD, group: SP500}
 
 # Operator API of this trading process, on 127.0.0.1 only
 monitoring:

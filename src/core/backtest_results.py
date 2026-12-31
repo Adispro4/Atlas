@@ -82,7 +82,7 @@ class Run:
     request: Mapping[str, Any]
     settings: Mapping[str, Any]
     initial_equity: float | None
-    """In GBP."""
+    """In the base currency of ``settings``."""
     metrics: Mapping[str, Any]
     """Of the portfolio, by view currency."""
     release_id: str | None

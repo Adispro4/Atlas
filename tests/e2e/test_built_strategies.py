@@ -194,6 +194,7 @@ def _prepared(monkeypatch: pytest.MonkeyPatch) -> None:
 def _trade(harness: Harness, days: list[date], bars: dict[str, list[matches.Bar]]) -> None:
     broker = harness.broker
     broker.holidays.add(matches.LABOR_DAY)
+    broker.pound_in_dollars = 1.25  # as the stored rates
     start = next(place for place, day in enumerate(days) if day >= FIRST_DAY)
 
     async def script(atlas: Atlas) -> None:

@@ -91,6 +91,7 @@ class CapitalAllocator:
         self._config: SystemConfig = config
         self._ledger: VirtualLedger = ledger
         self._kill_switch_event: asyncio.Event = kill_switch_event
+        self._base_currency = config.risk.base_currency
         self._account_equity: Decimal | None = None
 
         # ── Validate and convert weights ─────────────────────────────
@@ -184,17 +185,12 @@ class CapitalAllocator:
     # ── Private helpers ───────────────────────────────────────────────────────
 
     def _compute_exposure(self, strategy_name: str) -> Decimal:
-        """Current value of all positions of this strategy.
+        """Current value of all positions of this strategy, in the base currency.
 
         Allocated capital follows the current value of the account, so a
         position counts at its current value too, not at its cost.
         """
-        positions = self._ledger.get_positions_for_strategy(strategy_name)
-        total = _ZERO
-        for pos in positions.values():
-            if pos.side != "FLAT":
-                total += abs(pos.quantity * pos.avg_entry_price + pos.unrealized_pnl)
-        return total
+        return self._ledger.valuation(strategy_name, self._base_currency).exposure
 
     @property
     def account_equity(self) -> Decimal | None:

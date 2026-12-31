@@ -89,7 +89,7 @@ __all__: list[str] = [
     "walk_forward",
 ]
 
-_COSTS = ("transaction_costs", "default_slippage_bps", "rebalance_fixed_cost_usd")
+_COSTS = ("transaction_costs", "london_costs", "default_slippage_bps", "rebalance_fixed_cost_usd")
 
 logger = logging.getLogger(__name__)
 _DOMAIN: dict[str, str] = {"domain": "[SYSTEM.DATA]"}
@@ -308,12 +308,12 @@ def search(
         rates = stored_rates(config)
         symbols = _bars(config, candidate, provider)
         plan = _develop_plan(
-            config, candidate, _longest(combinations), start, provider, rates, symbols,
+            config, candidate, _longest(combinations), start, provider, symbols,
             first_unseen_of(config, [name]),
         )  # fmt: skip
         for notice in plan.notices:
             on_event(RunEvent("notice", step_id, notice))
-        first, last = plan.first_day, plan.sessions[-1]
+        first, last = plan.first_day, plan.days[-1]
         progress = _Progress(store, step_id, len(combinations), on_event)
         setup = _setup(config, candidate, provider, rates, symbols)
         with Tries(setup, _processes(config, len(combinations))) as tries:
@@ -389,12 +389,12 @@ def estimate(request: StepRequest, config: SystemConfig, *, implementations: Pat
     symbols = _bars(config, candidate, provider)
     longest = _longest(combinations)
     plan = _develop_plan(
-        config, candidate, longest, start, provider, rates, symbols,
+        config, candidate, longest, start, provider, symbols,
         lambda sessions: periods.unseen_from(name) or first_unseen_day(sessions, config.backtest.oos_split_ratio),
     )  # fmt: skip
     setup = _setup(config, candidate, provider, rates, symbols)
     began = time.monotonic()
-    run_try(setup, Try(longest.label, longest.parameters, plan.first_day, plan.sessions[-1]), lambda: False)
+    run_try(setup, Try(longest.label, longest.parameters, plan.first_day, plan.days[-1]), lambda: False)
     one_run = time.monotonic() - began
     processes = _processes(config, len(combinations))
     return {
@@ -512,12 +512,12 @@ def walk_forward(
         rates = stored_rates(config)
         symbols = _bars(config, candidate, provider)
         plan = _develop_plan(
-            config, candidate, _longest(combinations), start, provider, rates, symbols,
+            config, candidate, _longest(combinations), start, provider, symbols,
             first_unseen_of(config, [name]),
         )  # fmt: skip
         for notice in plan.notices:
             on_event(RunEvent("notice", step_id, notice))
-        sessions = [day for day in plan.sessions if day >= plan.first_day]
+        sessions = [day for day in plan.days if day >= plan.first_day]
         windows = walk_forward_windows(
             sessions,
             settings.walk_forward_windows,
@@ -691,7 +691,7 @@ def check(
             return False
         if ended.kind != "finished":
             raise StrategyBacktestError(ended.text)
-        run = _read_run(Path(config.storage.strategy_registry_db), run_id, name)
+        run = _read_run(config, run_id, name)
         if run.fingerprint != candidate.form.fingerprint:
             msg = "the code or the settings changed while the check ran. Run walk-forward and the check again"
             raise StrategyBacktestError(msg)
@@ -824,14 +824,15 @@ class _SavedRun:
     strategy: str
     fingerprint: str
     initial_equity: float
-    """In GBP."""
+    """In the base currency, as ``equity``."""
     first_day: date
     last_day: date
     equity: list[tuple[date, float]]
     exit_days: list[date]
 
 
-def _read_run(database: Path, run_id: str, strategy: str) -> _SavedRun:
+def _read_run(config: SystemConfig, run_id: str, strategy: str) -> _SavedRun:
+    database = Path(config.storage.strategy_registry_db)
     with closing(open_read_only(database)) as connection:
         [(initial, first, last)] = connection.execute(
             "SELECT initial_equity, first_day, last_day FROM backtest_runs WHERE run_id = ?", (run_id,)
@@ -840,9 +841,8 @@ def _read_run(database: Path, run_id: str, strategy: str) -> _SavedRun:
             "SELECT fingerprint FROM backtest_strategies WHERE run_id = ? AND strategy = ?", (run_id, strategy)
         )
         equity = connection.execute(
-            "SELECT day, equity FROM backtest_equity WHERE run_id = ? AND strategy = ? AND currency = 'GBP' "
-            "ORDER BY day",
-            (run_id, strategy),
+            "SELECT day, equity FROM backtest_equity WHERE run_id = ? AND strategy = ? AND currency = ? ORDER BY day",
+            (run_id, strategy, config.risk.base_currency),
         ).fetchall()
         exits = connection.execute(
             "SELECT exit_day FROM backtest_trades WHERE run_id = ? AND strategy = ?", (run_id, strategy)
@@ -993,7 +993,6 @@ def _develop_plan(
     combination: _Combination,
     start: date,
     provider: str,
-    rates: ExchangeRates,
     symbols: Mapping[str, StoredSymbol],
     first_unseen: Callable[[Sequence[date]], date],
 ) -> RunPlan:
@@ -1005,7 +1004,6 @@ def _develop_plan(
         request,
         config,
         lambda _run: candidate.form.source,
-        rates,
         load=lambda names, _root: {name: symbols[name] for name in names},
         first_unseen=first_unseen,
     )

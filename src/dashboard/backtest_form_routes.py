@@ -27,6 +27,7 @@ from src.core.bar_checks import usable_bars
 from src.core.config import TransactionCostConfig
 from src.core.const import EXTRA_BARS, SYMBOL_PATTERN
 from src.core.definitions import BUILT_FILES, DefinitionStore, StoredDefinition
+from src.core.markets import MARKETS
 from src.core.research_store import ResearchPeriods, first_unseen_day
 from src.dashboard.actions import ActionRefused, request_info
 from src.dashboard.backtest_shared import (
@@ -46,11 +47,13 @@ from src.strategy.building import check_draft
 
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Mapping, Sequence
+    from collections.abc import Callable, Collection, Mapping, Sequence
 
     from starlette.responses import HTMLResponse
 
     from src.core import backtest_results as data
+    from src.core.config import ExecutionConfig
+    from src.core.markets import Market
     from src.dashboard.navigation import Page
     from src.dashboard.rendering import Dashboard
     from src.strategy.definition import StrategyDraft
@@ -171,6 +174,8 @@ class _Form:
     """What a run from this form tests, and which days it leaves out."""
     end_is_unseen: bool = False
     """The last day is among the days that are kept aside."""
+    costs: list[tuple[str, str]] = field(default_factory=list)
+    """Those of the markets of the chosen strategies."""
 
     @property
     def failed(self) -> bool:
@@ -479,14 +484,16 @@ def _check_fields(form: _Form) -> tuple[date | None, date | None, Decimal | None
     return start, end, equity
 
 
-def _first_unseen(share: float, first: date, newest: date) -> tuple[date | None, str | None]:
+def _first_unseen(
+    share: float, first: date, newest: date, markets: Collection[Market]
+) -> tuple[date | None, str | None]:
     """The day that the first test from *first* would keep the days from, or why there is none.
 
-    The same as ``run_backtest()`` does it: the last *share* of the sessions from
-    the start to the newest stored day.
+    The same as ``run_backtest()`` does it: the last *share* of the days from the
+    start to the newest stored day on which one of *markets* was open.
     """
     try:
-        days = sessions(first, newest)
+        days = sessions(first, newest, markets)
     except PriceDataError as exc:
         return None, str(exc)
     try:
@@ -521,7 +528,9 @@ def _check_period(form: _Form, checker: _Checker, start: date, end: date | None)
     if expected:
         if not have or start > max(have):  # what is stored says by itself why it cannot run
             return
-        day, problem = _first_unseen(research.backtest.oos_split_ratio, start, max(have))
+        names_of_markets = {research.execution.market_of(symbol).name for symbol in symbols}
+        markets = [MARKETS[name] for name in names_of_markets]
+        day, problem = _first_unseen(research.backtest.oos_split_ratio, start, max(have), markets)
         if day is None:
             form.errors["start"] = problem or ""
             return
@@ -553,6 +562,34 @@ def _check_period(form: _Form, checker: _Checker, start: date, end: date | None)
     form.period = " ".join(words)
 
 
+def _two_markets(execution: ExecutionConfig, row: _Row) -> str | None:
+    """Why the backtest would refuse the symbols of the strategy, which live trading refuses too."""
+    if row.wanted is None:
+        return None
+    cities = sorted({execution.market_of(symbol).city for symbol in row.wanted.symbols})
+    if len(cities) < 2:  # noqa: PLR2004
+        return None
+    return (
+        f"{row.values.name} uses symbols from {' and '.join(cities)}, which open at different times. "
+        "A backtest refuses such a strategy. Use symbols of one market only."
+    )
+
+
+def _costs(dashboard: Dashboard, rows: Sequence[_Row]) -> list[tuple[str, str]]:
+    research = dashboard.settings.research
+    listings = [research.execution.listing(symbol) for row in rows if row.wanted for symbol in row.wanted.symbols]
+    lines = cost_lines(
+        [(listing.market, listing.currency) for listing in listings],
+        research.backtest.transaction_costs.get("equities", TransactionCostConfig()).model_dump(),
+        {currency: costs.model_dump() for currency, costs in research.backtest.london_costs.items()},
+        research.backtest.default_slippage_bps,
+        research.risk.entry_collar_pct,
+    )
+    if not listings:
+        return [("Commission for each order", "Choose a strategy to see the commission for its market."), *lines]
+    return lines
+
+
 def _check_form(
     dashboard: Dashboard,
     source: data.Run | None,
@@ -579,6 +616,8 @@ def _check_form(
         weight = _weight(row)
         weights.append(weight)
         total += weight or 0
+        if two := _two_markets(dashboard.settings.research.execution, row):
+            row.errors.append(two)
         if values.name and values.name in seen:
             row.errors.append(f"{values.name} is in the list twice.")
         seen.add(values.name)
@@ -598,6 +637,7 @@ def _check_form(
     elif any(row.values.name for row in form.rows) and all(weight is not None for weight in weights):
         form.weights = f"{total:f}% of the money is given to strategies. {Decimal(100) - total:f}% stays in cash."
 
+    form.costs = _costs(dashboard, form.rows)
     _check_rates(form, prices_root(dashboard), start)
     if start is not None and "start" not in form.errors and "provider" not in form.errors:
         _check_period(form, checker, start, end)
@@ -683,12 +723,6 @@ def _start_values(source: data.Run) -> tuple[list[_RowValues], dict[str, str]]:
     return rows, fields
 
 
-def _assumptions(dashboard: Dashboard) -> list[tuple[str, str]]:
-    research = dashboard.settings.research
-    costs = research.backtest.transaction_costs.get("equities", TransactionCostConfig())
-    return cost_lines(costs.model_dump(), research.backtest.default_slippage_bps, research.risk.entry_collar_pct)
-
-
 @router.get("/backtests/new")
 def new(request: Request, strategy: str = "", run: str = "") -> HTMLResponse:
     """The form, empty, with one strategy, or filled from a run."""
@@ -699,6 +733,14 @@ def new(request: Request, strategy: str = "", run: str = "") -> HTMLResponse:
         rows, fields = _start_values(source)
     else:
         rows, fields = [_RowValues("0", name=strategy, weight="100")], {}
+    base = dashboard.settings.research.risk.base_currency
+    other_currency = None
+    if source is not None and fields["equity"]:
+        # Runs saved before the base currency was a setting took this field in pounds.
+        counted = (source.settings.get("risk") or {}).get("base_currency", "GBP")
+        if counted != base:
+            fields = fields | {"equity": ""}
+            other_currency = counted
     form = _check_form(dashboard, source, rows, fields)
     # A run over the whole period is filled as it was, but its last day must not stop the new one.
     if source is not None and not source.request.get("develop") and form.end_is_unseen:
@@ -714,8 +756,9 @@ def new(request: Request, strategy: str = "", run: str = "") -> HTMLResponse:
         form=form,
         names={row.values.key: checker.names_for(row) for row in form.rows},
         all_names=checker.names,
-        assumptions=_assumptions(dashboard),
-        config_equity=f"USD {dashboard.settings.research.risk.initial_equity_usd:,.0f}",
+        base_currency=base,
+        other_currency=other_currency,
+        config_equity=f"{base} {dashboard.settings.research.risk.initial_equity:,.0f}",
         today=(datetime.now(UTC).date() - timedelta(days=1)).isoformat(),
     )
 

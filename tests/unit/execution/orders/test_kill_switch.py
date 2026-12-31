@@ -301,7 +301,7 @@ class TestTickBasedEquityProvider:
     def test_empty_ledger_returns_initial_equity(self) -> None:
         """get_equity() on an empty ledger returns initial_equity unchanged."""
         ledger = VirtualLedger()
-        provider = TickBasedEquityProvider(ledger=ledger, initial_equity=Decimal("100000"))
+        provider = TickBasedEquityProvider(ledger=ledger, initial_equity=Decimal("100000"), currency="GBP")
         result = asyncio.run(provider.get_equity())
         assert result == Decimal("100000")
         assert isinstance(result, Decimal)
@@ -318,7 +318,7 @@ class TestTickBasedEquityProvider:
         )
         ledger.restore_position(pos)
 
-        provider = TickBasedEquityProvider(ledger=ledger, initial_equity=Decimal("100000"))
+        provider = TickBasedEquityProvider(ledger=ledger, initial_equity=Decimal("100000"), currency="GBP")
         result = asyncio.run(provider.get_equity())
         # 100000 + 200 + 50
         assert result == Decimal("100250")
@@ -336,7 +336,7 @@ class TestTickBasedEquityProvider:
         )
         ledger.restore_position(pos)
 
-        provider = TickBasedEquityProvider(ledger=ledger, initial_equity=Decimal("100000"))
+        provider = TickBasedEquityProvider(ledger=ledger, initial_equity=Decimal("100000"), currency="GBP")
         result = asyncio.run(provider.get_equity())
         # 100000 - 100
         assert result == Decimal("99900")
@@ -364,7 +364,7 @@ class TestTickBasedEquityProvider:
         ledger.restore_position(pos_a)
         ledger.restore_position(pos_b)
 
-        provider = TickBasedEquityProvider(ledger=ledger, initial_equity=Decimal("100000"))
+        provider = TickBasedEquityProvider(ledger=ledger, initial_equity=Decimal("100000"), currency="GBP")
         result = asyncio.run(provider.get_equity())
         # strat_a: 500 + 100; strat_b: -200 + 75
         assert result == Decimal("100475")
@@ -380,7 +380,7 @@ class TestTickBasedEquityProvider:
         )
         ledger.restore_position(pos)
 
-        provider = TickBasedEquityProvider(ledger=ledger, initial_equity=Decimal("1000"))
+        provider = TickBasedEquityProvider(ledger=ledger, initial_equity=Decimal("1000"), currency="GBP")
         result = asyncio.run(provider.get_equity())
         assert type(result) is Decimal
 
@@ -397,7 +397,7 @@ class TestTickBasedEquityProvider:
         )
         ledger.restore_position(pos)
 
-        provider = TickBasedEquityProvider(ledger=ledger, initial_equity=Decimal("100000"))
+        provider = TickBasedEquityProvider(ledger=ledger, initial_equity=Decimal("100000"), currency="GBP")
         result = asyncio.run(provider.get_equity())
         # 100000 + 0 (no notional for flat) + 500 (realized) = 100500
         assert result == Decimal("100500")
@@ -408,12 +408,12 @@ class TestTickBasedEquityProvider:
 # ══════════════════════════════════════════════════════════════════════════════
 
 
-def _make_mock_config(daily_loss_limit_usd: float = 10000.0) -> Any:
-    """Create a mock config with risk.daily_loss_limit_usd."""
+def _make_mock_config(daily_loss_limit: float = 10000.0) -> Any:
+    """Create a mock config with risk.daily_loss_limit."""
     from unittest.mock import MagicMock
 
     config = MagicMock()
-    config.risk.daily_loss_limit_usd = daily_loss_limit_usd
+    config.risk.daily_loss_limit = daily_loss_limit
     return config
 
 
@@ -451,7 +451,7 @@ class TestDailyCircuitBreaker:
 
     def test_session_start_equity_capture_first_evaluate(self) -> None:
         """First evaluate() captures session_start_equity and returns False."""
-        config = _make_mock_config(daily_loss_limit_usd=10000.0)
+        config = _make_mock_config(daily_loss_limit=10000.0)
         gw = _make_mock_gateway()
         sp = _make_mock_state_persistence()
         breaker = DailyCircuitBreaker(config=config, gateway=gw, state_persistence=sp)
@@ -464,7 +464,7 @@ class TestDailyCircuitBreaker:
 
     def test_loss_threshold_breach_triggers_halt(self) -> None:
         """Equity drop >= daily_loss_limit triggers halt, returns True."""
-        config = _make_mock_config(daily_loss_limit_usd=10000.0)
+        config = _make_mock_config(daily_loss_limit=10000.0)
         gw = _make_mock_gateway()
         sp = _make_mock_state_persistence()
         breaker = DailyCircuitBreaker(config=config, gateway=gw, state_persistence=sp)
@@ -486,7 +486,7 @@ class TestDailyCircuitBreaker:
 
     def test_already_halted_returns_false(self) -> None:
         """Second evaluate() after halt returns False (idempotent)."""
-        config = _make_mock_config(daily_loss_limit_usd=10000.0)
+        config = _make_mock_config(daily_loss_limit=10000.0)
         gw = _make_mock_gateway()
         sp = _make_mock_state_persistence()
         breaker = DailyCircuitBreaker(config=config, gateway=gw, state_persistence=sp)
@@ -501,7 +501,7 @@ class TestDailyCircuitBreaker:
 
     def test_below_threshold_no_halt(self) -> None:
         """Loss below limit: no halt, returns False."""
-        config = _make_mock_config(daily_loss_limit_usd=10000.0)
+        config = _make_mock_config(daily_loss_limit=10000.0)
         gw = _make_mock_gateway()
         sp = _make_mock_state_persistence()
         breaker = DailyCircuitBreaker(config=config, gateway=gw, state_persistence=sp)
@@ -514,7 +514,7 @@ class TestDailyCircuitBreaker:
 
     def test_bracket_preserving_cancel(self) -> None:
         """On halt, only parent_id IS NULL orders are cancelled; bracket children preserved."""
-        config = _make_mock_config(daily_loss_limit_usd=5000.0)
+        config = _make_mock_config(daily_loss_limit=5000.0)
         # Orders: 101 (parent, NULL parent_id), 103 (another parent)
         # The SQL filter "parent_id IS NULL" is in the query — only these rows appear
         sp = _make_mock_state_persistence(order_rows=[(101,), (103,)])
@@ -538,7 +538,7 @@ class TestDailyCircuitBreaker:
         """try_session_reset at 09:30 ET clears halt, next evaluate captures new equity."""
         from zoneinfo import ZoneInfo
 
-        config = _make_mock_config(daily_loss_limit_usd=10000.0)
+        config = _make_mock_config(daily_loss_limit=10000.0)
         gw = _make_mock_gateway()
         sp = _make_mock_state_persistence()
         breaker = DailyCircuitBreaker(config=config, gateway=gw, state_persistence=sp)
@@ -570,7 +570,7 @@ class TestDailyCircuitBreaker:
         """try_session_reset at 09:29 ET does not reset."""
         from zoneinfo import ZoneInfo
 
-        config = _make_mock_config(daily_loss_limit_usd=10000.0)
+        config = _make_mock_config(daily_loss_limit=10000.0)
         gw = _make_mock_gateway()
         sp = _make_mock_state_persistence()
         breaker = DailyCircuitBreaker(config=config, gateway=gw, state_persistence=sp)
@@ -593,7 +593,7 @@ class TestDailyCircuitBreaker:
         """try_session_reset twice on same day only resets once."""
         from zoneinfo import ZoneInfo
 
-        config = _make_mock_config(daily_loss_limit_usd=10000.0)
+        config = _make_mock_config(daily_loss_limit=10000.0)
         gw = _make_mock_gateway()
         sp = _make_mock_state_persistence()
         breaker = DailyCircuitBreaker(config=config, gateway=gw, state_persistence=sp)
@@ -611,7 +611,7 @@ class TestDailyCircuitBreaker:
 
     def test_gateway_disconnected_skips_cancellation(self) -> None:
         """When gateway not connected, halt flag set but cancel skipped."""
-        config = _make_mock_config(daily_loss_limit_usd=5000.0)
+        config = _make_mock_config(daily_loss_limit=5000.0)
         sp = _make_mock_state_persistence(order_rows=[(101,)])
         gw = _make_mock_gateway(connected=False)
         breaker = DailyCircuitBreaker(config=config, gateway=gw, state_persistence=sp)
@@ -629,7 +629,7 @@ class TestDailyCircuitBreaker:
 
     def test_state_property_returns_circuit_breaker_state(self) -> None:
         """state property returns CircuitBreakerState after init."""
-        config = _make_mock_config(daily_loss_limit_usd=10000.0)
+        config = _make_mock_config(daily_loss_limit=10000.0)
         gw = _make_mock_gateway()
         sp = _make_mock_state_persistence()
         breaker = DailyCircuitBreaker(config=config, gateway=gw, state_persistence=sp)
@@ -644,7 +644,7 @@ class TestDailyCircuitBreaker:
 
     def test_mid_session_process_start(self) -> None:
         """EC-9: when first evaluate occurs mid-session (e.g. 14:00 ET), session_start captured immediately."""
-        config = _make_mock_config(daily_loss_limit_usd=10000.0)
+        config = _make_mock_config(daily_loss_limit=10000.0)
         gw = _make_mock_gateway()
         sp = _make_mock_state_persistence()
         breaker = DailyCircuitBreaker(config=config, gateway=gw, state_persistence=sp)
@@ -718,7 +718,7 @@ def _make_monitor(
     config = MagicMock()
     config.risk.kill_switch_max_drawdown_pct = max_drawdown_pct
     config.risk.gap_scenario_action = gap_scenario_action
-    config.risk.daily_loss_limit_usd = daily_loss_limit
+    config.risk.daily_loss_limit = daily_loss_limit
     config.ibkr.trading_mode = trading_mode
     # Prevent MagicMock leak: a stringified MagicMock attr creates
     # a literal "MagicMock/" directory tree on disk when Path.mkdir()
@@ -1624,7 +1624,7 @@ class TestAlertOnlyWarning:
         config = MagicMock()
         config.risk.kill_switch_max_drawdown_pct = 5.0
         config.risk.gap_scenario_action = "alert_only"
-        config.risk.daily_loss_limit_usd = 10000.0
+        config.risk.daily_loss_limit = 10000.0
         config.ibkr.trading_mode = "live"
 
         ks_event = asyncio.Event()
@@ -1668,7 +1668,7 @@ class TestAlertOnlyWarning:
         config = MagicMock()
         config.risk.kill_switch_max_drawdown_pct = 5.0
         config.risk.gap_scenario_action = "alert_only"
-        config.risk.daily_loss_limit_usd = 10000.0
+        config.risk.daily_loss_limit = 10000.0
         config.ibkr.trading_mode = "paper"
 
         ks_event = asyncio.Event()
@@ -1945,7 +1945,7 @@ class TestDailyCircuitBreakerDryRun:
 
     def test_daily_loss_breach_does_not_halt(self) -> None:
         """is_halted remains False after daily loss breach in dry run."""
-        config = _make_mock_config(daily_loss_limit_usd=10000.0)
+        config = _make_mock_config(daily_loss_limit=10000.0)
         config.ibkr.trading_mode = "dry_run"
         gw = _make_mock_gateway()
         sp = _make_mock_state_persistence()
@@ -1961,7 +1961,7 @@ class TestDailyCircuitBreakerDryRun:
         """WARNING logged with 'DRY RUN: Daily circuit breaker WOULD have triggered'."""
         import logging
 
-        config = _make_mock_config(daily_loss_limit_usd=10000.0)
+        config = _make_mock_config(daily_loss_limit=10000.0)
         config.ibkr.trading_mode = "dry_run"
         gw = _make_mock_gateway()
         sp = _make_mock_state_persistence()
@@ -1975,7 +1975,7 @@ class TestDailyCircuitBreakerDryRun:
 
     def test_daily_loss_breach_writes_risk_event(self) -> None:
         """risk_event written with trigger_source=daily_loss."""
-        config = _make_mock_config(daily_loss_limit_usd=10000.0)
+        config = _make_mock_config(daily_loss_limit=10000.0)
         config.ibkr.trading_mode = "dry_run"
         gw = _make_mock_gateway()
         sp = _make_mock_state_persistence()
@@ -1993,7 +1993,7 @@ class TestDailyCircuitBreakerDryRun:
         """_cancel_non_bracket_orders() NOT invoked in dry run breach."""
         from unittest.mock import patch
 
-        config = _make_mock_config(daily_loss_limit_usd=10000.0)
+        config = _make_mock_config(daily_loss_limit=10000.0)
         config.ibkr.trading_mode = "dry_run"
         gw = _make_mock_gateway()
         sp = _make_mock_state_persistence()
@@ -2006,7 +2006,7 @@ class TestDailyCircuitBreakerDryRun:
 
     def test_once_per_session_warning(self) -> None:
         """Second breach in same session → no additional WARNING."""
-        config = _make_mock_config(daily_loss_limit_usd=10000.0)
+        config = _make_mock_config(daily_loss_limit=10000.0)
         config.ibkr.trading_mode = "dry_run"
         gw = _make_mock_gateway()
         sp = _make_mock_state_persistence()
@@ -2022,7 +2022,7 @@ class TestDailyCircuitBreakerDryRun:
 
     def test_session_reset_clears_flag(self) -> None:
         """try_session_reset() clears _dry_run_daily_warned."""
-        config = _make_mock_config(daily_loss_limit_usd=10000.0)
+        config = _make_mock_config(daily_loss_limit=10000.0)
         config.ibkr.trading_mode = "dry_run"
         gw = _make_mock_gateway()
         sp = _make_mock_state_persistence()
@@ -2040,7 +2040,7 @@ class TestDailyCircuitBreakerDryRun:
 
     def test_live_mode_behavior_unchanged(self) -> None:
         """Live/paper mode: daily halt activates normally on breach."""
-        config = _make_mock_config(daily_loss_limit_usd=10000.0)
+        config = _make_mock_config(daily_loss_limit=10000.0)
         config.ibkr.trading_mode = "paper"
         gw = _make_mock_gateway()
         sp = _make_mock_state_persistence()

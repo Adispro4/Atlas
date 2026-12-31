@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
-from unittest.mock import MagicMock
+from unittest.mock import AsyncMock, MagicMock
 
 from src.execution.orders.execution import VirtualLedger
 from src.execution.orders.prices import PriceBook
@@ -51,7 +51,9 @@ def test_short_position_loses_when_the_price_rises() -> None:
     ledger, prices = VirtualLedger(), PriceBook(gateway=MagicMock())
     _fill(ledger, -10, 100)
     prices.update("AAPL", 103.0, NOW)
-    provider = TickBasedEquityProvider(ledger, Decimal(1000), prices=prices, total_commission=lambda: Decimal("1.5"))
+    provider = TickBasedEquityProvider(
+        ledger, Decimal(1000), prices=prices, total_commission=lambda: Decimal("1.5"), currency="GBP"
+    )
     assert asyncio.run(provider.get_equity()) == Decimal("968.5")
     assert ledger.get_position("s", "AAPL").unrealized_pnl == Decimal(-30)
 
@@ -68,3 +70,29 @@ def test_waits_for_prices_of_held_positions_only() -> None:
         assert await waiting == set()
 
     asyncio.run(run())
+
+
+def test_a_listing_in_another_currency_does_not_price_the_one_that_atlas_trades() -> None:
+    async def scenario() -> Decimal | None:
+        gateway = MagicMock(request_account_updates=AsyncMock())
+        prices = PriceBook(gateway=gateway, currency_of={"VUSA": "GBP"}.__getitem__)
+        events = gateway.register_consumer.call_args.args[1]
+        for currency, price in (("GBP", 100.0), ("EUR", 115.0)):
+            events.put_nowait(
+                {
+                    "type": "portfolio_update",
+                    "timestamp": NOW,
+                    "contract": {"symbol": "VUSA", "currency": currency},
+                    "position": 5.0,
+                    "market_price": price,
+                }
+            )
+        task = asyncio.create_task(prices.run())
+        await prices.wait_for(lambda: {"VUSA"}, timeout=1)
+        for _ in range(5):
+            await asyncio.sleep(0)
+        task.cancel()
+        assert events.empty()
+        return prices.get_last_price("VUSA")
+
+    assert asyncio.run(scenario()) == Decimal(100)

@@ -412,7 +412,7 @@ The strategy receives the same `pd.DataFrame` with the same UTC DatetimeIndex an
 **Decided by Adam on 29 December 2026.** Applies to daily and weekly entries, which are decided on the last close and sent before the next open.
 
 - A strategy's own entry price (`metadata.limit_price`) is used unchanged, as a limit order for that day.
-- Without one, the entry is a limit order for the opening auction at the last close plus or minus `risk.entry_collar_pct`.
+- Without one, the entry is a limit order at the last close plus or minus `risk.entry_collar_pct`. In the US it is for the opening auction only. London has no such limit order, so there it is good for the day.
 - Gate 8 checks these entries one way only. A price up to `risk.entry_collar_pct` worse than the last close passes, and anything beyond that is rejected. A better price passes at any distance.
 - `risk.entry_collar_pct` is a setting, 2% by default.
 

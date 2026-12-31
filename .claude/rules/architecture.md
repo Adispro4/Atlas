@@ -28,7 +28,7 @@ Single codebase, two independent entry points, unified strategy directory. No mi
 | `research.py` | any | as configured | 4 | none | none | `logs/research.jsonl`, a second process `research-2.jsonl` | none |
 
 - `src/execution/account_files.py` locks these files at the start of `live.py`. It refuses to start a second process of one mode, a database that another process uses or that belongs to another mode, and a port in use.
-- Around each morning run, a trading process holds `data/.run_window_{mode}.lock` (`src/core/run_window.py`). Downloads wait meanwhile, because IBKR's request limit counts for the whole TWS.
+- Around the morning run of each market in use, a trading process holds `data/.run_window_{mode}.lock` (`src/core/run_window.py`). Downloads wait meanwhile, because IBKR's request limit counts for the whole TWS.
 - Processes MUST be fully isolated from each other: separate state databases, separate audit logs, separate kill switch lockfiles.
 - Kill switch activation on one process MUST NOT affect the other.
 - All file paths (state DB, audit DB, lockfile) parameterized via config.
@@ -103,10 +103,11 @@ project-root/
 
 | File | Responsibility |
 |------|---------------|
-| `config.py` | Pydantic config model, YAML loading, validation (CV-01, CV-02) |
+| `config.py` | Pydantic config model, YAML loading, validation (CV-01, CV-02). `ExecutionConfig.listing()`, `market_of()` and `contract()` say where a symbol is listed |
+| `markets.py` | The stock markets (US, London): time zone, regular hours, calendar symbol, when a daily bar is final, order types at the open. Facts that no setting may change |
 | `const.py` | System-wide constants, enums not tied to a specific module |
 | `precision.py` | `to_execution_decimal()` and numeric boundary utilities |
-| `order_rules.py` | Prices, size limits, open or exit, and due days: the rules that live trading and the strategy backtest share. Change them here, never in one of the two |
+| `order_rules.py` | Prices and price steps, size and currency limits, open or exit, and due days: the rules that live trading and the strategy backtest share. Change them here, never in one of the two |
 | `rebalance.py` | Target weights of a universe strategy to orders, shared in the same way |
 | `bar_checks.py` | Checks on daily bars before a strategy sees them: missing, impossible, large jump, split. Shared by live trading and the strategy backtest |
 | `currency.py` | Exchange rates by day, conversion, and profit split into price and currency. Shared by live trading and the backtest |
@@ -115,7 +116,7 @@ project-root/
 | `backtest_results.py` | Saved backtests, read by the commands and the dashboard |
 | `backtest_compare.py` | What differs between two saved backtests |
 | `backtest_references.py` | Reference runs and the results of their checks |
-| `releases.py` | Releases: the exact tested form of each strategy, what changed since its test, and what an account holds under its name |
+| `releases.py` | Releases: the exact tested form of each strategy, what changed since its test, what an account holds under its name, and `same_group()` for funds of one index |
 | `traded_past.py` | What a release did in an account, read for `research.py replay` |
 | `contracts.py` | Unified contract model (Equity, Future, Option, FX) per CT-01 |
 | `logging.py` | Structured logger setup, dual-storage routing (LG-01) |
@@ -206,6 +207,10 @@ Decomposed into 5 cohesive subpackages plus 2 cross-cutting root modules. The ro
 | `execution.py` | Execution manager, delta calculation, order construction (EM-01–EM-07) |
 | `risk.py` | Risk gate, kill switch, drawdown monitoring (RM-01–RM-06, KS-01–KS-05) |
 | `ranking.py` | Entry priority ranking engine — signal scoring and sorting (Phase 9B) |
+| `rates.py` | `LiveRates`: the newest exchange rate from IBKR, kept through restarts |
+| `price_steps.py` | `PriceRules`: the price steps of each symbol, from IBKR's market rules |
+| `prices.py` | Latest price of each symbol, and the account's base currency, net value and cash from IBKR |
+| `trading_hours.py` | Regular hours of each symbol and market |
 | `__init__.py` | Subpackage exports |
 
 #### `src/execution/state/` — Persistence, reconciliation, position utilities
@@ -214,7 +219,8 @@ Decomposed into 5 cohesive subpackages plus 2 cross-cutting root modules. The ro
 |------|---------------|
 | `state.py` | SQLite state persistence, virtual ledger (SR-06–SR-08) |
 | `reconciliation.py` | Boot reconciliation gate — position and order verification (SR-01–SR-05) |
-| `history.py` | Every strategy signal with its outcome, and daily equity per strategy, for later analysis. Never blocks trading |
+| `history.py` | Every strategy signal with its outcome, and daily equity and currency exposure in GBP and USD, for later analysis. Never blocks trading |
+| `rate_history.py` | At a start, fills in exchange rates of trades that have none, from IBKR's daily rates |
 | `_position_utils.py` | Position helper utilities |
 | `__init__.py` | Subpackage exports |
 
@@ -224,10 +230,10 @@ Decomposed into 5 cohesive subpackages plus 2 cross-cutting root modules. The ro
 |------|---------------|
 | `release_loader.py` | Loads the releases named in `execution.strategies`, refuses the rest, says why a strategy opens no positions |
 | `dispatcher.py` | Strategy dispatcher & computation budget enforcement (Phase 5.1) |
-| `schedule.py` | Market calendar from IBKR, morning run times (daily, weekly, monthly) |
-| `daily_runner.py` | Morning run of daily and weekly single-symbol strategies |
-| `instruments.py` | The one US stock or ETF that each strategy trades |
-| `broker_requests.py` | One-off IBKR requests: contract details, daily bars, past sessions |
+| `schedule.py` | Calendar from IBKR and morning run times of one market (daily, weekly, monthly) |
+| `daily_runner.py` | Morning run of daily and weekly single-symbol strategies, one task for each market |
+| `instruments.py` | Confirms each contract with IBKR, and records its hours and price steps |
+| `broker_requests.py` | One-off IBKR requests: contract details, market rules, daily bars, past sessions, exchange rates |
 | `capital.py` | Capital allocation, weight validation (CA-01–CA-05) |
 | `drift.py` | Live vs. backtest drift analysis engine (DR-01–DR-08) |
 | `__init__.py` | Subpackage exports |
@@ -291,7 +297,7 @@ Decomposed into 5 cohesive subpackages plus 2 cross-cutting root modules. The ro
 | `references.py` | Repeats the reference runs |
 | `holding.py` | What holding the same funds, or cash, would have been worth on the days of a backtest |
 | `promotion.py` | What a strategy needs before it trades on paper, promotion, recheck and retirement of releases |
-| `sessions.py` | Sessions of the US stock exchanges, from `exchange_calendars` |
+| `sessions.py` | Sessions of each market, from `exchange_calendars` |
 | `portfolio_simulator.py` | RealTest-inspired bar-by-bar portfolio simulation with ranking |
 | `trade_analysis.py` | MAE/MFE trade excursion analysis with entry-factor tagging |
 | `universe_adapter.py` | Universe strategy backtest adapter with turnover tracking (US-10) |
@@ -389,7 +395,8 @@ src/notifications/ ← imported by execution, dashboard
 
 - NEVER access `live_state.sqlite` or `audit.sqlite` from backtest code. Commands of `research.py` read them only through `src/core/releases.py` and `src/core/traded_past.py`, which cannot change them.
 - NEVER share SQLite connections across threads. A transaction belongs to the connection, so a second thread commits or rolls back the first one's writes. Every write to `live_state.sqlite` happens on the event loop, heartbeat and backup included.
-- `order_audit`, `strategy_signals`, `portfolio_equity` and `strategy_equity` are in `audit.sqlite`; positions, trades and session state are in `live_state.sqlite`.
+- `order_audit`, `strategy_signals`, `portfolio_equity`, `strategy_equity` and `currency_exposure` are in `audit.sqlite`; positions, trades, session state and the last exchange rate are in `live_state.sqlite`.
+- `portfolio_equity` and `strategy_equity` have one row for GBP and one for USD each day. A query must filter on `currency`, or it counts everything twice.
 - New or changed tables need a migration step in `StatePersistence` and an increase of `CURRENT_SCHEMA_VERSION` or `CURRENT_AUDIT_SCHEMA_VERSION`.
 - `src/core/events.py` is the single source of TWS event models. Do not define private copies.
 
