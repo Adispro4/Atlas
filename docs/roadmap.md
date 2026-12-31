@@ -9,7 +9,7 @@ What is built, what comes next, and what each feature depends on. Update this fi
 | 1 Foundation, 2 Data, 3 Backtesting | Built, except 3.4b position sizing evaluation (deferred, see `position-sizing-evaluation.md`) |
 | 4 Gateway and execution, 5 Live strategies, 8 Universe strategies | Built. Daily and weekly strategies on US stocks and ETFs work end to end, against a simulated broker (`tests/e2e`) and on paper TWS, opening auction and universe rebalance included. London-listed funds work against the simulated broker only (step 2 below). Intraday strategies are deferred |
 | 9 Pre-dashboard enhancements | Built |
-| 6 Operator interface | **Next.** Only the flatten and reduce API exists (`src/dashboard/position_routes.py`). No notifier exists, so alerts currently go nowhere |
+| 6 Operator interface | **In work** on `claude/dashboard` (`docs/specs/dashboard/spec.md`). The research part is built (tasks 1 to 14): `dashboard.py` builds, tests and compares strategies up to promotion by command. Promotion pages, trading pages and alerts follow |
 | 7 AI generation | Not started, optional |
 
 Also required by the rules but not built: named pipe or socket kill switch trigger (KS-03, only the lockfile exists), margin monitoring (RM-05), and per-instrument limits (`risk.strategy_limits`).
@@ -21,7 +21,7 @@ The live path repair (`docs/specs/live-path-wiring/spec.md`) is done. Adam appro
 1. Strategy backtest: research runs the rules that trade, and only released strategies may trade. Built on `claude/strategy-backtest`.
 2. London-listed ETFs, currencies, and GBP as the base currency (`docs/specs/london-etfs/spec.md`). Built on `claude/london-build`, **not finished**. It waits for the paper test of orders at the London open on 31 December 2026 (task 10, which settles R9 and R10), the paper tests with VUAG and of the kill switch (P3 and P4), and the review (task 12).
 3. 9.10 stop entries for breakout strategies, and the simulator faults. Branch `claude/stop-entries`.
-4. 6.2 dashboard. Its research pages are built alongside step 1. Branch `claude/dashboard-plan`.
+4. 6.2 dashboard. Branch `claude/dashboard`, which contains step 2. Its research part is built and has not run on Windows yet.
 5. 6.1 notifications. It implements the existing `NotifierProtocol` in `src/core/types.py`.
 
 A feature is specified only after its dependencies are built, unless Adam decides otherwise.
