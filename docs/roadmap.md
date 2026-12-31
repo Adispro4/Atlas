@@ -20,7 +20,7 @@ The live path repair (`docs/specs/live-path-wiring/spec.md`) is done. Adam appro
 
 1. Strategy backtest: research runs the rules that trade, and only released strategies may trade. **Done**, merged on 30 December 2026.
 2. London-listed ETFs, currencies, and GBP as the base currency (`docs/specs/london-etfs/spec.md`). **Done**, merged on 31 December 2026. Entries at the London open were tested on paper on 31 December 2026. Exits and the kill switch in London (P3 and P4) wait for a live LSE subscription, which Adam deferred (`docs/backlog.md`).
-3. 9.10 stop entries for breakout strategies, and the simulator faults (`docs/specs/stop-entries/spec.md`). Built on `claude/stop-build`, **not finished**: the paper tests (task 9) and the final review (task 10) are open.
+3. 9.10 stop entries for breakout strategies, and the simulator faults (`docs/specs/stop-entries/spec.md`). Built and tested on paper on 31 December 2026, on `claude/stop-build`.
 4. 6.2 dashboard. Its research pages are built alongside step 1. Branch `claude/dashboard-plan`.
 5. 6.1 notifications. It implements the existing `NotifierProtocol` in `src/core/types.py`.
 

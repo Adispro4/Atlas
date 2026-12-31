@@ -199,8 +199,8 @@ Orders are filled after the exits of older positions at the open and before new 
 - [x] 8a. `[sonnet]` `STOP` fill model, same-bar exits. R15 to R17, R29. `portfolio_simulator.py`
 - [x] 8b. `[sonnet]` Refusal in the other engines, after task 3 has added the fields. R19. `zipline_portfolio_engine.py`, `universe_adapter.py`
 - [x] 8c. `[opus]` Strategy backtest, equal to live. `strategy_backtest.py`, `strategy_runs.py`, `traded_past.py`. `tests/e2e/test_backtest_matches_live.py`
-- [ ] 9. `[opus]` Paper TWS tests L1 to L5
-- [ ] 10. `[opus]` Same-result test through both entry points, full offline suite, rules, `docs/design-notes.md`, roadmap, review
+- [x] 9. `[opus]` Paper TWS tests L1 to L5
+- [x] 10. `[opus]` Same-result test through both entry points, full offline suite, rules, `docs/design-notes.md`, roadmap, review
 
 Tasks 6 to 8 touch only research code. Nothing here goes on `claude/fix-live-path` before its paper tests have passed.
 

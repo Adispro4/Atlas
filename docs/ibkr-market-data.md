@@ -114,6 +114,8 @@ Paper TWS, sent at 08:56 New York time as `STP LMT` day orders with stop-loss an
 
 - AAPL with a level 3% below the last price waited through the time before the open and filled at 339.82 at 09:30:04.
 - MSFT with a level 10% above the last price was still waiting at 09:32 with its stop-loss and target.
+- During trading, `STP LMT` and plain `STP` entries were accepted with stop-loss and target. Levels below the market filled at once, two of three levels 0.03% above it filled within three minutes (KO 93.75 for a level of 93.74, CSCO 137.13 for 137.08), and a level 10% above waited.
+- The entries that still waited were cancelled when Atlas ended with `leave_orders_on_exchange: false`. With the default they stay at IBKR until the close.
 - So a stop order sent before the open sleeps until regular hours, as `docs/specs/stop-entries/spec.md` assumes.
 
 ## Contract Configuration: `primaryExch` Field
