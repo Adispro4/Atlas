@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import re
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from decimal import ROUND_HALF_UP, Decimal
 from typing import TYPE_CHECKING
 
@@ -22,12 +22,15 @@ __all__: list[str] = [
     "MINUS",
     "NONE",
     "age_in_words",
+    "day_names",
     "file_size",
     "local_time",
     "mask_account",
     "money",
     "percent",
 ]
+
+_ISO_DAY = re.compile(r"(?<![\w-])\d{4}-\d{2}-\d{2}(?![\w-])")
 
 MINUS = "\u2212"
 NONE = "\u2013"
@@ -45,6 +48,19 @@ def _parse(value: datetime | str) -> datetime:
         msg = f"time without a time zone: {value}"
         raise ValueError(msg)
     return moment
+
+
+def day_names(text: str) -> str:
+    """*text* with its days as "28 Dec 2023". Commands and logs write them as 2023-12-28."""
+
+    def words(found: re.Match[str]) -> str:
+        try:
+            day = date.fromisoformat(found[0])
+        except ValueError:
+            return found[0]
+        return f"{day.day} {day:%b %Y}"
+
+    return _ISO_DAY.sub(words, text)
 
 
 def local_time(value: datetime | str | None, zone: ZoneInfo, market: Market = US) -> Markup | str:

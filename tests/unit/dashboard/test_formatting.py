@@ -8,7 +8,7 @@ from zoneinfo import ZoneInfo
 
 import pytest
 
-from src.dashboard.formatting import age_in_words, file_size, local_time, mask_account, money, percent
+from src.dashboard.formatting import age_in_words, day_names, file_size, local_time, mask_account, money, percent
 
 
 _LONDON = ZoneInfo("Europe/London")
@@ -125,3 +125,8 @@ def test_account_numbers_are_never_whole(account: str | None, shown: str) -> Non
 )
 def test_file_sizes(size: int | None, shown: str) -> None:
     assert file_size(size) == shown
+
+
+def test_days_in_a_sentence_are_written_out() -> None:
+    assert day_names("ends on 2023-12-28: from 2023-12-29 on") == "ends on 28 Dec 2023: from 29 Dec 2023 on"
+    assert day_names("run 12023-12-281, 2023-13-41 and 5") == "run 12023-12-281, 2023-13-41 and 5"

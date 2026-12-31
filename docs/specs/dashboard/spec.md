@@ -683,7 +683,7 @@ It is merged into `SystemConfig` at load, so the code behind it keeps reading `e
 - [x] 11a. `[sonnet]` The other single steps, the full cycle, and their pages. R13, R85 to R87, R95, R96
 - [x] 12. `[opus]` Confidence score, overfitting flag, comparison with holding the fund. They decide what may trade. R76, R77, R80
 - [x] 13. `[sonnet]` The path of section 7 on the Strategies page, criteria from the config, strategies set aside. R69, R74
-- [ ] 14. `[opus]` End to end in a browser, review. **Adam can build, test and compare strategies from here on**
+- [x] 14. `[opus]` End to end in a browser, review. **Adam can build, test and compare strategies from here on**. *Run in Chromium against the real `dashboard.py` and `research.py`, with ten years of made-up daily prices and the standard config: build, preview, backtest, single steps, search, full cycle, promotion by command, set aside, compare, reference, London and New York together. One full cycle with 20 combinations took 70 seconds on 4 cores*
 
 **Stage 2: promotion to paper** (after the strategy backtest, stage 3)
 

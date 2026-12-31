@@ -10,8 +10,9 @@
     {% if data.turnover %}{{ ui.figure("Turnover", data.turnover) }}{% endif %}
   </dl>
   {% if data.reasons %}
-  <div class="notice notice-bad">{% for reason in data.reasons %}<p>{{ reason }}</p>{% endfor %}</div>
+  <div class="notice notice-bad">{% for reason in data.reasons %}<p>{{ reason | day_names }}</p>{% endfor %}</div>
   {% endif %}
   {% if step.run_id %}<p><a class="button" href="/backtests/{{ step.run_id }}">Open its backtest</a></p>{% endif %}
+  <p class="muted">The score and the trades count the test windows of walk-forward as well, because the numbers were not chosen on them.</p>
   <p class="muted">The unseen days of this version are shown now, and they stay shown.</p>
 </section>

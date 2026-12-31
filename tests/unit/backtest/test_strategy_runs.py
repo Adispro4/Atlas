@@ -138,6 +138,7 @@ class Folder:
         self.store = ParquetStore(root / "historical")
         self.events: list[RunEvent] = []
         self.listings: dict[str, dict[str, str]] = {}
+        self.risk: dict[str, Any] = {}
 
     def settings(self) -> SystemConfig:
         return SystemConfig.model_validate(
@@ -148,6 +149,7 @@ class Folder:
                     "log_dir": str(self.root / "logs"),
                 },
                 "execution": {"listings": self.listings},
+                "risk": self.risk,
             }
         )
 
@@ -336,6 +338,35 @@ def test_it_starts_later_and_ends_earlier_than_asked_and_says_so(folder: Folder)
     assert notices == [event.text for event in folder.events if event.kind == "notice"]
     assert notices[0].startswith(f"starts on {first}, not 2026-01-02")
     assert notices[1].startswith("ends on 2026-03-13, not 2026-06-30")
+
+
+@pytest.mark.parametrize(
+    ("limits", "cut", "words"),
+    [
+        ({"per_strategy_max_contracts": 4}, 4, "at most 4 shares and GBP 25,000"),
+        ({"per_strategy_max_notional": 360}, 4, "at most 100 shares and GBP 360"),
+    ],
+)
+def test_it_says_that_the_limits_made_entries_smaller(
+    folder: Folder, limits: dict[str, float], cut: int, words: str
+) -> None:
+    """The strategy asks for 10 shares at about 100 dollars. Live trading shortens the order in the same way."""
+    folder.risk = limits
+
+    run_id, _ = folder.run()
+
+    [notice] = json.loads(folder.one("notices", run_id))
+    quantities = [
+        row[0]
+        for row in folder.rows("SELECT quantity FROM backtest_orders WHERE order_type = 'LMT' AND refused IS NULL")
+    ]
+    # Later orders ask for what is still missing. The last of them is small enough without the limit.
+    shortened = [quantity for quantity in quantities if quantity >= cut]
+    assert 0 < len(shortened) < len(quantities)
+    assert max(quantities) == cut
+    made = f"the size limits of the config made {len(shortened)} of {len(quantities)} entries of buyer smaller"
+    assert notice == f"{made}: one order has {words}"
+    assert notice in [event.text for event in folder.events if event.kind == "notice"]
 
 
 def test_a_weekend_at_either_end_is_no_notice(folder: Folder) -> None:

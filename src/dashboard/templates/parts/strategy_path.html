@@ -9,7 +9,7 @@
       <span class="muted">version {{ item.version }}, {{ item.versions_tested }} tested so far</span></p>
     {% if item.reason %}
     <div class="notice">
-      <p class="aside-reason">Set aside: {{ item.reason.text }}</p>
+      <p class="aside-reason">Set aside: {{ item.reason.text | day_names }}</p>
       <p class="muted">{{ item.reason.day }}, by {{ item.reason.by }}</p>
       {% if item.reason.can_take_back %}
       <p><button type="button" class="button" id="take-back" hx-post="/strategies/{{ name }}/take-back" hx-swap="none">Take back</button></p>
@@ -45,13 +45,13 @@
         <span class="path-shape" aria-hidden="true">{{ step.shape }}</span>
         <div>
           <p class="path-title"><strong>{{ step.title }}</strong> <span class="path-word">{{ step.word }}</span></p>
-          {% if step.text %}<p class="muted">{{ step.text }}</p>{% endif %}
+          {% if step.text %}<p class="muted">{{ step.text | day_names }}</p>{% endif %}
           {% if step.criteria %}
           <ul class="path-criteria">
             {% for one in step.criteria %}
             <li>
               <span class="criterion-met"><span aria-hidden="true">{{ one.shape }}</span> {{ one.word }}</span>
-              <span>{{ one.text }}{% if one.value is not none %}: <strong>{{ one.value }}</strong>{% endif %}{% if one.mark is not none %} <span class="muted">(mark {{ one.mark }})</span>{% endif %}
+              <span>{{ one.text | day_names }}{% if one.value is not none %}: <strong>{{ one.value }}</strong>{% endif %}{% if one.mark is not none %} <span class="muted">(mark {{ one.mark }})</span>{% endif %}
               {% if not one.required and one.word != "Result" %} <span class="muted">For information.</span>{% endif %}</span>
             </li>
             {% endfor %}

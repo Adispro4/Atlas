@@ -697,7 +697,7 @@ def test_a_release_in_use_must_be_retired_first(
 
     response = aside(client, dashboard, "why")
 
-    assert "Dip is released for trading as dip_uk. Retire it first." in response.text
+    assert "dip is released for trading as dip_uk. Retire it first." in response.text
 
 
 @pytest.mark.parametrize("action", ["set-aside", "take-back"])

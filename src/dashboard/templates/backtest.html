@@ -31,7 +31,7 @@
       {% if finished %}<dt>Money</dt><dd>Shown as counted in {{ money_in }}, at the exchange rates of each day.</dd>{% endif %}
     </dl>
     {% if repeat_of_release %}<p class="notice">This run repeats the days that a released strategy traded.</p>{% endif %}
-    {% for notice in run.notices %}<p class="notice">{{ notice[:1] | upper }}{{ notice[1:] }}</p>{% endfor %}
+    {% for notice in run.notices %}<p class="notice">{{ notice[:1] | upper }}{{ notice[1:] | day_names }}</p>{% endfor %}
     {% if run.error %}<div class="notice notice-bad" role="alert"><p class="pre">{{ run.error }}</p></div>
     {% elif status == "failed" %}<div class="notice notice-bad" role="alert"><p>The process ended without a result. The output of the job says more.</p></div>{% endif %}
     {% if status == "stopped" %}<p>The run was stopped, so there are no results.</p>{% endif %}

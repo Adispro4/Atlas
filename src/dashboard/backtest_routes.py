@@ -429,6 +429,8 @@ def _settings_lines(run: data.Run, symbols: Sequence[str]) -> list[tuple[str, st
     limits = [
         (f"Daily loss limit ({currency})", risk.get(f"daily_loss_limit{suffix}")),
         (f"Largest position ({currency})", risk.get(f"max_position_size{suffix}")),
+        (f"One order of a strategy at most ({currency})", risk.get(f"per_strategy_max_notional{suffix}")),
+        ("One order at most (shares)", risk.get("per_strategy_max_contracts")),
         ("Kill switch at a fall of (%)", risk.get("kill_switch_max_drawdown_pct")),
         ("One symbol at most (% of equity)", risk.get("concentration_limit_pct")),
     ]

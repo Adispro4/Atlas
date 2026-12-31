@@ -305,7 +305,7 @@ def test_a_release_is_on_paper_and_a_retired_one_sets_aside(lab: PathLab) -> Non
         None,
     )
     assert states(found)["promote"] == "done"
-    assert part(found, "paper")["text"].startswith("Trading on paper since ")
+    assert part(found, "paper")["text"].startswith("Released for paper trading since ")
     assert found["next"]["action"] == "wait"
 
     retire(lab.config(), "dip_aaa", "no longer wanted")

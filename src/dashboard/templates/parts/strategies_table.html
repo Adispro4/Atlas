@@ -73,7 +73,7 @@
       <li>
         <p><a href="/strategies/{{ row.name }}/steps">{{ row.name }}</a>, version {{ item.version }}
           <span class="path-state"><span aria-hidden="true">{{ item.shape }}</span> {{ item.word }}</span></p>
-        {% if item.reason %}<p class="aside-reason">{{ item.reason.text }}</p>
+        {% if item.reason %}<p class="aside-reason">{{ item.reason.text | day_names }}</p>
         <p class="muted">{{ item.reason.day }}, by {{ item.reason.by }}</p>{% endif %}
         <p class="aside-actions">
           <a class="button" href="/strategies/{{ row.name }}" aria-label="Change {{ row.name }}">Change</a>

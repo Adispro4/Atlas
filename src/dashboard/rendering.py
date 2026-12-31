@@ -63,6 +63,7 @@ class Dashboard:
         self.templates = Environment(loader=FileSystemLoader(_TEMPLATES), autoescape=True, undefined=StrictUndefined)
         self.templates.filters.update(
             local_time=self._local_time,
+            day_names=formatting.day_names,
             age=formatting.age_in_words,
             money=formatting.money,
             percent=formatting.percent,

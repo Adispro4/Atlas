@@ -767,6 +767,8 @@ def test_the_limits_of_a_run_are_named_in_its_base_currency(client: TestClient, 
 
     assert "Daily loss limit (GBP)" in text
     assert "Largest position (GBP) 50,000" in text
+    assert "One order of a strategy at most (GBP) 25,000" in text
+    assert "One order at most (shares) 100" in text
     assert "(USD)" not in text
     assert "per share" in text
 

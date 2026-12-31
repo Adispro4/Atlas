@@ -736,10 +736,10 @@ def _trading_steps(releases: Sequence[Mapping[str, Any]], level: str | None) -> 
     paper = _Step("open", "Paper trading has not started.", criteria=[])
     live = _Step("open", "It is not trading live.", criteria=[])
     if level == "paper":
-        paper.text = f"Trading on paper since {str(since)[:10]}."
+        paper.text = f"Released for paper trading since {str(since)[:10]}."
     elif level == "live":
         paper = _Step("done", "It was tested on paper.", criteria=[])
-        live = _Step("done", f"Trading live since {str(since)[:10]}.", criteria=[])
+        live = _Step("done", f"Released for live trading since {str(since)[:10]}.", criteria=[])
     return {
         "paper": paper,
         "promote_live": live,
@@ -756,7 +756,7 @@ def _do(action: str, text: str) -> dict[str, str]:
 
 def _next(known: _Known, state: str, reason: Mapping[str, Any] | None, steps: Mapping[str, _Step]) -> dict[str, str]:
     if state in ("on_paper", "live"):
-        return _do("wait", "It is trading. Nothing to do now.")
+        return _do("wait", "It is released for trading. Nothing to do now.")
     if state == "set_aside":
         assert reason is not None
         back = "Take it back, or make a new version." if reason["can_take_back"] else "To go on, make a new version."

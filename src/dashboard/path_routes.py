@@ -96,7 +96,8 @@ def _change(request: Request, action: str, name: str, work: Callable[[int], str]
             raise ActionRefused(msg) from exc
         except ValueError as exc:
             text = str(exc)
-            msg = f"{text[:1].upper()}{text[1:]}."
+            # The name of a strategy stays as it is written.
+            msg = f"{text}." if text.startswith(name) else f"{text[:1].upper()}{text[1:]}."
             raise ActionRefused(msg) from exc
 
     outcome = dashboard.actions.run(request_info(request), action, name, {}, run, confirmed=confirmed)

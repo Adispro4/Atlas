@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import copy
 from bisect import bisect_left, bisect_right
-from collections import defaultdict
+from collections import Counter, defaultdict
 from dataclasses import dataclass, field
 from datetime import timedelta
 from decimal import Decimal
@@ -184,6 +184,10 @@ class StrategyBacktestResult:
     """First day on which live would have reached the daily loss limit, judged on closes."""
     kill_switch_day: date | None = None
     """First day on which live would have reached the largest allowed drawdown, judged on closes."""
+    entries: Counter[str] = field(default_factory=Counter)
+    """Entry orders that were not refused, by strategy."""
+    shortened: Counter[str] = field(default_factory=Counter)
+    """Those that gate 5 made smaller than the strategy asked for."""
     stopped: bool = False
 
 
@@ -888,6 +892,9 @@ class _Run:
         elif change.brackets is not None and not brackets_fit(order.action, limit, *change.brackets):
             order.refused = "invalid_bracket_prices"
         else:
+            self.result.entries[name] += 1
+            if whole_shares(size) < order.quantity:
+                self.result.shortened[name] += 1
             order.quantity = whole_shares(size)
 
     def _currency_problem(

@@ -342,7 +342,7 @@ def _walk_stage(found: Evidence, form: TestedForm, *, searched: bool) -> Stage:
         passed=passed,
         value=None if found.walk is None else found.walk.step_id,
         mark=None,
-        text=f"step {found.walk.step_id}"
+        text=f"finished in step {found.walk.step_id}"
         if found.walk is not None and passed
         else f"there is no finished walk-forward of exactly this form{' with the ranges of its search' if searched else ''}. "
         f"Run `research.py step walk-forward {form.strategy}`",

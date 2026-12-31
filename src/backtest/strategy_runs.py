@@ -307,11 +307,12 @@ class RunStore:
         plan: RunPlan,
         result: StrategyBacktestResult,
         *,
+        notices: Sequence[str] = (),
         compare_with: tuple[ExchangeRates, float] | None = None,
     ) -> None:
         """Save the results and mark the run as finished, all or nothing.
 
-        *compare_with* holds the exchange rates and the interest on cash. With
+        *notices* are saved after those of the plan. *compare_with* holds the exchange rates and the interest on cash. With
         it, the comparison with holding is saved too.
         """
         tables, metrics = result_rows(plan, result)
@@ -327,7 +328,7 @@ class RunStore:
                 "kill_switch_day = ? WHERE run_id = ?",
                 (
                     datetime.now(UTC).isoformat(),
-                    json.dumps(plan.notices),
+                    json.dumps([*plan.notices, *notices]),
                     last_day,
                     plan.first_day.isoformat(),
                     last_day,
@@ -526,8 +527,23 @@ def _run(
     if result.stopped:
         store.close(run_id, "stopped")
         return False
-    store.finish(run_id, plan, result, compare_with=(rates, config.backtest.cash_rate_pct) if compare else None)
+    notices = _limited(result, config)
+    for notice in notices:
+        on_event(RunEvent("notice", run_id, notice))
+    cash = (rates, config.backtest.cash_rate_pct) if compare else None
+    store.finish(run_id, plan, result, notices=notices, compare_with=cash)
     return True
+
+
+def _limited(result: StrategyBacktestResult, config: SystemConfig) -> list[str]:
+    """Which strategies were often held smaller than their own size by the limits of the config, one line for each."""
+    risk = config.risk
+    amount = min(risk.per_strategy_max_notional, risk.max_position_size)
+    return [
+        f"the size limits of the config made {count} of {result.entries[name]} entries of {name} smaller: one order "
+        f"has at most {risk.per_strategy_max_contracts:,} shares and {risk.base_currency} {amount:,g}"
+        for name, count in sorted(result.shortened.items())
+    ]
 
 
 def _views(config: SystemConfig) -> tuple[str, ...]:
