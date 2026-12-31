@@ -1,10 +1,11 @@
 # Atlas
 
 Systematic trading platform for Interactive Brokers, in Python 3.12, run by one operator (Adam).
-Two entry points share one codebase and one strategy directory:
+Three entry points share one codebase and one strategy directory:
 
 - `research.py`: offline CLI for data download, sweeps, backtests, evaluation and reports.
 - `live.py`: async live process for the IBKR gateway, strategies, risk, execution and the operator API. Modes: `paper`, `live`, `dry_run`.
+- `dashboard.py`: the web pages on `127.0.0.1`. It starts the other two as separate processes and reads the trading databases read-only.
 
 `src/core` holds shared code, `src/strategy` and `src/indicators` are pure logic, `src/gateway` talks to TWS, `src/execution` trades, `src/backtest` researches, `src/data` ingests, `src/dashboard` is the UI. `pythonclient/` is the vendored `ibapi`: do not edit or lint it.
 

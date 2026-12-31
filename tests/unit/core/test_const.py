@@ -74,6 +74,7 @@ class TestDunderAll:
             "NAME_MAX_LENGTH",
             "NAME_PATTERN",
             "ORPHAN_STRATEGY_NAME",
+            "PAUSED_BY_OPERATOR",
             "RANKING_DEFAULT_LOOKBACK",
             "RANKING_MAX_LOOKBACK",
             "RANKING_VALID_LOOKBACK_KEYS",

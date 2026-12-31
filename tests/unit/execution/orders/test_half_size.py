@@ -10,8 +10,8 @@ from typing import TYPE_CHECKING, Any
 
 import pytest
 
+from src.core.position_sizes import PositionSizes
 from src.execution.orders import position_changes
-from src.execution.orders.sizes import PositionSizes
 from tests.unit.execution.orders.test_submit_signal import (
     MockGateway,
     _count_audit_rows,

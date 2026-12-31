@@ -14,7 +14,7 @@ Check this file before changing a module.
 
 ## Old research commands (found 29 December 2026)
 
-The dashboard plan replaces them by steps on the live rules (R84 to R86). Until then, do not rely on them one after the other.
+The dashboard replaced them by steps on the live rules (`research.py step`, `cycle` and `strategy-backtest`, R84 to R86). Do not rely on the old ones one after the other. They can be deleted once Adam agrees.
 
 - [ ] `research.py pipeline` needs a Zipline bundle (`ibkr_stk`) that no command creates, and `exchange_calendars` and Zipline are missing in `pyproject.toml`.
 - [ ] The pipeline does not save the winner's parameters for the later commands, and picks the winner by figures that include the 30% kept aside.
@@ -35,8 +35,7 @@ Repaired for daily and weekly US stock and ETF strategies: `docs/specs/live-path
 
 Left out of that work:
 
-- [ ] **Isolations of universe strategies** are counted in memory only, so a restart sets the count to zero.
-- [ ] **Margin** (IBKR `ExcessLiquidity`, requirement RM-05) was never built. Dashboard plan task 23 shows it. A limit on it is needed before futures and short positions.
+- [ ] **Margin** (IBKR `ExcessLiquidity`, requirement RM-05) has no limit. The Risk page shows it, and `margin_excess_liquidity_floor` is read by nothing. A limit is needed before futures and short positions.
 
 - [ ] **An older `audit.sqlite` still has the empty table `signal_audit`.** Atlas no longer creates it, and no migration drops it (`src/execution/state/state.py`). T3.
 - [ ] **Missed mornings leave no signal row** if Atlas was not running or had no trading calendar. Rows exist only for runs that began. A page must report a trading day without rows as missed.
@@ -48,7 +47,7 @@ Left out of that work:
 - [ ] **Commission of trades made in TWS is not booked.** Atlas takes over the quantity and price of a position that changed outside it, but not what IBKR charged. T3.
 - [ ] **Whether IBKR reports executions made in TWS itself to the client ID of Atlas** is to be seen on paper TWS (`outside_changes.py`). If not, the price of each has to be entered. T2.
 - [ ] **`pause` shutdown mode** exits the process, so `resume` cannot be reached.
-- [ ] **A position closed in TWS adds no profit or loss** to the ledger, because the price is not known. Equity is off by that amount until corrected.
+- [ ] **Functions that only tests use** (dashboard review, 31 December 2026): `_deactivate_strategy` (dispatcher), `get_intentionally_closed_positions`, `get_trades`, `get_positions_by_symbol`, `get_position_summary`, `has_rebalance_for_date`, `get_risk_events` and `get_activated_at` (`state.py`), `close_audit_connection`, `initialize_db` (ranking), `is_held` (`file_lock.py`). Delete them with their tests, if Adam agrees. T3.
 - [ ] **Universe strategies with `atr_bracket`** get their stops once, with the entry. `restore_protection()` skips all universe strategies, so a stop lost later is not put back.
 - [ ] **Splits.** Stored daily bars are only extended, so after a split the older bars are on another scale than the new ones. Download the whole history again when the overlap differs.
 - [ ] **Small daily corrections.** A daily universe strategy trades every difference of one share. A minimum trade size per symbol would save commissions.
@@ -82,7 +81,7 @@ Left out of that work:
   2. Repeat `python -m tools.london_open run` at a London open. Sells should fill within seconds. If they do not, the cause is another one.
   3. A CSPX strategy through `live.py`: entry, and exit with a market order for the day sent before 08:00 (P3 of `docs/specs/london-etfs/spec.md`).
   4. The kill switch with a London position, in London hours (P4).
-- [ ] **CSPX is paid in dollars.** Atlas does not convert cash, so buying it from pounds is a loan from IBKR with interest. For now Adam converts pounds to dollars (31 December 2026), and wants to see in the dashboard how much of each currency is in use, and to send conversion orders from there. `currency_exposure.cash` in `audit.sqlite` already has the cash of each currency. The orders need a plan of their own: they are not strategy trades, so the ledger, the gates and the kill switch must know them.
+- [ ] **CSPX is paid in dollars.** Atlas does not convert cash, so buying it from pounds is a loan from IBKR with interest. For now Adam converts pounds to dollars (31 December 2026), and the Currency page of the dashboard shows how much of each currency is in use. Conversion orders from that page need a plan of their own: they are not strategy trades, so the ledger, the gates and the kill switch must know them.
 
 ## Deferred by Adam (29 December 2026)
 
@@ -256,7 +255,6 @@ From running the live tests that place no orders on paper TWS: 47 of 65 passed.
 - [ ] **A crash between the pause and the saving of its prompt** makes the next prompt not say that Atlas paused the strategy. It stays paused, and the pause has its reason. T3.
 - [ ] **"Change" copies the newest saved version of the strategy**, because a release does not store which version of the builder it came from. If it was edited since, the copy differs from what trades. T3.
 - [ ] **Slippage is counted only for fills of the session that is checked.** Fills of days on which Atlas was off are left out. T3.
-- [ ] **The nightly backtest (dashboard plan, task 25) must read `size_changes` and `position_sizes`**, or a strategy at half size looks like a deviation.
 
 
 ## Feature 5.4 — Kill Switch & Circuit Breakers (2026-09-23)
@@ -291,7 +289,6 @@ From running the live tests that place no orders on paper TWS: 47 of 65 passed.
 ### T3: Consider for Future
 
 - [ ] `src/execution/universe_scheduler.py` / `_get_universe_symbols()` in `EODRefreshTask` — Instantiates each strategy class (`cls()`) solely to access `universe_symbols`. If a strategy has required constructor parameters, this will fail. **Consider**: Extracting `universe_symbols` from the class definition without instantiation (e.g., class-level default or class method) would be more robust.
-- [ ] `src/execution/universe_scheduler.py` / `_check_isolation()` isolation count tracking — Does not persist isolation count across process restarts. The `isolation_count` column exists in `StatePersistence` but is not read/incremented by the scheduler's isolation protocol. **Consider**: Reading and incrementing `isolation_count` via `StatePersistence` to enforce the "3rd isolation in same session → auto-disable" rule across restarts.
 
 
 ## Feature 9.8 — User-Sourced Data Import (2026-11-01)
@@ -317,12 +314,6 @@ From running the live tests that place no orders on paper TWS: 47 of 65 passed.
 
 - [ ] `src/execution/execution.py` / `_compute_simulated_fill_price()` — Creates `Decimal(str(slippage_bps))` and `Decimal("10000")` on every call. Could pre-compute `self._dry_run_slippage_factor = Decimal(str(self._dry_run_slippage_bps)) / Decimal("10000")` in `__init__`. **Why it matters**: Micro-optimization with no measurable impact at expected call frequency. Only worthwhile if dry run is used for high-frequency simulation.
 - [ ] `src/core/config.py` / `default_slippage_bps` field — Uses `Field(ge=0)` with no upper bound. `slippage_bps >= 10000` (100% slippage) for SELL produces zero/negative fill price caught by the runtime guard. **Consider**: Adding `le=1000` (10% max) or similar reasonable upper bound so misconfiguration is rejected at config load instead of causing every SELL fill to be rejected at runtime.
-
-
-## Feature 9.2 — Manual Position Close Detection (2026-10-25)
-
-### T3: Consider for Future
-
 
 
 ## Feature 9.3 — Monte Carlo Simulation (2026-10-27)

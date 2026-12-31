@@ -824,6 +824,11 @@ All pages of an account get a row of links at the top (`parts/account_links.html
 - Three kinds of lines in the log count as normal: an order that a limit made smaller, the first position of a strategy in a symbol, and IBKR's confirmation of a cancelled order without a reason.
 - A limit that stands in the config file is shown and locked on the Settings page, because it would stand in both files. The same holds for `muted_events`.
 
+*As built in task 30:*
+
+- The review found that the daily comparison (R50) did not know half size (R73), so it would have reported a strategy at half size as a difference on every day. `PositionSizes` moved to `src/core/position_sizes.py`. `read_traded_past()` reads the size of each day from `size_changes`, and the backtest of a release uses the same rounding as live trading: positions keep their share until they are closed, a universe strategy fills up at full size. An ordinary backtest is not affected.
+- The smaller size at the start of live trading (R81, task 31) can use the same factor, and is then compared correctly too.
+
 **Design of the comparison with holding (R80).** For the days of a result: the traded symbol bought with everything at the first open and held, or the symbols of a list in equal parts, in the currency of the switch, without costs, beside cash at `backtest.cash_rate_pct`. It is worked out from the stored prices by `src/backtest/holding.py` when a run is saved, and stored with it, so that a later change of prices does not alter it.
 
 - For each strategy: its traded symbols, not those that it only reads. For the whole portfolio: each strategy's weight in the holding of that strategy, and the rest as money without interest.
@@ -959,7 +964,7 @@ It is merged into `SystemConfig` at load, so the code behind it keeps reading `e
 - [x] 27. `[sonnet]` Incident reports. R52 to R54
 - [x] 28. `[opus]` Settings: weights and limits only while paused, apply, undo. R31, R32, R66
 - [x] 29. `[sonnet]` Logs, database viewer, clean-up
-- [ ] 30. `[opus]` End to end, review, rules, roadmap and requirements updated
+- [x] 30. `[opus]` End to end, review, rules, roadmap and requirements updated
 
 **Stage 4: paper and live together**
 

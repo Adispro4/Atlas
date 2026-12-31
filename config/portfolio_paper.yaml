@@ -1,5 +1,5 @@
 # Portfolio of the paper account: what trades, with how much, and the limits.
-# The dashboard will write this file. Until then, edit it by hand while Atlas is stopped.
+# The Settings page of the dashboard writes this file. You can also edit it by hand while Atlas is stopped.
 # A strategy whose weight or limits changed while it was not paused starts paused, with an alert.
 # Nothing in here may also stand in config.yaml.
 

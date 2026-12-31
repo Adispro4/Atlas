@@ -6,6 +6,9 @@ until it is closed: whatever the strategy wants for it is scaled alike. So the
 strategy trades as it was tested, only smaller. It never learns of this. What
 it is told about its position is the full size, because a rule such as "keep
 what is held" would halve the position again on each day.
+
+Live trading saves this in ``live_state.sqlite``. A replay of the same days uses
+it without a database, so that both trade the same size.
 """
 
 from __future__ import annotations
@@ -14,22 +17,38 @@ import logging
 import sqlite3
 from dataclasses import dataclass
 from decimal import Decimal
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Protocol
 
 from src.core.order_rules import whole_shares
 
 
 if TYPE_CHECKING:
-    from src.execution.state.drift_records import DriftRecords
+    from collections.abc import Collection, Mapping
 
 
-__all__: list[str] = ["PositionSizes", "Scaled"]
+__all__: list[str] = ["PositionSizes", "Scaled", "SizeRecords"]
 
 logger = logging.getLogger(__name__)
 _DOMAIN: dict[str, str] = {"domain": "[ORDER.MGMT]"}
 
 _ZERO = Decimal(0)
 _ONE = Decimal(1)
+
+
+class SizeRecords(Protocol):
+    """Where the sizes are kept through restarts. ``DriftRecords`` implements it."""
+
+    def size_factors(self) -> Mapping[str, Decimal]:
+        """The factor of each strategy that does not trade the full size."""
+        ...
+
+    def position_sizes(self) -> Mapping[tuple[str, str], tuple[Decimal, Decimal, Decimal]]:
+        """Factor, full and sent quantity of each position that was opened smaller than wanted."""
+        ...
+
+    def save_position_size(self, name: str, symbol: str, size: tuple[Decimal, Decimal, Decimal] | None) -> None:
+        """Replace the row of a position, or remove it with ``None``."""
+        ...
 
 
 @dataclass(frozen=True)
@@ -44,11 +63,11 @@ class Scaled:
 class PositionSizes:
     """The size factor of each strategy, and the share of each position that was opened with one."""
 
-    def __init__(self, records: DriftRecords | None = None) -> None:
+    def __init__(self, records: SizeRecords | None = None) -> None:
         self._records = records
-        self._factors: dict[str, Decimal] = records.size_factors() if records is not None else {}
+        self._factors: dict[str, Decimal] = dict(records.size_factors()) if records is not None else {}
         self._positions: dict[tuple[str, str], tuple[Decimal, Decimal, Decimal]] = (
-            records.position_sizes() if records is not None else {}
+            dict(records.position_sizes()) if records is not None else {}
         )
 
     # ── The factor of new positions ──────────────────────────────────────
@@ -109,7 +128,7 @@ class PositionSizes:
         size = self._positions.get((name, symbol))
         return _ONE if size is None else size[2] / size[1]
 
-    def forget_closed(self, name: str, open_symbols: set[str]) -> None:
+    def forget_closed(self, name: str, open_symbols: Collection[str]) -> None:
         """Remove what is known about positions that no longer exist."""
         for owner, symbol in list(self._positions):
             if owner == name and symbol not in open_symbols:

@@ -2,17 +2,17 @@
 
 What is built, what comes next, and what each feature depends on. Update this file when a feature is finished.
 
-## Status (30 December 2026)
+## Status (31 December 2026)
 
 | Phase | State |
 |---|---|
 | 1 Foundation, 2 Data, 3 Backtesting | Built, except 3.4b position sizing evaluation (deferred, see `position-sizing-evaluation.md`) |
 | 4 Gateway and execution, 5 Live strategies, 8 Universe strategies | Built. Daily and weekly strategies on US stocks and ETFs work end to end, against a simulated broker (`tests/e2e`) and on paper TWS, opening auction and universe rebalance included. London-listed funds work against the simulated broker only (step 2 below). Intraday strategies are deferred |
 | 9 Pre-dashboard enhancements | Built |
-| 6 Operator interface | **In work** on `claude/dashboard` (`docs/specs/dashboard/spec.md`). The research part is built (tasks 1 to 14): `dashboard.py` builds, tests and compares strategies up to promotion by command. Promotion to paper, start and stop, alerts and the drift check are built too (tasks 15 to 19a). Next: end to end on paper TWS, then the trading pages |
+| 6 Operator interface | **Built for paper trading** on `claude/dashboard` (`docs/specs/dashboard/spec.md`, tasks 1 to 30), and proven end to end against a simulated broker. Left: the same on paper TWS (task 20), conversion orders on the Currency page, and paper and live side by side (tasks 31 and 32) |
 | 7 AI generation | Not started, optional |
 
-Also required by the rules but not built: named pipe or socket kill switch trigger (KS-03, only the lockfile exists), margin monitoring (RM-05), and per-instrument limits (`risk.strategy_limits`).
+Also required by the rules but not built: named pipe or socket kill switch trigger (KS-03, only the lockfile exists), a limit on margin (RM-05, shown on the Risk page only), and per-instrument limits (`risk.strategy_limits`).
 
 ## Recommended order from here
 
@@ -21,7 +21,7 @@ The live path repair (`docs/specs/live-path-wiring/spec.md`) is done. Adam appro
 1. Strategy backtest: research runs the rules that trade, and only released strategies may trade. Built on `claude/strategy-backtest`.
 2. London-listed ETFs, currencies, and GBP as the base currency (`docs/specs/london-etfs/spec.md`). Built on `claude/london-build`, **not finished**. It waits for the review (task 12). Entries at the London open were tested on paper on 31 December 2026. Exits and the kill switch in London (P3 and P4) wait for a live LSE subscription, which Adam deferred (`docs/backlog.md`).
 3. 9.10 stop entries for breakout strategies, and the simulator faults. Branch `claude/stop-entries`.
-4. 6.2 dashboard. Branch `claude/dashboard`, which contains step 2. Its research part is built and has not run on Windows yet.
+4. 6.2 dashboard. Branch `claude/dashboard`, which contains step 2. Built for paper trading. Before the merge: paper TWS, the last Windows tests, and Adam's yes.
 5. 6.1 notifications. Built on `claude/dashboard` with the dashboard (tasks 18 and 19 of its spec).
 
 A feature is specified only after its dependencies are built, unless Adam decides otherwise.
@@ -87,12 +87,12 @@ A feature is specified only after its dependencies are built, unless Adam decide
 | Order | Feature Spec | Key Deliverables | Depends On |
 |-------|-------------|------------------|------------|
 | 6.1 | **Telegram Notification Service** | Built, not merged. `src/notifications/telegram.py`, `src/core/alerts.py`, `src/execution/orchestration/summaries.py`, `src/dashboard/watcher.py` | 1.1 |
-| 6.2 | **FastAPI + HTMX Dashboard** | `src/dashboard/app.py`, routes, templates, SSE push — includes Dashboard Download Panel (route interface defined in Feature 2.3 design). Framework: FastAPI + HTMX for app structure, Plotly.js for research/analysis charts, TradingView Lightweight Charts for live price panel. | 4.5, 5.1, 5.3, 2.3, 9.* |
-| 6.2a | **Signal Visualisation & Trade Plots** | Chart markers for signal triggers (entry/exit, color-coded by strategy), strategy select/deselect overlays, order placement status per signal with rejection reason links, equity curves, profit distribution, cumulative P&L. Research charts via Plotly.js, live monitoring via Lightweight Charts. | 6.2, 9.2, 9.5 |
-| 6.2b | **Backtest Assumptions Configuration Page** | Per-strategy research config UI: execution timing (close vs next open), transaction cost model, slippage, fill model. Strategy-specific, stored in strategy registry. Accessible from research section of dashboard. | 6.2, 9.8 |
-| 6.2c | **DB Content Viewer** | Browse strategy_registry.sqlite, live_state.sqlite, audit.sqlite. Table viewer with filtering, sorting, search. Quick views for recent orders, fills, signals, drift evaluations. Read-only — no write access from UI. | 6.2 |
-| 6.2d | **Signal-to-Execution Tracker** | Track signal trigger timestamps independent of order submission. Compare theoretical vs actual execution. Signal → order → fill pipeline visualisation with timing and rejection reasons. Fill quality metrics panel (slippage, timing gap). | 6.2, 8.4 |
-| 6.2e | **DB Maintenance & Retention Policy** | Retention policies per table: permanent (fills, audit events, incidents), configurable retention (tick debug logs, old gap records). CLI command and/or scheduled task for cleanup. Dashboard shows DB size and last cleanup timestamp. | 6.2 |
+| 6.2 | **FastAPI + HTMX Dashboard** | Built, not merged. `dashboard.py` and `src/dashboard/`: builder, research pages, promotion, Overview, account pages, kill switch, settings. Pages ask for news every 5 seconds instead of SSE. Charts: Plotly.js for figures, TradingView Lightweight Charts for prices, both served locally | 4.5, 5.1, 5.3, 2.3, 9.* |
+| 6.2a | **Signal Visualisation & Trade Plots** | Built with 6.2. Chart markers for signal triggers (entry/exit, color-coded by strategy), strategy select/deselect overlays, order placement status per signal with rejection reason links, equity curves, profit distribution, cumulative P&L. Research charts via Plotly.js, live monitoring via Lightweight Charts. | 6.2, 9.2, 9.5 |
+| 6.2b | **Backtest Assumptions Configuration Page** | Replaced: every backtest uses the costs and fill rules of live trading, so there is nothing to set per strategy. The idea was: Per-strategy research config UI: execution timing (close vs next open), transaction cost model, slippage, fill model. Strategy-specific, stored in strategy registry. Accessible from research section of dashboard. | 6.2, 9.8 |
+| 6.2c | **DB Content Viewer** | Built with 6.2 (Databases page). Browse strategy_registry.sqlite, live_state.sqlite, audit.sqlite. Table viewer with filtering, sorting, search. Quick views for recent orders, fills, signals, drift evaluations. Read-only — no write access from UI. | 6.2 |
+| 6.2d | **Signal-to-Execution Tracker** | Built with 6.2 (Signals page). Track signal trigger timestamps independent of order submission. Compare theoretical vs actual execution. Signal → order → fill pipeline visualisation with timing and rejection reasons. Fill quality metrics panel (slippage, timing gap). | 6.2, 8.4 |
+| 6.2e | **DB Maintenance & Retention Policy** | Built with 6.2 (Databases page, `src/dashboard/cleanup.py`). Retention policies per table: permanent (fills, audit events, incidents), configurable retention (tick debug logs, old gap records). CLI command and/or scheduled task for cleanup. Dashboard shows DB size and last cleanup timestamp. | 6.2 |
 
 ### Phase 7 — AI Generation (Optional, lower priority)
 

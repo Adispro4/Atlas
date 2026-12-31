@@ -11,12 +11,13 @@ paths:
 
 ## 1. Architectural Pattern — Hybrid Composed Monolith
 
-Single codebase, two independent entry points, unified strategy directory. No microservice decomposition.
+Single codebase, three entry points that run as separate processes, unified strategy directory. No microservice decomposition.
 
 | Entry Point | Role | Activates |
 |-------------|------|-----------|
 | `research.py` | Offline CLI — AI strategy generation, backtesting, parameter optimization, historical data ingestion, strategy registry queries, report generation. | `src/strategy/`, `src/indicators/`, `src/backtest/`, `src/data/historical/`, `src/core/` |
-| `live.py` | Production — IBKR async gateway, live strategy execution, risk management, FastAPI + HTMX dashboard backend. | `src/strategy/`, `src/indicators/`, `src/gateway/`, `src/execution/`, `src/data/live/`, `src/dashboard/`, `src/notifications/`, `src/core/` |
+| `live.py` | Production — IBKR async gateway, live strategy execution, risk management, and a small API for the dashboard and its own commands. | `src/strategy/`, `src/indicators/`, `src/gateway/`, `src/execution/`, `src/data/live/`, `src/dashboard/live_api.py`, `src/notifications/`, `src/core/` |
+| `dashboard.py` | The web pages (FastAPI + HTMX) on `127.0.0.1:8420`. It starts `research.py` and `live.py` as processes of their own, and closing it stops neither. | `src/dashboard/`, `src/notifications/`, `src/core/`, `src/strategy/` |
 
 ### Per-Mode Process Isolation (live, paper, dry_run)
 
@@ -74,6 +75,8 @@ project-root/
 │   └── conftest.py
 ├── config/
 │   ├── config.yaml        # Primary configuration
+│   ├── portfolio_paper.yaml # Strategies, weights and limits, written by the dashboard
+│   ├── dashboard.yaml     # Accounts shown, port, time zone
 │   └── .env.example       # Template for environment variables
 ├── data/                  # Runtime data directory (gitignored)
 │   ├── historical/        # Single Parquet file per symbol per bar size
@@ -86,6 +89,7 @@ project-root/
 │   └── strategy_registry.sqlite
 ├── research.py
 ├── live.py
+├── dashboard.py
 ├── tools/               # Development and diagnostic utilities (not part of production src/)
 ├── pyproject.toml
 └── uv.lock
@@ -119,7 +123,19 @@ project-root/
 | `backtest_compare.py` | What differs between two saved backtests |
 | `backtest_references.py` | Reference runs and the results of their checks |
 | `releases.py` | Releases: the exact tested form of each strategy, what changed since its test, what an account holds under its name, and `same_group()` for funds of one index |
+| `position_sizes.py` | `PositionSizes`: the share of its full size that each open position has, for strategies at half size. Live trading and the daily comparison use the same one |
 | `traded_past.py` | What a release did in an account, read for `research.py replay` |
+| `live_compare.py`, `compare_rows.py` | What a release did in an account against a replay of the same days. The second reads the rows, the first only compares |
+| `paper_step.py` | How far a release is with the paper step. It only counts |
+| `drift.py`, `resampling.py` | Arithmetic of the drift check, and the likely range of a strategy from its own days |
+| `performance.py`, `return_comparison.py` | Returns, drawdown and Sharpe of an account or strategy, and how alike two strategies are. Shared by the dashboard and research |
+| `incident_checks.py` | The checks of the incident reports: rows in, findings out |
+| `set_aside.py` | Versions of strategies that are not followed any further, with the reason |
+| `alerts.py` | The events that reach the operator, and `alert()`, which marks a log line as one |
+| `live_api.py` | Models and token of the API of `live.py`, for both of its ends |
+| `file_lock.py`, `run_window.py` | Locks between processes: which account trades, and when downloads wait |
+| `waiting.py` | Waiting for a clock time or a stop event |
+| `db.py` | Opening `audit.sqlite` in one way |
 | `contracts.py` | Unified contract model (Equity, Future, Option, FX) per CT-01 |
 | `logging.py` | Structured logger setup, dual-storage routing (LG-01) |
 | `errors.py` | Custom exception hierarchy, IBKR error classification table (GW-10) |
@@ -147,6 +163,8 @@ project-root/
 | `rule_strategy.py` | The two classes that trade a definition, in the backtest and live |
 | `building.py` | Checking and saving a definition, for the commands and the pages |
 | `ranges.py` | The numbers of a definition that a search may try, and putting tried numbers into it |
+| `changes.py` | What differs between two versions of a built strategy, in words |
+| `parameters.py`, `decision.py` | Building a strategy with its parameters, and asking it for a decision, alike in the backtest and live |
 | `signal_differences.py` | Days on which a rule is true on one provider's prices only |
 | `implementations/` | Individual strategy `.py` files. `built_single.py` and `built_ranked.py` stand for every built strategy |
 | `__init__.py` | Public API exports via `__all__` |
@@ -181,6 +199,7 @@ project-root/
 | `research/advanced_commands.py` | Advanced analysis commands — monte-carlo, walk-forward, trade-analysis, simulate |
 | `research/universe_commands.py` | Universe strategy commands — universe-backtest |
 | `research/strategy_backtest_commands.py` | `strategy-backtest`: arguments, output, stop signals and exit codes |
+| `research/define_commands.py`, `step_commands.py`, `run_commands.py`, `release_commands.py`, `signal_commands.py`, `import_commands.py` | The commands behind the dashboard: build, test in steps, compare, promote, import. With `--json` each answers with one JSON object. A page adds no rule of its own |
 
 - No imports from `src/gateway/` (enforced by import-linter).
 - `src/execution/` import permitted only for the scoped exception documented in §1 (Feature 9A finalize-cycle/stale-cycle-repair).
@@ -208,9 +227,11 @@ Decomposed into 5 cohesive subpackages plus 2 cross-cutting root modules. The ro
 |------|---------------|
 | `execution.py` | Execution manager, delta calculation, order construction (EM-01–EM-07) |
 | `risk.py` | Risk gate, kill switch, drawdown monitoring (RM-01–RM-06, KS-01–KS-05) |
+| `position_changes.py` | Moves one position from what it is to what it should be: entry with brackets, exit, reversal, repair of stops |
+| `broker_events.py` | Carries fills and order events from the gateway to the execution manager |
+| `liquidation.py` | What the kill switch does with open positions |
 | `ranking.py` | Entry priority ranking engine — signal scoring and sorting (Phase 9B) |
 | `rates.py` | `LiveRates`: the newest exchange rate from IBKR, kept through restarts |
-| `sizes.py` | `PositionSizes`: the share of its full size that each open position has, for strategies at half size |
 | `price_steps.py` | `PriceRules`: the price steps of each symbol, from IBKR's market rules |
 | `prices.py` | Latest price of each symbol, and the account's base currency, net value and cash from IBKR |
 | `trading_hours.py` | Regular hours of each symbol and market |
@@ -227,6 +248,7 @@ Decomposed into 5 cohesive subpackages plus 2 cross-cutting root modules. The ro
 | `drift_records.py` | Checks, prompts, answers, size changes and costs of fills of the drift check |
 | `changed_terms.py` | At a start, pauses strategies whose weight or limits changed while they were not paused |
 | `history.py` | Every strategy signal with its outcome, and daily equity and currency exposure in GBP and USD, for later analysis. Never blocks trading |
+| `reconnection.py` | Catches up with orders, fills and positions after a lost connection |
 | `connection.py` | Whether TWS is connected to IBKR and since when, for the API |
 | `rate_history.py` | At a start, fills in exchange rates of trades that have none, from IBKR's daily rates |
 | `_position_utils.py` | Position helper utilities |
@@ -313,6 +335,7 @@ Decomposed into 5 cohesive subpackages plus 2 cross-cutting root modules. The ro
 | `tries.py` | Runs many combinations of numbers at once, in several processes |
 | `references.py` | Repeats the reference runs |
 | `holding.py` | What holding the same funds, or cash, would have been worth on the days of a backtest |
+| `promotion_preview.py` | What a promotion would do. It writes nothing |
 | `promotion.py` | What a strategy needs before it trades on paper, promotion, recheck and retirement of releases |
 | `sessions.py` | Sessions of each market, from `exchange_calendars` |
 | `portfolio_simulator.py` | RealTest-inspired bar-by-bar portfolio simulation with ranking |
@@ -336,6 +359,8 @@ Decomposed into 5 cohesive subpackages plus 2 cross-cutting root modules. The ro
 | `historical/resolver.py` | Contract resolution |
 | `historical/progress.py` | Progress tracking |
 | `historical/models.py` | Pydantic contract specification models for download requests |
+| `historical/importing.py`, `import_checks.py`, `import_validation.py`, `import_preview.py` | Import of price files of other providers: refuses instead of guessing |
+| `historical/providers.py`, `compare_providers.py` | One folder for each provider, so prices never mix, and how two differ |
 | `historical/ingest.py` | User-sourced OHLCV data import — CSV/TSV/Excel parsing, validation, Parquet storage |
 | `historical/reconciliation.py` | Metadata reconciliation — detect and purge orphaned metadata entries |
 | `live/feed_manager.py` | Live market data subscription management (CT-04, CT-05) |
@@ -347,13 +372,26 @@ Decomposed into 5 cohesive subpackages plus 2 cross-cutting root modules. The ro
 
 ### `src/dashboard/` (Feature 6.2)
 
-`dashboard.py` runs `app.py` as a process of its own. `security.py` checks every request, `store.py` is the only reader of trading databases (read-only), `actions.py` the only door for changes, and `own_db.py` keeps `data/dashboard.sqlite`. A route module adds its pages to the navigation by `PAGES`. `live_api.py` is the API inside `live.py`: state, pause, resume, remove, stop, flatten and reduce. It answers only requests with the token of this start (`src/core/live_api.py`), and `OperatorControl` carries them out.
+| File | Responsibility |
+|------|---------------|
+| `app.py`, `settings.py`, `security.py`, `navigation.py`, `rendering.py`, `formatting.py` | The application, its accounts, the check of every request, and what all pages share. A route module adds its pages by `PAGES` |
+| `actions.py` | The only door for changes: who asks, what is allowed, confirmation, record |
+| `store.py` | Reads the trading databases, read-only. `signals.py`, `performance.py`, `activity.py` and `drift_data.py` read theirs in the same way |
+| `own_db.py` | `data/dashboard.sqlite`: jobs, actions, wishes, comparisons, incident reports |
+| `trading_process.py` | Starts, stops and restarts `live.py`. The only source of an account's state |
+| `live_client.py` | The only caller of the API of `live.py` |
+| `portfolio_file.py`, `portfolio_change.py` | The only writer of a portfolio file, and what has to be so before a change is saved |
+| `live_api.py` | The API inside `live.py`. It answers only requests with the token of this start, and `OperatorControl` carries them out |
+| `jobs.py`, `job_process.py`, `preview_process.py` | The queue of `research.py` processes, which go on when the dashboard is closed |
+| `watcher.py`, `comparer.py`, `incidents.py` | Threads: trading that died or hangs, the daily comparison with the backtest, the daily incident report |
+| `*_routes.py` | The pages and their parts |
+| `*_view.py`, `*_words.py`, `figures.py`, `step_pages.py` | What a page shows, in words. No HTML and no writing |
 
-`trading_process.py` starts, stops and restarts `live.py` and is the only source of an account's state. `live_client.py` is the only caller of the API, and `portfolio_file.py` the only writer of a portfolio file. `watcher.py` reports a trading process that died or hangs. Pages never guess: a command without an answer raises `ActionFailed` ("nobody knows"), not `ActionRefused`.
-
+- Pages never guess. What is not known is `None` and shown as "not known", never as zero. A command without an answer raises `ActionFailed` ("nobody knows"), not `ActionRefused`.
+- A page judges nothing: marks, flags and passes come from `research.py` or `src/core/`.
 - FastAPI + HTMX, bound exclusively to `127.0.0.1`.
-- No imports from `src/backtest/`.
-- No order submission directly from route handlers — delegate to `src/execution/orders/execution.py`.
+- No imports from `src/backtest/`, `src/gateway/` or `src/execution/` (`lint-imports`).
+- No order submission from the dashboard: a command goes to `live.py`, which sends it through the risk gate.
 
 ### `src/notifications/` (Telegram alerts)
 
@@ -376,6 +414,8 @@ Decomposed into 5 cohesive subpackages plus 2 cross-cutting root modules. The ro
 | `src/indicators/` | `src/gateway/`, `src/execution/`, `src/backtest/`, `src/data/` |
 | `src/core/` | `src/gateway/`, `src/execution/`, `src/backtest/`, `src/dashboard/` |
 | `src/cli/research/` | `src/gateway/` |
+| `src/dashboard/` | `src/gateway/`, `src/execution/`, `src/backtest/` |
+| `src/notifications/` | everything but `src/core/` |
 
 ### Permitted Dependency DAG
 
@@ -384,8 +424,8 @@ src/core/          ← imported by everything
 src/indicators/    ← imported by strategy, backtest, gateway, execution
 src/strategy/      ← imported by backtest, execution
 src/data/          ← imported by backtest, execution
-src/gateway/       ← imported by execution, dashboard only
-src/execution/     ← imported by dashboard only
+src/gateway/       ← imported by execution and `live.py` only
+src/execution/     ← imported by `live.py` only
 src/backtest/      ← imported by nothing (invoked via research.py directly)
 src/notifications/ ← imported by dashboard (and `live.py`)
 ```
@@ -411,7 +451,7 @@ src/notifications/ ← imported by dashboard (and `live.py`)
 | `strategy_registry.sqlite` | `./research/` | `research.py`, `src/backtest/`. Live trading only reads the releases and the accepted jumps | Strategy lineage, backtest metrics, releases, accepted price jumps |
 | `live_state.sqlite` | `./data/` | `live.py`, `src/execution/` | Positions, orders, PnL, PermIds |
 | `audit.sqlite` | `./data/` | `live.py`, `src/execution/` | Signal history, fills, risk events |
-| `dashboard.sqlite` | `./data/` | `dashboard.py` | Display settings and the record of actions. Nothing that trades reads it |
+| `dashboard.sqlite` | `./data/` | `dashboard.py` | Display settings, jobs, the record of actions, comparisons and incident reports. Nothing that trades reads it |
 
 - NEVER access `live_state.sqlite` or `audit.sqlite` from backtest code. Commands of `research.py` read them only through `src/core/releases.py` and `src/core/traded_past.py`, which cannot change them.
 - NEVER share SQLite connections across threads. A transaction belongs to the connection, so a second thread commits or rolls back the first one's writes. Every write to `live_state.sqlite` happens on the event loop, heartbeat and backup included.
@@ -428,6 +468,7 @@ src/notifications/ ← imported by dashboard (and `live.py`)
 |------|----------|---------|
 | `config.yaml` | `config/` | Primary system configuration |
 | `portfolio_paper.yaml` | `config/` | Strategies, weights and limits of the paper account. Nothing in it may also stand in `config.yaml` |
+| `dashboard.yaml` | `config/` | Accounts, port and time zone of the dashboard, and whether it may start live trading (off) |
 | `.env` | project root | Secrets (gitignored) |
 | `.env.example` | `config/` | Template (committed) |
 | `pyproject.toml` | project root | Dependencies, Ruff, import-linter |

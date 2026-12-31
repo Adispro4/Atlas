@@ -2,15 +2,24 @@
 
 from __future__ import annotations
 
-from datetime import date
+from collections import defaultdict
+from datetime import UTC, date, datetime
+from decimal import Decimal
 from typing import TYPE_CHECKING, Any
 
 import numpy as np
+import pandas as pd
 import pytest
 
+from src.backtest.strategy_backtest import StrategyBacktester, TradedStrategy
+from src.core.config import load_and_validate_config
+from src.core.currency import ExchangeRates
 from src.core.drift import Expected
+from src.core.traded_past import read_traded_past
 from src.execution.orchestration.broker_requests import BrokerRequests
 from src.execution.orders import position_changes
+from src.strategy.base import BaseStrategy
+from src.strategy.base_universe import BaseUniverseStrategy
 from tests.e2e.harness import signal
 from tests.e2e.operator_api import running_api
 from tests.e2e.test_alerts import _Told
@@ -101,6 +110,65 @@ async def _close_market(harness: Harness, atlas: Atlas, day: date, prices: dict[
     await atlas.settle(0.1)
 
 
+def _fills(harness: Harness, name: str) -> dict[tuple[date, str, str], float]:
+    """Shares that a strategy bought and sold in the account."""
+    fills: dict[tuple[date, str, str], float] = defaultdict(float)
+    query = "SELECT trade_time, symbol, side, quantity FROM strategy_trades WHERE strategy_name = ?"
+    for at, symbol, side, quantity in harness.rows("live_state", query, name):
+        fills[datetime.fromisoformat(at).date(), symbol, side] += quantity
+    return dict(fills)
+
+
+def _replayed(
+    harness: Harness, item: TradedStrategy, start: date | None = None
+) -> tuple[dict[tuple[date, str, str], float], dict[date, float]]:
+    """What the backtest buys and sells over the days that were traded, and the shares held on the first day."""
+    databases = harness.folder / "data/live_state.sqlite", harness.folder / "data/audit.sqlite"
+    release = harness.releases().get(item.name).release_id
+    past = read_traded_past(item.name, release, *databases, base_currency="GBP", start=start)
+    config = load_and_validate_config(harness.folder / "config.yaml")
+    frames, days = {}, set()
+    for symbol in item.symbols:
+        rows = harness.broker.bars[symbol]
+        days |= {row[0] for row in rows}
+        index = pd.DatetimeIndex([datetime(row[0].year, row[0].month, row[0].day, tzinfo=UTC) for row in rows])
+        columns = ["open", "high", "low", "close", "volume"]
+        frames[symbol] = pd.DataFrame([row[1:] for row in rows], columns=columns, index=index)
+    sessions = sorted(days)
+    rates = ExchangeRates({("GBP", "USD"): dict.fromkeys(sessions, Decimal(1))})
+    equity = past.terms[past.start].account_equity
+    tester = StrategyBacktester(config, rates, initial_equity=equity, currencies=("GBP",))
+    result = tester.run([item], frames, {"US": sessions}, past.start, past=past)
+    fills: dict[tuple[date, str, str], float] = defaultdict(float)
+    for record in result.signals:
+        for order in record.orders:
+            if order.fill_price is not None and record.symbol is not None:
+                fills[record.day, record.symbol, order.action] += float(order.filled_quantity)
+    began = sum(float(lot.quantity) for position in past.positions for lot in position.lots)
+    return dict(fills), {past.start: began}
+
+
+class _Again(BaseStrategy):
+    """Wants what the strategy of the live run wanted on the same mornings."""
+
+    timeframe = "1 day"
+    min_warmup_bars = 1
+    name = "trend"
+
+    def __init__(self, harness: Harness) -> None:
+        super().__init__()
+        query = "SELECT recorded_at, target_quantity FROM strategy_signals WHERE strategy_name = 'trend' ORDER BY id"
+        rows = harness.rows("audit", query)
+        self._wanted = {datetime.fromisoformat(at).date(): wanted for at, wanted in rows}
+
+    def generate_signals(self, data: pd.DataFrame) -> Any:
+        day = next(day for day in DAYS if day > data.index[-1].date())
+        return signal(self._wanted[day], stop=50.0, goal=200.0)
+
+    def on_fill(self, fill_event: dict[str, object]) -> None:
+        pass
+
+
 def test_an_automatic_strategy_is_halved_then_paused_and_goes_on_when_the_operator_says_so(harness: Harness) -> None:
     market = _Market(harness, drift_action="automatic")
 
@@ -149,6 +217,12 @@ def test_an_automatic_strategy_is_halved_then_paused_and_goes_on_when_the_operat
     assert held == [("AAPL", 0.5, 190.0, 95.0)], "what was opened at half size keeps it"
     costs = harness.rows("live_state", "SELECT session_date, reference_price, assumed_bps FROM drift_orders")
     assert costs == [("2026-12-29", 100.0, 5.0), ("2026-12-31", 97.0, 5.0), ("2027-01-04", 97.0, 5.0)]
+
+    again, _ = _replayed(harness, TradedStrategy(_Again(harness), 0.2, "AAPL"))
+    assert again == _fills(harness, "trend"), "the backtest trades the half size too"
+    assert again[DAYS[3], "AAPL", "BUY"] == 95
+    later, began = _replayed(harness, TradedStrategy(_Again(harness), 0.2, "AAPL"), DAYS[4])
+    assert (later, began) == ({}, {DAYS[4]: 95.0}), "a position of half size is not filled up"
 
 
 def test_with_alert_it_only_asks_and_the_answer_pauses(harness: Harness) -> None:
@@ -282,6 +356,7 @@ def test_a_universe_strategy_at_half_size_keeps_what_it_holds_and_fills_up_later
     monkeypatch.setattr(position_changes, "EXIT_FILL_TIMEOUT_SECONDS", 0.3)
     symbols = ["AAA", "BBB", "CCC"]
     weights = {"AAA": 0.45, "BBB": 0.45}
+    at_first = dict(weights)
     harness.expected = EXPECTED
     harness.config["risk"] |= {"per_strategy_max_contracts": 1000, "concentration_limit_pct": 100.0}
     harness.add_universe_strategy(
@@ -352,3 +427,19 @@ def test_a_universe_strategy_at_half_size_keeps_what_it_holds_and_fills_up_later
     assert filled_up["CCC"] == pytest.approx(full, abs=1)
     assert (filled_up["AAA"], filled_up["BBB"]) == pytest.approx((90, 90), abs=3)
     harness.assert_consistent()
+
+    class Again(BaseUniverseStrategy):
+        name = "momentum"
+        universe_symbols = symbols
+        rebalance_frequency = "daily"
+        min_warmup_bars = 1
+
+        def generate_portfolio(self, universe_data: dict[str, pd.DataFrame]) -> Any:
+            early = universe_data["AAA"].index[-1].date() < DAYS[1]
+            return {"positions": at_first if early else weights, "confidence": 1.0, "metadata": {}}
+
+        def on_fill(self, fill_event: dict[str, object]) -> None:
+            pass
+
+    again, _ = _replayed(harness, TradedStrategy(Again(), 0.2))
+    assert again == _fills(harness, "momentum"), "the backtest trades the half size too"

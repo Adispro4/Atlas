@@ -9,13 +9,14 @@ from __future__ import annotations
 import sqlite3
 from collections import defaultdict
 from contextlib import closing
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import date, datetime, time
 from decimal import Decimal
 from typing import TYPE_CHECKING, Any
 from zoneinfo import ZoneInfo
 
 from src.core.const import WORKING_ORDER_STATUSES
+from src.core.position_sizes import Scaled
 from src.core.precision import to_execution_decimal
 from src.core.releases import ReleaseError, open_read_only
 
@@ -29,6 +30,7 @@ __all__: list[str] = ["DayTerms", "HeldLot", "HeldPosition", "OutsideClose", "Tr
 
 _NEW_YORK = ZoneInfo("America/New_York")
 _ZERO = Decimal(0)
+_ONE = Decimal(1)
 _OUTSIDE_REASONS = ("operator", "kill_switch", "outside")
 """Exit reasons of closings that the strategy did not decide."""
 
@@ -45,6 +47,8 @@ class DayTerms:
     """Why it could not open or enlarge a position."""
     not_run: str | None = None
     """Why live trading did not ask it, or could not use its answer."""
+    size_factor: Decimal = _ONE
+    """The share of the full size that new positions got, see ``position_sizes.py``."""
 
 
 @dataclass(frozen=True)
@@ -67,6 +71,8 @@ class HeldPosition:
     lots: Sequence[HeldLot]
     brackets: Sequence[tuple[Decimal, Decimal, Decimal]]
     """Quantity, stop-loss and target of each pair of orders at the broker."""
+    smaller: Scaled | None = None
+    """What the strategy had wanted, if the position was opened smaller than that."""
 
 
 @dataclass(frozen=True)
@@ -96,7 +102,13 @@ class TradedPast:
             return self.terms[day]
         before = max((known for known in self.terms if known < day), default=self.start)
         last = self.terms[before]
-        return DayTerms(last.capital, last.capital, last.account_equity, not_run="live trading has no record of a run")
+        return DayTerms(
+            last.capital,
+            last.capital,
+            last.account_equity,
+            not_run="live trading has no record of a run",
+            size_factor=last.size_factor,
+        )
 
 
 def read_traded_past(
@@ -117,6 +129,11 @@ def read_traded_past(
                 "FROM strategy_signals WHERE strategy_name = ? AND release_id = ? ORDER BY id",
                 (name, release_id),
             ).fetchall()
+            wishes = connection.execute(
+                "SELECT recorded_at, symbol, target_quantity FROM strategy_signals "
+                "WHERE strategy_name = ? AND target_quantity IS NOT NULL ORDER BY id",
+                (name,),
+            ).fetchall()
             orders = connection.execute(
                 "SELECT symbol, order_type, quantity, limit_price, aux_price, status, parent_id, created_at, "
                 "last_updated_at FROM order_audit WHERE strategy_name = ? AND COALESCE(parent_id, 0) != 0 ORDER BY id",
@@ -129,14 +146,18 @@ def read_traded_past(
                 "FROM strategy_trades WHERE strategy_name = ? ORDER BY id",
                 (name,),
             ).fetchall()
+            sizes = _size_changes(connection, name)
     except sqlite3.Error as exc:
         msg = f"the databases of the account cannot be read ({state_db}, {audit_db}: {exc})"
         raise ReleaseError(msg) from exc
 
     terms = _terms(
-        row
-        for row in signals
-        if (start is None or _day(row["recorded_at"]) >= start) and row["base_currency"] in (None, base_currency)
+        (
+            row
+            for row in signals
+            if (start is None or _day(row["recorded_at"]) >= start) and row["base_currency"] in (None, base_currency)
+        ),
+        sizes,
     )
     if not terms:
         msg = f"release {release_id} of {name} has not traded{f' since {start}' if start else ''} in this account"
@@ -155,14 +176,47 @@ def read_traded_past(
                 )
             )
     before = [row for row in trades if _day(row["trade_time"]) < first]
-    return TradedPast(first, terms, _positions(before, orders, first), dict(outside))
+    held = [_with_wanted(position, wishes, sizes, first) for position in _positions(before, orders, first)]
+    return TradedPast(first, terms, held, dict(outside))
 
 
 def _day(moment: str) -> date:
     return datetime.fromisoformat(moment).astimezone(_NEW_YORK).date()
 
 
-def _terms(signals: Iterable[sqlite3.Row]) -> dict[date, DayTerms]:
+def _size_changes(connection: sqlite3.Connection, name: str) -> list[tuple[datetime, Decimal]]:
+    """Since when new positions had which share of the full size. A database from before half size has none."""
+    if not connection.execute("SELECT 1 FROM sqlite_master WHERE name = 'size_changes'").fetchone():
+        return []
+    rows = connection.execute(
+        "SELECT changed_at, factor FROM size_changes WHERE strategy_name = ? ORDER BY id", (name,)
+    ).fetchall()
+    return [(datetime.fromisoformat(when), Decimal(str(factor))) for when, factor in rows]
+
+
+def _factor_at(moment: datetime, sizes: Sequence[tuple[datetime, Decimal]]) -> Decimal:
+    return next((factor for when, factor in reversed(sizes) if when <= moment), _ONE)
+
+
+def _with_wanted(
+    position: HeldPosition, wishes: Iterable[sqlite3.Row], sizes: Sequence[tuple[datetime, Decimal]], first: date
+) -> HeldPosition:
+    """Add what the strategy had wanted, if the position was opened while its new positions were smaller."""
+    held = position.sign * sum((lot.quantity for lot in position.lots), _ZERO)
+    opening: datetime | None = None
+    newest = _ZERO
+    for row in wishes:
+        when, wanted = datetime.fromisoformat(row["recorded_at"]), to_execution_decimal(row["target_quantity"])
+        in_time = position.opened <= _day(row["recorded_at"]) < first
+        if in_time and row["symbol"] == position.symbol and wanted * position.sign > _ZERO:
+            newest, opening = wanted, opening or when
+    factor = _factor_at(opening, sizes) if opening is not None else _ONE
+    if factor == _ONE or newest == held:
+        return position
+    return replace(position, smaller=Scaled(held, newest, factor))
+
+
+def _terms(signals: Iterable[sqlite3.Row], sizes: Sequence[tuple[datetime, Decimal]]) -> dict[date, DayTerms]:
     """The terms of each day from its first signal that knows the capital."""
     by_day: dict[date, list[sqlite3.Row]] = defaultdict(list)
     for row in signals:
@@ -170,6 +224,7 @@ def _terms(signals: Iterable[sqlite3.Row]) -> dict[date, DayTerms]:
     terms: dict[date, DayTerms] = {}
     known: DayTerms | None = None
     for day, rows in by_day.items():
+        factor = _factor_at(datetime.fromisoformat(rows[0]["recorded_at"]), sizes)
         with_capital = [row for row in rows if row["capital"] is not None]
         if with_capital:
             first, last = with_capital[0], with_capital[-1]
@@ -179,12 +234,13 @@ def _terms(signals: Iterable[sqlite3.Row]) -> dict[date, DayTerms]:
                 account_equity=to_execution_decimal(first["account_equity"]),
                 entry_block=first["entry_block"],
                 not_run=_why_not_run(rows),
+                size_factor=factor,
             )
         elif known is None:
             continue  # nothing is known about the capital yet, so the comparison starts later
         else:
             reason = _why_not_run(rows) or "its capital was not known"
-            known = DayTerms(known.capital, known.capital, known.account_equity, not_run=reason)
+            known = DayTerms(known.capital, known.capital, known.account_equity, not_run=reason, size_factor=factor)
         terms[day] = known
     return terms
 

@@ -329,6 +329,7 @@ async def _run_gateway(config: SystemConfig, config_path: Path, notifier: Notifi
     from src.core.context import LiveContext
     from src.core.currency import MissingRateError
     from src.core.errors import IBKRError
+    from src.core.position_sizes import PositionSizes
     from src.core.precision import to_execution_decimal
     from src.core.request_ids import RequestIdDispenser
     from src.data.historical.accepted_jumps import read_accepted_jumps
@@ -358,7 +359,6 @@ async def _run_gateway(config: SystemConfig, config_path: Path, notifier: Notifi
         RiskGate,
         TickBasedEquityProvider,
     )
-    from src.execution.orders.sizes import PositionSizes
     from src.execution.orders.trading_hours import TradingHours
     from src.execution.shutdown import ShutdownManager
     from src.execution.state.changed_terms import pause_after_changes

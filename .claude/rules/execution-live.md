@@ -189,7 +189,7 @@ Without a connection to TWS, steps 2 and 3 are skipped, so nothing is liquidated
 ### Drift Check (`src/execution/orchestration/drift_check.py`)
 - Runs after each close, and once more before a morning run if the last session is missing. It places no orders and closes nothing.
 - It may only halve new positions and pause a strategy, and only with `drift_action: automatic` in the portfolio file. Otherwise it asks.
-- Half size is applied in `PositionChanger` alone, before the risk gate. A position keeps its share until it is closed (`orders/sizes.py`). Strategies are told the full size as their position. Never halve anywhere else, or it is halved twice.
+- Half size is applied in `PositionChanger` alone, before the risk gate. A position keeps its share until it is closed (`src/core/position_sizes.py`, which the daily comparison with the backtest uses too). Strategies are told the full size as their position. Never halve anywhere else, or it is halved twice.
 - A fault in the check never stops trading: it is logged, and reported as `limits_unchecked`.
 - Its pause has a reason that begins with `DRIFT_PAUSE`. Resuming after it starts the measuring anew.
 

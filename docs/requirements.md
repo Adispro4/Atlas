@@ -15,7 +15,7 @@
 
 ## 2. Configuration Schema (config.yaml)
 
-Immutable during live execution. Loaded by both entry points. Validated via Pydantic at startup (fail-fast before any socket).
+Immutable during live execution. Loaded by all three entry points. Validated via Pydantic at startup (fail-fast before any socket).
 
 Amounts in `risk` are in `risk.base_currency`. `live.py` needs every one of them named in the file, and refuses the old names ending in `_usd`.
 
@@ -185,12 +185,27 @@ ranking:
 strategies:                # names of releases. Those further up get what is left of a shared limit first
   trend_ko: {weight: 0.10}
 risk: {daily_loss_limit: 7800}
+muted_events: []           # alerts that are not sent: names of src/core/alerts.py
 ```
 
-- It becomes `execution.strategies`, `capital.strategy_weights` and `risk` at load. Nothing else is allowed in it.
+- It becomes `execution.strategies`, `capital.strategy_weights`, `risk` and `notifications.muted_events` at load. Nothing else is allowed in it.
+- Beside a weight, a strategy may have `drift_action: automatic` and `pause_at_fall_pct` (DR-05).
 - `risk` may hold `initial_equity`, `daily_loss_limit`, `kill_switch_max_drawdown_pct`, `max_position_size`, `per_strategy_max_notional`, `per_strategy_max_contracts`, `concentration_limit_pct`, `max_currency_exposure_pct` and `entry_collar_pct`.
 - IF a setting stands in both files, or a name stands in it twice, THEN nothing starts, with a message that names it.
 - IF `live.py` starts and the weight or one of these limits changed for a strategy that was not paused, THEN it pauses that strategy and sends an alert (`strategy_terms` in `live_state.sqlite` holds the values of the last start).
+
+### Dashboard file
+
+`config/dashboard.yaml` (`src/dashboard/settings.py`) names the accounts to show.
+
+```yaml
+port: 8420
+time_zone: Europe/London
+research_config: config/config.yaml
+research_jobs: 1                    # research processes at once, 1 to 8. The others wait
+accounts: [config/config.yaml]      # one config for each account, with its own mode, databases and port
+allow_live_start: false             # only Adam sets this to true
+```
 
 ---
 
@@ -201,7 +216,7 @@ risk: {daily_loss_limit: 7800}
 Exception: CLI display functions in `src/cli/` and entry point pre-logging bootstrap messages are exempt from the `print()` prohibition.
 
 ### Dual Storage
-- Rotating JSON text files, one for each process (`logs/live_{mode}.jsonl`, `logs/research.jsonl`): 90-day rolling, structured JSON lines.
+- Rotating JSON text files, one for each process (`logs/live_{mode}.jsonl`, `logs/research.jsonl`, `logs/dashboard.jsonl`): 90-day rolling, structured JSON lines.
 - SQLite audit table (`audit.sqlite`): indefinite retention, queryable signal/order history.
 
 ### Domain Tags (exhaustive)
@@ -214,7 +229,7 @@ Exception: CLI display functions in `src/cli/` and entry point pre-logging boots
 | `[ORDER.MGMT]` | `src/execution/orders/*`, `src/execution/state/*` |
 
 ### Rules
-- `configure_logging()` called immediately after config validation in both entry points.
+- `configure_logging()` called immediately after config validation in every entry point.
 - `logging.getLogger(__name__)` in every module.
 - Include `domain` extra field in every log call.
 - No `logging.basicConfig()`. No stdout/stderr writes.
@@ -271,7 +286,7 @@ Exception: CLI display functions in `src/cli/` and entry point pre-logging boots
 | RM-02 | Pre-market gap risk evaluation |
 | RM-03 | Per-strategy position limits (in the base currency, and in contracts) |
 | RM-04 | Portfolio concentration limit (30% default); one fund per `group`; optional limit per foreign currency |
-| RM-05 | Margin monitoring (ExcessLiquidity floor) |
+| RM-05 | Margin monitoring. IBKR's figures are shown on the Risk page. The floor `margin_excess_liquidity_floor` has no effect yet |
 | RM-06 | Computation time budget enforcement (100ms) |
 
 ### Execution Manager (EM)
@@ -299,7 +314,7 @@ Exception: CLI display functions in `src/cli/` and entry point pre-logging boots
 |----|---------|
 | SR-01 | Position reconciliation on startup, by ticker and currency |
 | SR-02 | Order deduplication via PermId |
-| SR-03 | Discrepancy handling (configurable policy) |
+| SR-03 | Discrepancy handling, alike at a start, after a reconnection and every 30 seconds: take over IBKR's figure, pause the strategies concerned, alert (`outside_changes.py`) |
 | SR-04 | PermId tracking (not session-scoped OrderId) |
 | SR-05 | Order lifecycle state machine |
 | SR-06 | WAL journal mode + synchronous=NORMAL |
@@ -347,11 +362,13 @@ Exception: CLI display functions in `src/cli/` and entry point pre-logging boots
 ### Notifications (NT)
 | ID | Summary |
 |----|---------|
-| NT-01 | Local: structured log + dashboard alert panel |
+| NT-01 | Local: structured log, and the Logs and Incidents pages of the dashboard |
 | NT-02 | Remote: Telegram, sent from a thread of its own |
-| NT-03 | Critical event triggers (configurable list) |
+| NT-03 | The events of `src/core/alerts.py`. `muted_events` in the portfolio file switches some off, never the kill switch, a failed start or an end after an error |
 | NT-04 | Graceful degradation (never block trading) |
 | NT-05 | More of the same event within 60 s are sent together, none is dropped |
+| NT-06 | A summary after each morning run and after each day (`summaries.py`) |
+| NT-07 | The dashboard reports a trading process that died or hangs (`watcher.py`) |
 
 ### Shutdown (SD)
 | ID | Summary |
@@ -365,16 +382,21 @@ Exception: CLI display functions in `src/cli/` and entry point pre-logging boots
 ### Dashboard (DB)
 | ID | Summary |
 |----|---------|
-| DB-01 | Real-time positions (SSE push) |
-| DB-02 | Live PnL (per-strategy + aggregate) |
-| DB-03 | Strategy activation/deactivation controls. The API of `live.py` needs the token that each start writes beside `live_state.sqlite` |
-| DB-04 | Kill switch button |
-| DB-05 | Order blotter with lifecycle state |
-| DB-06 | System health panel |
-| DB-07 | Margin & risk panel |
-| DB-08 | Alert panel |
-| DB-09 | Pause/Shutdown buttons |
-| DB-10 | GET /health endpoint |
+| DB-01 | Positions, orders and profit of each account, per strategy and together. Pages ask again every 5 seconds (HTMX), no push |
+| DB-02 | What is not known is shown as such, with its age. Never an old figure as if it were new |
+| DB-03 | Commands: start, stop, pause, resume, take out, close, reduce, weights and limits, kill switch. Each is confirmed and recorded. The API of `live.py` needs the token that each start writes beside `live_state.sqlite` |
+| DB-04 | Kill switch: one click and one confirmation, also while the trading process hangs. Only Adam deletes the lockfile, by hand |
+| DB-05 | Signals and orders: wanted, sent, filled, refused, with the reason in words and the log lines around it |
+| DB-06 | Connection, heartbeat and next runs of each account, logs, databases, clean-up |
+| DB-07 | Risk and capital page: use of each limit, margin, cash. Currency page: use of GBP and USD |
+| DB-08 | Incident report for each trading day, with a note, "solved", and a text file for an investigation |
+| DB-09 | Everything of research, from the idea to the promotion, through commands of `research.py` |
+| DB-10 | `GET /api/state` of the API of `live.py` |
+| DB-11 | Daily comparison of every release with a replay of its backtest, and the Drift page |
+| DB-12 | Weights and limits change only while the strategies that they affect are paused |
+| DB-13 | Listens on `127.0.0.1` only, refuses foreign `Host` and `Origin`, and every change needs the token of its page |
+
+The full list with its reasons: R1 to R105 in `docs/specs/dashboard/spec.md`.
 
 ### Contract Layer (CT)
 | ID | Summary |
@@ -420,15 +442,16 @@ Exception: CLI display functions in `src/cli/` and entry point pre-logging boots
 
 ## 5. Backtesting Pipeline — Canonical Flow
 
+Every step runs the rules that trade (`strategy_backtest.py`) on one exact form of a strategy, and saves what it tested. `research.py` or the dashboard starts them, one at a time or as a full cycle.
+
 ```
-Parquet Store → VectorbtAdapter (screening, IS/OOS, optimal params)
-                    ↓ optimized_params.json (interim → migrates to Registry DB)
-             → Zipline Bundle Ingest → Zipline Portfolio Engine (multi-strategy, shared capital)
-                    ↓
-             → Strategy Registry DB (runs and checks)
-                    ↓ (research.py promote)
-             → Release with its expected returns → drift check in live.py (src/execution/orchestration/drift_check.py)
+Definition or strategy file → backtest on the first 70% → search and walk-forward, if numbers were tried
+    → check on the unseen 30%, confidence score → stress periods, doubled costs, Monte Carlo (shown, not required)
+    → research.py promote → release with its expected returns → paper (days and trades: paper_step.py) → live
+    → drift check in live.py, and the daily comparison on the dashboard
 ```
+
+`docs/specs/dashboard/spec.md`, section 7, has the criteria of each step. The older engines (vectorbt sweep, Zipline, `pipeline`) remain for screening only: a result of theirs cannot be promoted.
 
 ### Locked Decisions
 - No Docker. Native host Python 3.12+ venv.

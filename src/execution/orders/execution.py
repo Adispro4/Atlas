@@ -37,8 +37,8 @@ from src.core.currency import NO_PROFIT, VIEW_CURRENCIES, FillInViews, MissingRa
 from src.core.errors import PrecisionError, StateTransitionError
 from src.core.events import ErrorEvent, ExecDetailsEvent, OrderStatusEvent
 from src.core.order_rules import US_STEPS, brackets_fit, derived_entry_price, to_tick, whole_shares
+from src.core.position_sizes import PositionSizes
 from src.core.precision import to_execution_decimal
-from src.execution.orders.sizes import PositionSizes
 
 
 if TYPE_CHECKING:

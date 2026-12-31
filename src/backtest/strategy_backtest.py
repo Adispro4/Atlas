@@ -47,6 +47,7 @@ from src.core.order_rules import (
     used_up_by,
     whole_shares,
 )
+from src.core.position_sizes import PositionSizes
 from src.core.precision import to_execution_decimal
 from src.core.rebalance import RebalanceOrders
 from src.strategy.base import BaseStrategy
@@ -364,6 +365,15 @@ class _Change:
     """The order that works now."""
 
 
+@dataclass(frozen=True)
+class _KnownPosition:
+    """A position in the size that its strategy knows."""
+
+    quantity: Decimal
+    """Signed."""
+    avg_entry_price: Decimal
+
+
 @dataclass
 class _WaitingBuys:
     """Buys of a rebalance that need the money of its sells."""
@@ -392,6 +402,8 @@ class _Run:
         self.past: TradedPast | None = None
         self._terms: DayTerms | None = None
         """What live trading could work with today, if there is a *past*."""
+        self._sizes = PositionSizes()
+        """Smaller only on days on which live trading had made new positions smaller."""
         self._capital = _ZERO
         """The strategy's share of the account now, from the terms."""
         self._strategies = strategies
@@ -466,11 +478,15 @@ class _Run:
             self._terms = self.past.terms_on(day)
             self._capital = self._terms.capital
             self._equity = self._terms.account_equity
+            self._use_size(self._terms.size_factor)
         markets = [MARKETS[name] for name, own in self.sessions.items() if day in own]
         for market in sorted(markets, key=lambda market: market.at(day, market.opens)):
             self._turn(market.name, day)
         self._close_from_outside(day)
         self._value(day)
+        if self.past is not None:
+            name = self._strategies[0].name
+            self._sizes.forget_closed(name, {position.symbol for position in self._account.positions})
 
     def _turn(self, market: str, day: date) -> None:
         """Decide on the last close of *market*, and fill what fills of its orders, stops and targets."""
@@ -509,10 +525,25 @@ class _Run:
                 if covered := min(quantity, left):
                     position.brackets.append(Bracket(covered, stop, target))
                     left -= covered
+            if held.smaller is not None:
+                self._sizes.remember(name, held.symbol, held.smaller)
             close = self._bars[held.symbol].last_close(before)
             self._marks[held.symbol] = held.lots[-1].price if close is None else close
         for result in self._account.results(name, before, self._marks):
             self._initial[result.currency] -= result.profit
+
+    def _use_size(self, factor: Decimal) -> None:
+        """Give new positions the share of the full size that live trading gave them, see ``DriftCheck``."""
+        item = self._strategies[0]
+        if factor == self._sizes.factor(item.name):
+            return
+        self._sizes.set_factor(item.name, factor)
+        if factor == 1 and isinstance(item.strategy, BaseUniverseStrategy):
+            self._sizes.fill_up(item.name)
+
+    def _held_as_wanted(self, position: Position) -> Decimal:
+        """The position in the size that its strategy knows."""
+        return self._sizes.as_wanted(position.strategy, position.symbol, position.quantity)
 
     def _close_from_outside(self, day: date) -> None:
         """Book what was closed, but not by the strategy, as far as the simulation holds it too."""
@@ -572,7 +603,7 @@ class _Run:
         if not record.wanted and not position.quantity and answer.target_position_size and answer.capital_share:
             record.outcome, record.reason = "skipped", LESS_THAN_ONE_SHARE
             return
-        if record.wanted == position.quantity:
+        if record.wanted == self._held_as_wanted(position):
             record.outcome = "no_delta"
             return
         prices = answer.metadata
@@ -631,7 +662,7 @@ class _Run:
             to_execution_decimal(signal.capital_share),
             self._allocated(position.strategy),
             last_close * self._into_base(position.symbol, rates_of),
-            held=position.quantity,
+            held=self._held_as_wanted(position),
         )
 
     def _view(self, position: Position, day: date) -> PositionView | None:
@@ -641,7 +672,7 @@ class _Run:
         sessions = self.sessions[self._market_of_symbol[position.symbol]]
         return PositionView(
             side="long" if position.sign > 0 else "short",
-            quantity=float(abs(position.quantity)),
+            quantity=float(abs(self._held_as_wanted(position))),
             avg_entry_price=float(position.avg_entry_price),
             sessions_held=sessions_held(position.opened, sessions[: bisect_left(sessions, day)]),
         )
@@ -701,7 +732,7 @@ class _Run:
             snapshot_prices=closes,
             portfolio_equity=self._allocated(item.name),
             current_positions={
-                position.symbol: position
+                position.symbol: _KnownPosition(self._held_as_wanted(position), position.avg_entry_price)
                 for position in self._account.positions
                 if position.strategy == item.name and position.symbol in closes  # missing data is no reason to sell
             },
@@ -806,6 +837,17 @@ class _Run:
             change.record.outcome, change.record.reason = "skipped", f"not run live: {self._terms.not_run}"
             return
         held = change.position.quantity
+        if self.past is not None:
+            wanted, key = change.target, (change.position.strategy, change.position.symbol)
+            scaled = self._sizes.scaled(*key, held, wanted)
+            self._sizes.remember(*key, scaled)
+            change.target = scaled.target
+            if held == change.target == _ZERO and wanted != _ZERO:
+                change.record.outcome, change.record.reason = "rejected", "half_size_is_less_than_one_share"
+                return
+            if held == change.target:
+                change.record.outcome = "no_delta"
+                return
         if extends_position(held, change.target):
             self._order_entry(change, rates_of, changes, before_open=before_open)
         else:

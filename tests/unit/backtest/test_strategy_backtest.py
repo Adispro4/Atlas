@@ -21,6 +21,7 @@ from src.core.const import EXTRA_BARS
 from src.core.currency import ExchangeRates, MissingRateError
 from src.core.errors import StrategyBacktestError
 from src.core.markets import MARKETS
+from src.core.position_sizes import Scaled
 from src.core.traded_past import DayTerms, HeldLot, HeldPosition, OutsideClose, TradedPast
 from src.strategy.base import BaseStrategy
 from src.strategy.base_universe import BaseUniverseStrategy
@@ -1006,6 +1007,29 @@ def test_the_capital_and_the_block_of_each_day_count() -> None:
         ("skipped", "not run live: live trading has no record of a run"),
     ]
     assert result.open_positions[0].quantity == 5
+
+
+def test_a_position_opened_at_half_size_stays_so_until_it_is_closed() -> None:
+    half, rich = replace(TERMS, size_factor=Decimal("0.5")), replace(TERMS, capital=Decimal(1000))
+    past = past_of({2: half, 3: half, 4: rich, 5: rich, 6: rich})
+    result = replay(past, [FLAT] * 7, want(1), want(4), want(4), want(0), want(4))
+    assert [(record.outcome, record.reason) for record in result.signals] == [
+        ("rejected", "half_size_is_less_than_one_share"),
+        ("submitted", None),
+        ("no_delta", None),  # at full size again, but this position is not filled up
+        ("submitted", None),
+        ("submitted", None),
+    ]
+    bought = [(order.action, order.filled_quantity) for record in result.signals for order in record.orders]
+    assert bought == [("BUY", 2), ("SELL", 2), ("BUY", 4)]
+
+
+def test_a_position_of_half_size_from_before_the_first_day_is_known_as_such() -> None:
+    held = replace(held_x((2, 50, 200)), smaller=Scaled(Decimal(2), Decimal(4), Decimal("0.5")))
+    rich = replace(TERMS, capital=Decimal(1000))
+    result = replay(past_of({2: rich, 3: rich}, positions=[held]), [FLAT] * 4, want(4), want(2))
+    assert [record.outcome for record in result.signals] == ["no_delta", "submitted"]
+    assert [(o.action, o.filled_quantity) for o in result.signals[1].orders] == [("SELL", 1)]
 
 
 def test_what_the_operator_closed_is_closed() -> None:

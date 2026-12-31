@@ -22,13 +22,13 @@ from src.core.config import SystemConfig
 from src.core.drift import Expected, Level
 from src.core.errors import IBKRError
 from src.core.markets import US
+from src.core.position_sizes import PositionSizes
 from src.execution.orchestration import drift_check as module
 from src.execution.orchestration.capital import CapitalAllocator
 from src.execution.orchestration.drift_check import DriftCheck
 from src.execution.orchestration.release_loader import LoadedReleases, TradingRelease
 from src.execution.orders.execution import ExecutionManager
 from src.execution.orders.risk import RiskGate
-from src.execution.orders.sizes import PositionSizes
 from src.execution.state.drift_records import DriftRecords, Session
 from src.execution.state.state import SHUTDOWN_PAUSE_REASON
 from tests.unit.execution.state.test_currency_state import Rates, _context, _open

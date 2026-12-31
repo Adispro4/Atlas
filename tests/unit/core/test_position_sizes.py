@@ -8,7 +8,7 @@ from typing import TYPE_CHECKING
 
 import pytest
 
-from src.execution.orders.sizes import PositionSizes, Scaled
+from src.core.position_sizes import PositionSizes, Scaled
 from src.execution.state.drift_records import DDLS, DriftRecords
 
 

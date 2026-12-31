@@ -9,6 +9,7 @@ from typing import TYPE_CHECKING, Any
 
 import pytest
 
+from src.core.position_sizes import Scaled
 from src.core.releases import ReleaseError
 from src.core.traded_past import HeldLot, OutsideClose, TradedPast, read_traded_past
 
@@ -19,6 +20,7 @@ if TYPE_CHECKING:
 D = Decimal
 _SIGNALS = [
     "recorded_at",
+    "symbol",
     "outcome",
     "reason",
     "signal",
@@ -97,6 +99,13 @@ class Account:
     def trade(self, at: str, side: str, quantity: float, price: float, reason: str | None = None) -> None:
         row = {"symbol": "KO", "trade_time": f"{at}+00:00", "side": side, "quantity": quantity, "fill_price": price}
         self._add(self.state, "strategy_trades", row | {"commission": 1.0, "exit_reason": reason})
+
+    def size(self, at: str, factor: float) -> None:
+        self._run(
+            self.state,
+            "CREATE TABLE IF NOT EXISTS size_changes (id INTEGER PRIMARY KEY, strategy_name, changed_at, factor)",
+        )
+        self._add(self.state, "size_changes", {"strategy_name": "trend", "changed_at": f"{at}+00:00", "factor": factor})
 
     def _add(self, database: Path, table: str, row: dict[str, Any]) -> None:
         marks = ", ".join("?" * len(row))
@@ -220,3 +229,37 @@ def test_nothing_is_read_if_every_day_was_counted_in_another_base_currency(accou
     account.signal("2026-08-03T13:00:00", base_currency="USD")
     with pytest.raises(ReleaseError, match="has not traded in this account"):
         account.past()
+
+
+def test_each_day_has_the_size_that_new_positions_got_then(account: Account) -> None:
+    account.signal("2026-08-03T13:00:00")
+    account.size("2026-08-03T20:21:00", 0.5)
+    account.signal("2026-08-04T13:00:00")
+    account.signal("2026-08-05T13:00:00", "missed", capital=None)
+    account.size("2026-08-05T20:21:00", 1.0)
+    account.signal("2026-08-06T13:00:00")
+
+    past = account.past()
+
+    assert [terms.size_factor for terms in past.terms.values()] == [D(1), D("0.5"), D("0.5"), D(1)]
+    assert past.terms_on(date(2026, 8, 7)).size_factor == D(1)
+
+
+@pytest.mark.parametrize(
+    ("halved_at", "smaller"),
+    [
+        ("2026-08-03T20:21:00", Scaled(D(5), D(10), D("0.5"))),
+        ("2026-08-04T20:21:00", None),  # it was opened before that, at its full size
+    ],
+)
+def test_a_position_of_half_size_is_known_as_such_on_the_first_day(
+    account: Account, halved_at: str, smaller: Scaled | None
+) -> None:
+    account.size(halved_at, 0.5)
+    account.signal("2026-08-04T13:00:00", symbol="KO", target_quantity=10.0)
+    account.trade("2026-08-04T13:30:00", "BUY", 5 if smaller else 10, 60.0)
+    account.signal("2026-08-05T13:00:00", symbol="KO", target_quantity=10.0)
+
+    (held,) = account.past(start=date(2026, 8, 5)).positions
+
+    assert held.smaller == smaller

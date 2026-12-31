@@ -17,10 +17,10 @@ from src.core.alerts import alert
 from src.core.bar_checks import describe, usable_bars
 from src.core.const import EXTRA_BARS
 from src.core.errors import IBKRError
+from src.core.position_sizes import PositionSizes
 from src.core.waiting import sleep_or_stop
 from src.execution.orchestration import schedule as schedule_module
 from src.execution.orchestration.instruments import OtherSymbol
-from src.execution.orders.sizes import PositionSizes
 from src.strategy.models import PositionView
 
 
