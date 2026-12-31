@@ -77,6 +77,8 @@ def test_sent_before_the_open(tws: PaperTws) -> None:
     """L4: it sleeps until regular hours. One level is below the last close, so the open is probably beyond it."""
     if not time(8, 30) <= _now() <= time(9, 15):
         pytest.skip("start this between 08:30 and 09:15 in New York")
+    # The limit of AAPL is 5.2% above its level, so that it fills wherever the market opens.
+    tws.config["risk"]["entry_stop_limit_pct"] = 6.0
     held: dict[str, Any] = {}
 
     async def script(atlas: Atlas) -> None:
