@@ -46,7 +46,9 @@ if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable
     from pathlib import Path
 
+    from src.core.alerts import AlertEvent
     from src.core.context import LiveContext
+    from src.core.types import NotifierProtocol
     from src.execution.orders.execution import VirtualLedger
     from src.execution.state.state import StatePersistence
 
@@ -132,7 +134,7 @@ class BootReconciler:
     execution_manager : Any
         ``ExecutionManager`` instance (for ``mark_burned_orders()`` and
         audit DB reads).
-    notifier : Any or None
+    notifier : NotifierProtocol or None
         Optional notification sender (Telegram, Feature 6.1).
     kill_switch_event : asyncio.Event or None
         Checked at each major step — abort if set.
@@ -155,7 +157,7 @@ class BootReconciler:
         ledger: VirtualLedger,
         state_persistence: StatePersistence,
         execution_manager: Any,
-        notifier: Any | None = None,
+        notifier: NotifierProtocol | None = None,
         kill_switch_event: asyncio.Event | None = None,
         *,
         request_timeout_sec: float = 30.0,
@@ -298,9 +300,10 @@ class BootReconciler:
             event_type="crash_detected",
             details=crash_details,
         )
-        self._notify_sync(
-            f"Boot reconciliation: prior crash detected (phase={phase}, pid={previous_pid})",
-            severity="CRITICAL",
+        self._notify(
+            "crash_found",
+            f"The last run ended without an orderly stop, last sign at {ss.get('last_heartbeat_time')}. "
+            "Orders and positions are now compared with IBKR.",
         )
 
     @staticmethod
@@ -706,10 +709,7 @@ class BootReconciler:
                     },
                 )
                 if self._reconciliation_policy == "halt_and_alert":
-                    self._notify_sync(
-                        f"Unknown order on exchange: perm_id={perm_id} symbol={symbol}",
-                        severity="CRITICAL",
-                    )
+                    self._notify("unknown_order", f"It is for {symbol} (number {perm_id} at IBKR). Look at it in TWS.")
 
     def _update_audit_from_broker(
         self,
@@ -1041,40 +1041,6 @@ class BootReconciler:
 
         return remaining
 
-    # ── Async Notification Utility ───────────────────────────────────────
-
-    async def _notify(self, message: str, severity: str) -> None:
-        """Send a notification asynchronously with timeout.
-
-        If no notifier is configured, logs at the matching severity level
-        and returns.  Delivery failures are logged but never raised.
-        """
-        if self._notifier is None:
-            log_level = logging.CRITICAL if severity == "CRITICAL" else logging.WARNING
-            logger.log(log_level, "Notification (no notifier): %s", message, extra=_DOMAIN_CORE)
-            return
-
-        try:
-            if hasattr(self._notifier, "send"):
-                await asyncio.wait_for(
-                    self._notifier.send(message, severity=severity),
-                    timeout=10.0,
-                )
-            elif hasattr(self._notifier, "send_sync"):
-                self._notifier.send_sync(message, severity=severity)
-        except TimeoutError:
-            logger.warning(
-                "Notification delivery timed out (10s): %s",
-                message,
-                extra=_DOMAIN_CORE,
-            )
-        except Exception:
-            logger.warning(
-                "Notification delivery failed: %s",
-                message,
-                extra=_DOMAIN_CORE,
-            )
-
     # ── Orchestrator (Layer 6) ───────────────────────────────────────────
 
     _RECONCILIATION_EVENT_TYPES: frozenset[str] = frozenset(
@@ -1203,9 +1169,10 @@ class BootReconciler:
                             ],
                         },
                     )
-                    await self._notify(
-                        f"Boot reconciliation HALTED: {len(discrepancies)} position discrepancies",
-                        severity="CRITICAL",
+                    self._notify(
+                        "start_failed",
+                        f"{len(discrepancies)} positions differ from IBKR, and risk.reconciliation_policy is "
+                        "halt_and_alert. The log names them.",
                     )
                     with contextlib.suppress(StateTransitionError, sqlite3.Error):
                         self._state_persistence.update_phase("crashed")
@@ -1306,26 +1273,15 @@ class BootReconciler:
 
     # ── Notification Utility ─────────────────────────────────────────────
 
-    def _notify_sync(self, message: str, severity: str) -> None:
-        """Send a notification (best-effort, non-blocking).
-
-        If no notifier is configured, logs at the matching severity level.
-        Notification delivery failures are logged but never raised.
-        """
+    def _notify(self, event: AlertEvent, message: str) -> None:
+        """Tell the operator. Without a notifier it is logged, and a failure is never raised."""
         if self._notifier is None:
-            log_level = logging.CRITICAL if severity == "CRITICAL" else logging.WARNING
-            logger.log(log_level, "Notification (no notifier): %s", message, extra=_DOMAIN_CORE)
+            logger.critical("Notification (no notifier): %s", message, extra=_DOMAIN_CORE)
             return
-
         try:
-            if hasattr(self._notifier, "send_sync"):
-                self._notifier.send_sync(message, severity=severity)
+            self._notifier.notify("CRITICAL", event, message)
         except Exception:
-            logger.warning(
-                "Notification delivery failed: %s",
-                message,
-                extra=_DOMAIN_CORE,
-            )
+            logger.warning("Notification delivery failed: %s", message, exc_info=True, extra=_DOMAIN_CORE)
 
     # ── Incident Journal Utility ─────────────────────────────────────────
 

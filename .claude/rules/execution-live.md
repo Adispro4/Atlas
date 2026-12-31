@@ -400,7 +400,7 @@ CREATE TABLE IF NOT EXISTS order_audit (
 | 434 | Size exceeds max | Truncate, resubmit reduced | YES |
 | 10147 | OrderId in use | HALT — dispenser failure | YES |
 
-- Immediate async Telegram for HIGH/CRITICAL codes (bypass cooldown for kill switch/fatal).
+- An alert `order_refused` for every refused order (section 14).
 - NEVER auto-retry rejected orders. Strategy receives notification, decides next cycle.
 - Every rejection also logged to `risk_events` table.
 
@@ -422,22 +422,26 @@ CREATE TABLE IF NOT EXISTS order_audit (
 
 ---
 
-## 14. Alerting Integration (notifier is Feature 6.1, not yet built)
+## 14. Alerts (`src/notifications/`, Telegram)
 
-### Severity Routing
+### What is reported
 
-| Severity | Events | Channels |
-|----------|--------|----------|
-| CRITICAL | Kill switch, fatal disconnect, reconciliation failure, state corruption, margin breach | Telegram + log (CRITICAL) + dashboard + incident journal |
-| HIGH | Strategy disabled, drift 2.0σ pause, daily loss limit, position limit, heartbeat timeout | Log (WARNING) + dashboard |
-| INFO | Strategy activated/deactivated, reconnection, order filled, drift 1.5σ, config loaded | Log (INFO) + dashboard |
+- `AlertEvent` in `src/core/types.py` lists every event, and `src/core/alerts.py` has its title. Add a new event in both.
+- Code that has the notifier calls `notify(severity, event, message, strategy)`, or awaits `send_alert()`. Other code marks the line that it logs anyway: `extra=_DOMAIN | alert("position_without_stop", strategy)`. Never both for one event.
+- CRITICAL: trading halted, or money is at risk without Atlas acting. HIGH: something did not run or needs a look. INFO: summaries, and a connection that is back.
+- An order that Atlas itself refuses goes into the summary, not into an alert. IBKR's refusals are alerts.
+- The message is a sentence for the operator, with what happened and what to do, not the log line.
 
-### Telegram Rules
-- `httpx.AsyncClient` with 10s timeout, max 5 connections.
-- Exponential backoff (1s, 2s, 4s), max 3 retries. Failure → log locally, continue trading.
-- Suppress duplicate alerts: 60s cooldown per event TYPE (except kill switch/fatal — always immediate).
-- Markdown format: event type, UTC timestamp, affected strategy, one-line summary.
-- Bot token from env var. NEVER in source/config/logs.
+### Rules
+
+- `notify()` returns at once. A thread of `TelegramNotifier` sends, so no order ever waits. A failed alert is logged and trading goes on.
+- One message of an event goes at once. More of it within 60 seconds are sent together, never dropped. The events in `ALWAYS_SENT` go at once and cannot be switched off. `notifications.muted_events` names what is not sent.
+- Without a network a message waits up to 12 hours, then says when the event happened.
+- Plain text, no Markdown: it swallows the underscores in names.
+- The token is in `.env` (`TELEGRAM_BOT_TOKEN`) and is part of Telegram's address. Never log an address or an `httpx` error with one.
+- A lost connection is reported after 3 minutes, because TWS restarts every night, and its return only after that report.
+- `Summaries` (`orchestration/summaries.py`) only reads. No fault in it may reach the TaskGroup of `live.py`.
+- `live.py` cannot report its own death. The dashboard does (`src/dashboard/watcher.py`), from the line "The trading process ends" that every end must log.
 
 ---
 

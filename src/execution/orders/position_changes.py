@@ -16,6 +16,7 @@ from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from typing import TYPE_CHECKING, Any
 
+from src.core.alerts import alert
 from src.core.order_rules import exit_goal, extends_position, whole_shares
 from src.core.precision import to_execution_decimal
 from src.execution.orders.execution import OrderResult
@@ -282,7 +283,9 @@ class PositionChanger:
                     extra=_DOMAIN,
                 )
         except Exception:
-            logger.critical("Exit failed: strategy=%s symbol=%s", *change.key, exc_info=True, extra=_DOMAIN)
+            logger.critical(
+                "Exit failed: strategy=%s symbol=%s", *change.key, exc_info=True, extra=_DOMAIN | _exit_alert(change)
+            )
         finally:
             if not first_order.done():
                 first_order.set_result(_rejected(change, "exit_not_sent"))
@@ -297,7 +300,7 @@ class PositionChanger:
                     CANCEL_TIMEOUT_SECONDS,
                     change.symbol,
                     change.strategy_name,
-                    extra=_DOMAIN,
+                    extra=_DOMAIN | _exit_alert(change),
                 )
                 await self.protect(change, protection)
             if not first_order.done():
@@ -324,7 +327,9 @@ class PositionChanger:
         except asyncio.CancelledError:
             raise  # the process is ending and the broker connection with it
         except Exception:
-            logger.critical("Exit failed: strategy=%s symbol=%s", *change.key, exc_info=True, extra=_DOMAIN)
+            logger.critical(
+                "Exit failed: strategy=%s symbol=%s", *change.key, exc_info=True, extra=_DOMAIN | _exit_alert(change)
+            )
 
         if self._still_exiting(change, goal) and not self._manager.is_killed:
             logger.critical(
@@ -333,7 +338,12 @@ class PositionChanger:
                 self._held(change),
                 change.symbol,
                 goal,
-                extra=_DOMAIN,
+                extra=_DOMAIN
+                | alert(
+                    "exit_failed",
+                    change.strategy_name,
+                    text=f"It still holds {self._held(change)} {change.symbol} and wanted {goal}. Check it in TWS.",
+                ),
             )
         await self.protect(change, protection)
         return not self._still_exiting(change, goal)
@@ -380,7 +390,7 @@ class PositionChanger:
                 order_id,
                 order.strategy_name,
                 order.symbol,
-                extra=_DOMAIN,
+                extra=_DOMAIN | alert("exit_failed", order.strategy_name),
             )
         return False
 
@@ -451,7 +461,7 @@ class PositionChanger:
                     missing,
                     change.symbol,
                     change.strategy_name,
-                    extra=_DOMAIN,
+                    extra=_DOMAIN | alert("position_without_stop", change.strategy_name),
                 )
             return not change.needs_protection
         gate_result = self._manager.check_risk(
@@ -477,7 +487,7 @@ class PositionChanger:
             change.symbol,
             change.strategy_name,
             result.rejection_reason or result.status,
-            extra=_DOMAIN,
+            extra=_DOMAIN | alert("position_without_stop", change.strategy_name),
         )
         return False
 
@@ -545,6 +555,11 @@ def _action(quantity: Decimal) -> str:
 def _signed_remaining(order: AuditedOrder) -> Decimal:
     remaining = to_execution_decimal(order.quantity - order.filled_qty)
     return remaining if order.action == "BUY" else -remaining
+
+
+def _exit_alert(change: PositionChange) -> dict[str, Any]:
+    text = f"Closing {change.symbol} failed. It may still be open. Check it in TWS."
+    return alert("exit_failed", change.strategy_name, text=text)
 
 
 def _rejected(change: PositionChange, reason: str) -> OrderResult:

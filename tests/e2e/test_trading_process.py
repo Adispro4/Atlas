@@ -20,6 +20,7 @@ from src.dashboard.trading_process import ProcessState, TradingProcess
 from tests.e2e.harness import _free_port
 from tests.e2e.harness import signal as plan
 from tests.e2e.live_with_sim_broker import Simulation
+from tests.fake_telegram import FakeTelegram
 
 
 if TYPE_CHECKING:
@@ -154,12 +155,39 @@ def test_the_kill_switch_closes_everything_and_blocks_the_next_start(pc: Pc) -> 
     assert pc.trading.look(fresh=True).state is ProcessState.CLOSING
     pc.wait(lambda: pc.held() == {}, "all positions to be closed")
     assert pc.until(ProcessState.HALTED).running is False
+    child = pc.trading._child
+    assert child is not None
+    assert child.wait(timeout=15) == 1  # a process that lingers would hold its log and block the next start
     assert pc.account.kill_switch_file.exists()
     with pytest.raises(ActionRefused, match="by hand"):
         pc.trading.start()
     with pytest.raises(ActionRefused, match="by hand"):
         pc.trading.restart()
     assert "still" not in pc.trading.trigger_kill_switch()
+
+
+def test_the_kill_switch_sends_both_messages(pc: Pc, monkeypatch: pytest.MonkeyPatch) -> None:
+    telegram = FakeTelegram()
+    monkeypatch.setenv("TELEGRAM_BOT_TOKEN", "123:token")
+    monkeypatch.setenv("TELEGRAM_CHAT_ID", "42")
+    monkeypatch.setenv("ATLAS_TEST_TELEGRAM_URL", telegram.url)
+    try:
+        pc.buy()
+        pc.trading.trigger_kill_switch()
+        pc.wait(lambda: pc.held() == {}, "all positions to be closed")
+        pc.until(ProcessState.HALTED, seconds=60)
+
+        summary, first, second = telegram.wait_for(3)
+        time.sleep(1)  # nothing follows, such as a report of a failed start
+        assert len(telegram.texts) == 3, telegram.texts
+        assert summary.startswith("PAPER: Morning run")
+        assert first.startswith("PAPER: KILL SWITCH\nThe kill switch was set by hand.")
+        assert "cancels all orders and closes all positions now" in first
+        assert second.startswith("PAPER: KILL SWITCH\n")
+        assert "All positions are closed." in second
+        assert {body["chat_id"] for _, body in telegram.calls} == {"42"}
+    finally:
+        telegram.close()
 
 
 def test_the_kill_switch_without_a_trading_process(pc: Pc) -> None:

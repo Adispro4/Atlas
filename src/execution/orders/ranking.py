@@ -361,10 +361,11 @@ class RankingCycle:
                 extra=_DOMAIN,
             )
             if self._notifier is not None:
-                self._notifier.send_alert(
-                    f"Strategy '{strategy_name}' has no capital weight binding -- "
-                    "all signals skipped. Check capital.strategy_weights config.",
-                    severity="critical",
+                self._notifier.notify(
+                    "CRITICAL",
+                    "strategy_skipped",
+                    f"'{strategy_name}' has no weight in the portfolio, so all its signals are skipped.",
+                    strategy_name,
                 )
             return self._build_audit_for_skip(group, outcome="capital_config_missing", tier=tier)
 

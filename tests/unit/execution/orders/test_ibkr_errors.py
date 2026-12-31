@@ -23,6 +23,9 @@ from pathlib import Path  # noqa: TC003 — used at runtime
 from typing import Any
 from unittest.mock import MagicMock
 
+import pytest
+
+from src.core.alerts import alert_of
 from src.core.config import SystemConfig
 from src.core.context import LiveContext
 from src.core.request_ids import RequestIdDispenser
@@ -387,3 +390,48 @@ class TestAuditHelperNoAuditDB:
         # Code 110 triggers _update_audit_error
         asyncio.run(em.on_error(_make_error_event(error_code=110)))
         # Both completed without exception
+
+
+# ══════════════════════════════════════════════════════════════════════════════
+# What the operator is told
+# ══════════════════════════════════════════════════════════════════════════════
+
+
+def _alerts(caplog: pytest.LogCaptureFixture) -> list[tuple[str, str | None, str | None]]:
+    return [found for record in caplog.records if (found := alert_of(record)) is not None]
+
+
+@pytest.mark.parametrize("code", [201, 203, 399, 404, 103, 10147])
+def test_a_refusal_of_ibkr_is_reported(tmp_path: Path, caplog: pytest.LogCaptureFixture, code: int) -> None:
+    em = _make_em(tmp_path)
+    _insert_submitted_order(tmp_path / "audit.sqlite", 100)
+
+    asyncio.run(em.on_error(_make_error_event(error_code=code)))
+
+    [(event, strategy, text)] = _alerts(caplog)
+    assert (event, strategy) == ("order_refused", "test_strat")
+    assert text is not None
+    assert "AAPL" in text
+
+
+@pytest.mark.parametrize("code", [110, 202, 434])
+def test_other_codes_are_not_reported(tmp_path: Path, caplog: pytest.LogCaptureFixture, code: int) -> None:
+    em = _make_em(tmp_path)
+    _insert_submitted_order(tmp_path / "audit.sqlite", 100)
+
+    asyncio.run(em.on_error(_make_error_event(error_code=code)))
+
+    assert _alerts(caplog) == []
+
+
+def test_an_order_that_tws_never_accepted_is_reported_once(tmp_path: Path, caplog: pytest.LogCaptureFixture) -> None:
+    em = _make_em(tmp_path)
+    _insert_submitted_order(tmp_path / "audit.sqlite", 100)
+
+    em.reject_if_never_accepted(100, "no such security")
+    em.reject_if_never_accepted(100, "no such security")  # it no longer counts as working
+    em.reject_if_never_accepted(999, "an order that Atlas does not know")
+
+    [(event, strategy, text)] = _alerts(caplog)
+    assert (event, strategy) == ("order_refused", "test_strat")
+    assert text == "BUY 100.0 AAPL: no such security"

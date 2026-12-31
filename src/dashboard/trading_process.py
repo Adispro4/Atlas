@@ -54,6 +54,8 @@ _TAIL_BYTES = 1 << 20
 _REASON_CHARS = 1000
 _FIRST_MESSAGE = "Starting live system"
 _LAST_MESSAGE = "Live system stopped"
+_END_MESSAGE = "The trading process ends"
+"""``live.py`` writes it at every end that it lives to see, orderly or not."""
 
 
 class ProcessState(StrEnum):
@@ -81,6 +83,10 @@ class ProcessView:
     """What the process says itself. ``None`` while it does not answer."""
     problem: str | None = None
     """Why it ended or did not start, if that was no orderly stop."""
+    vanished: bool = False
+    """It does not run, and the newest run in its log did not say that it ends: it was killed or the PC stopped."""
+    last_record: datetime | None = None
+    """The time of the last record of that run, if ``vanished``."""
 
 
 class TradingProcess:
@@ -133,7 +139,15 @@ class TradingProcess:
             return ProcessView(ProcessState.HALTED, running=False)
         if self._child is not None and code is None:
             return ProcessView(ProcessState.STARTING, running=True)  # it has not taken the lock yet
-        return ProcessView(ProcessState.STOPPED, running=False, problem=self._why_ended(code))
+        records = _tail_records(self.account.log_file)
+        vanished = _vanished(records)
+        return ProcessView(
+            ProcessState.STOPPED,
+            running=False,
+            problem=self._why_ended(code),
+            vanished=vanished,
+            last_record=max(_moment(record.get("timestamp")) for record in records) if vanished else None,
+        )
 
     def _look_at_running(self, *, halted: bool) -> ProcessView:
         try:
@@ -354,6 +368,23 @@ def _ended_in_order(records: list[dict[str, Any]]) -> bool:
         if message.startswith((_FIRST_MESSAGE, _LAST_MESSAGE)):
             return message == _LAST_MESSAGE
     return False
+
+
+def _vanished(records: list[dict[str, Any]]) -> bool:
+    """Whether the newest run ended without saying so.
+
+    A log level above INFO leaves out the lines that say it, so without any line
+    of that level nothing can be told.
+    """
+    if not any(record.get("level") in ("DEBUG", "INFO") for record in records):
+        return False
+    for record in reversed(records):
+        message = str(record.get("message", ""))
+        if message in (_END_MESSAGE, _LAST_MESSAGE):
+            return False
+        if message.startswith(_FIRST_MESSAGE):
+            break
+    return True
 
 
 def _last_lines(path: Path) -> str:

@@ -28,6 +28,7 @@ from decimal import Decimal
 from typing import TYPE_CHECKING, Any, Protocol
 from zoneinfo import ZoneInfo
 
+from src.core.alerts import alert
 from src.core.const import KILL_SWITCH_DIR
 from src.core.markets import US
 from src.core.order_rules import (
@@ -362,7 +363,7 @@ class TickBasedEquityProvider:
                 "No price from IBKR for held positions %s. They count at their entry price until one arrives, "
                 "so the loss limits cannot see their profit or loss.",
                 sorted(missing),
-                extra=_DOMAIN,
+                extra=_DOMAIN | alert("limits_unchecked"),
             )
 
     def _log_cross_check(self, equity: Decimal) -> None:
@@ -591,14 +592,13 @@ class DailyCircuitBreaker:
                     loop = asyncio.get_running_loop()
                     self._notify_task = loop.create_task(
                         self._notifier.send_alert(
-                            message=(
-                                f"DAILY CIRCUIT BREAKER TRIGGERED\n"
-                                f"Session start: {self._state.session_start_equity}\n"
-                                f"Current equity: {current_equity}\n"
-                                f"Loss: {loss}\n"
-                                f"Limit: {self._state.daily_loss_limit}"
-                            ),
                             severity="HIGH",
+                            event_type="daily_loss_limit",
+                            message=(
+                                f"Nothing opens until the next session. The equity fell by {loss:.2f} {self._config.risk.base_currency}, "
+                                f"from {self._state.session_start_equity:.2f} to {current_equity:.2f}, and the limit "
+                                f"is {self._state.daily_loss_limit:.2f}. Stops, targets and closing rules go on."
+                            ),
                         )
                     )
                 except RuntimeError:
@@ -937,7 +937,12 @@ class KillSwitchMonitor:
                     current_equity,
                     drawdown_pct,
                     self._max_drawdown_pct,
-                    extra=_DOMAIN,
+                    extra=_DOMAIN
+                    | alert(
+                        "drawdown",
+                        text=f"The equity is {drawdown_pct:.2f}% below its highest, and the kill switch level is "
+                        f"{self._max_drawdown_pct:g}%. Nothing was closed, because risk.gap_scenario_action is alert_only.",
+                    ),
                 )
                 return
 
@@ -1058,6 +1063,7 @@ class KillSwitchMonitor:
 
         # Check gateway connection for Steps 2-3
         gateway_connected = self._gateway.is_connected
+        self._tell_activation(trigger_source, connected=gateway_connected)
 
         # ── Step 2: Global cancel (1s timeout) ───────────────────────
         if gateway_connected:
@@ -1129,15 +1135,9 @@ class KillSwitchMonitor:
 
                 async def _notify() -> None:
                     await self._notifier.send_alert(
-                        message=(
-                            f"KILL SWITCH ACTIVATED\n"
-                            f"Trigger: {trigger_source}\n"
-                            f"HWM: {self._hwm}\n"
-                            f"Last equity: {self._last_valid_equity}\n"
-                            f"Threshold: {self._max_drawdown_pct}%"
-                        ),
                         severity="CRITICAL",
-                        bypass_cooldown=True,
+                        event_type="kill_switch",
+                        message=self._result_in_words(),
                     )
 
                 await asyncio.wait_for(_notify(), timeout=0.5)
@@ -1151,6 +1151,44 @@ class KillSwitchMonitor:
 
         # ── Step 6: sys.exit(1) ──────────────────────────────────────
         _sys.exit(1)
+
+    def _tell_activation(self, trigger_source: str, *, connected: bool) -> None:
+        """Tell the operator before the positions are closed, which can take minutes."""
+        if self._notifier is None:
+            return
+        try:
+            why = {
+                "drawdown_breach": f"The equity fell by {self._max_drawdown_pct:g}% or more from its highest",
+                "gap_scenario_breach": f"The equity was {self._max_drawdown_pct:g}% or more below its highest at the start",
+                "external": "A grave fault set the kill switch",
+            }.get(trigger_source, "The kill switch was set by hand")
+            does = (
+                "Atlas cancels all orders and closes all positions now."
+                if connected
+                else "Atlas has no connection to IBKR, so NOTHING IS CLOSED. Close the positions in TWS."
+            )
+            self._notifier.notify(
+                "CRITICAL",
+                "kill_switch",
+                f"{why}. {does}\nHighest equity {self._hwm}, last {self._last_valid_equity}.",
+            )
+        except Exception:
+            logger.warning("Kill switch: the first alert failed", exc_info=True, extra=_DOMAIN)
+
+    def _result_in_words(self) -> str:
+        """What is still open after the liquidation, for the operator."""
+        still_open = [
+            f"{position.quantity:f} {symbol} ({name})"
+            for name, positions in self._execution_manager.ledger.get_all_positions().items()
+            for symbol, position in positions.items()
+            if position.quantity
+        ]
+        if not still_open:
+            return "All positions are closed. Atlas ends. It starts again only after you delete the kill switch file."
+        return (
+            f"STILL OPEN: {', '.join(still_open)}. Atlas ends now. Check TWS: closing orders sent outside trading "
+            "hours wait there for the next opening. Else close the positions there."
+        )
 
     def _create_lockfile(self) -> None:
         """Create the kill switch lockfile atomically via temp + os.replace().
@@ -1461,7 +1499,7 @@ class KillSwitchMonitor:
                     "The loss limits could not be checked — trying again in %.0f s",
                     self._evaluation_interval_seconds,
                     exc_info=True,
-                    extra=_DOMAIN,
+                    extra=_DOMAIN | alert("limits_unchecked"),
                 )
 
             await asyncio.sleep(self._evaluation_interval_seconds)

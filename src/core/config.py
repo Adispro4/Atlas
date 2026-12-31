@@ -18,6 +18,7 @@ import yaml
 from dotenv import load_dotenv
 from pydantic import BaseModel, Field, field_validator, model_validator
 
+from src.core.alerts import AlertEvent
 from src.core.const import RANKING_MAX_LOOKBACK, RANKING_VALID_LOOKBACK_KEYS, RANKING_VALID_WEIGHT_KEYS
 from src.core.contracts import EquityContract
 from src.core.errors import ConfigurationError
@@ -566,15 +567,9 @@ class NotificationsConfig(BaseModel):
 
     telegram_bot_token_env_var: str = "TELEGRAM_BOT_TOKEN"  # noqa: S105
     telegram_chat_id: str = ""
-    critical_events: list[str] = Field(
-        default_factory=lambda: [
-            "kill_switch_activation",
-            "strategy_disabled",
-            "tws_fatal_disconnect",
-            "reconciliation_failure",
-            "margin_breach",
-        ]
-    )
+    """Empty: ``TELEGRAM_CHAT_ID`` in ``.env`` is used."""
+    muted_events: list[AlertEvent] = Field(default_factory=list)
+    """Events that are not sent. Those of ``ALWAYS_SENT`` are sent even so."""
 
 
 class ShutdownConfig(BaseModel):

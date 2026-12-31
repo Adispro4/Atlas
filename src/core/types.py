@@ -13,11 +13,13 @@ from typing import Literal, Protocol, runtime_checkable
 
 
 __all__: list[str] = [
+    "AlertEvent",
     "NotifierProtocol",
     "OrderId",
     "OrderIdDispenserProtocol",
     "PermId",
     "RateLimiterProtocol",
+    "Severity",
     "StrategyName",
     "SymbolPriceProvider",
     "TickerId",
@@ -34,6 +36,39 @@ type PermId = int
 
 type StrategyName = str
 """Human-readable strategy name matching BaseStrategy.name property."""
+
+
+Severity = Literal["CRITICAL", "HIGH", "INFO"]
+
+AlertEvent = Literal[
+    "kill_switch",
+    "start_failed",
+    "trading_ended",
+    "shutdown",
+    "daily_loss_limit",
+    "drawdown",
+    "connection_lost",
+    "connection_back",
+    "position_difference",
+    "position_without_stop",
+    "exit_failed",
+    "order_refused",
+    "strategy_skipped",
+    "rebalance_skipped",
+    "strategy_stopped",
+    "strategy_paused",
+    "strategy_not_started",
+    "release_problem",
+    "drift",
+    "crash_found",
+    "unknown_order",
+    "records_failed",
+    "limits_unchecked",
+    "run_summary",
+    "day_summary",
+    "process_lost",
+]
+"""What the operator can be told about. ``alerts.py`` has the words."""
 
 
 # ── Structural Protocols (DAG-safe gateway interface contracts) ────────────────
@@ -93,7 +128,7 @@ class OrderIdDispenserProtocol(Protocol):
 class NotifierProtocol(Protocol):
     """Protocol for notification/alerting delivery (Phase 6.1).
 
-    Structural match for the future ``TelegramNotifier`` and any other
+    Structural match for ``TelegramNotifier`` and any other
     notification backend.  Defined here so ``LiveContext`` and all
     execution-layer consumers can reference the type without importing
     the ``src/notifications/`` package.
@@ -104,8 +139,18 @@ class NotifierProtocol(Protocol):
 
     async def send_alert(
         self,
-        severity: Literal["CRITICAL", "HIGH", "INFO"],
-        event_type: str,
+        severity: Severity,
+        event_type: AlertEvent,
         message: str,
         strategy_name: str | None = None,
     ) -> None: ...
+
+    def notify(
+        self,
+        severity: Severity,
+        event_type: AlertEvent,
+        message: str,
+        strategy_name: str | None = None,
+    ) -> None:
+        """The same for code that cannot await. It must not wait or raise either."""
+        ...

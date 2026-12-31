@@ -67,7 +67,7 @@ project-root/
 │   ├── cli/               # CLI command handlers shared by research.py and live.py
 │   ├── data/              # Data ingestion layer (historical + live feed management)
 │   ├── dashboard/         # FastAPI + HTMX web UI
-│   └── notifications/     # Alerting subsystem (planned, Feature 6.1 — not built)
+│   └── notifications/     # Telegram alerts
 ├── tests/
 │   ├── unit/              # Mirrors src/ structure
 │   ├── integration/       # Cross-module integration tests
@@ -237,6 +237,7 @@ Decomposed into 5 cohesive subpackages plus 2 cross-cutting root modules. The ro
 | `release_loader.py` | Loads the releases named in `execution.strategies`, refuses the rest, says why a strategy opens no positions |
 | `dispatcher.py` | Strategy dispatcher & computation budget enforcement (Phase 5.1) |
 | `schedule.py` | Calendar from IBKR and morning run times of one market (daily, weekly, monthly) |
+| `summaries.py` | Message after each morning run and after each day. Reads only |
 | `turns.py` | Lets strategies that share a limit send their morning orders in the order of the portfolio file |
 | `stopped.py` | The alert of a strategy stopped after errors: the error, and what it holds |
 | `daily_runner.py` | Morning run of daily and weekly single-symbol strategies, one task for each market |
@@ -345,16 +346,17 @@ Decomposed into 5 cohesive subpackages plus 2 cross-cutting root modules. The ro
 
 `dashboard.py` runs `app.py` as a process of its own. `security.py` checks every request, `store.py` is the only reader of trading databases (read-only), `actions.py` the only door for changes, and `own_db.py` keeps `data/dashboard.sqlite`. A route module adds its pages to the navigation by `PAGES`. `live_api.py` is the API inside `live.py`: state, pause, resume, remove, stop, flatten and reduce. It answers only requests with the token of this start (`src/core/live_api.py`), and `OperatorControl` carries them out.
 
-`trading_process.py` starts, stops and restarts `live.py` and is the only source of an account's state. `live_client.py` is the only caller of the API, and `portfolio_file.py` the only writer of a portfolio file. Pages never guess: a command without an answer raises `ActionFailed` ("nobody knows"), not `ActionRefused`.
+`trading_process.py` starts, stops and restarts `live.py` and is the only source of an account's state. `live_client.py` is the only caller of the API, and `portfolio_file.py` the only writer of a portfolio file. `watcher.py` reports a trading process that died or hangs. Pages never guess: a command without an answer raises `ActionFailed` ("nobody knows"), not `ActionRefused`.
 
 - FastAPI + HTMX, bound exclusively to `127.0.0.1`.
 - No imports from `src/backtest/`.
 - No order submission directly from route handlers — delegate to `src/execution/orders/execution.py`.
 
-### `src/notifications/` (Feature 6.1 — not built)
+### `src/notifications/` (Telegram alerts)
 
-- Async Telegram via `httpx.AsyncClient`. Alert deduplication. Event routing.
-- NEVER block the event loop on notification delivery.
+- `telegram.py` sends from a thread of its own, so nothing that trades waits. `setup.py` is `python live.py telegram`.
+- Only `live.py` and `src/dashboard/` create a notifier. `src/execution/` knows `NotifierProtocol` and `src/core/alerts.py`, not this package.
+- May import only `src/core/` (`lint-imports`). Rules: `execution-live.md`, section 14.
 
 ---
 
@@ -382,7 +384,7 @@ src/data/          ← imported by backtest, execution
 src/gateway/       ← imported by execution, dashboard only
 src/execution/     ← imported by dashboard only
 src/backtest/      ← imported by nothing (invoked via research.py directly)
-src/notifications/ ← imported by execution, dashboard
+src/notifications/ ← imported by dashboard (and `live.py`)
 ```
 
 - No circular dependencies. No relative imports crossing module boundaries.

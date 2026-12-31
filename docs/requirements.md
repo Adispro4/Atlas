@@ -102,8 +102,8 @@ logging:
 
 notifications:
   telegram_bot_token_env_var: "TELEGRAM_BOT_TOKEN"
-  telegram_chat_id: ""
-  critical_events: [kill_switch_activation, strategy_disabled, tws_fatal_disconnect, reconciliation_failure, margin_breach]
+  telegram_chat_id: ""  # empty: TELEGRAM_CHAT_ID in .env
+  muted_events: []  # names of src/core/alerts.py
 
 shutdown:
   mode: "full"  # pause | full
@@ -344,10 +344,10 @@ Exception: CLI display functions in `src/cli/` and entry point pre-logging boots
 | ID | Summary |
 |----|---------|
 | NT-01 | Local: structured log + dashboard alert panel |
-| NT-02 | Remote: Telegram async HTTP client |
+| NT-02 | Remote: Telegram, sent from a thread of its own |
 | NT-03 | Critical event triggers (configurable list) |
 | NT-04 | Graceful degradation (never block trading) |
-| NT-05 | 60s cooldown deduplication |
+| NT-05 | More of the same event within 60 s are sent together, none is dropped |
 
 ### Shutdown (SD)
 | ID | Summary |
@@ -452,7 +452,7 @@ See `roadmap.md`.
 | `pydantic` | Schema validation |
 | `pytest` | Test harness |
 | `fastapi` + `uvicorn` | Dashboard |
-| `httpx` | Async HTTP (Telegram) |
+| `httpx` | HTTP (Telegram, API of `live.py`) |
 | `janus` | Dual sync/async queue (ibapi bridge) |
 | `pywin32` | Kill switch named pipe (Windows only, conditional) |
 | `pyyaml` | Config parsing |

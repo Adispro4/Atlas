@@ -492,6 +492,7 @@ class ShutdownManager:
             try:
                 await self._notifier.send_alert(
                     severity="INFO",
+                    event_type="shutdown",
                     message=(
                         f"System paused ({self._config.ibkr.trading_mode}): {len(transitioned)} strategies paused"
                     ),

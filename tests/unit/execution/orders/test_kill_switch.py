@@ -1539,33 +1539,77 @@ class TestIncidentWriters:
 class TestTelegramAlerting:
     """Tests for Telegram notification in _activate() Step 5."""
 
-    def test_notifier_called_with_correct_args(self) -> None:
-        """Notifier.send_alert called with CRITICAL severity and bypass_cooldown=True."""
+    @staticmethod
+    def _monitor_with_notifier(*, connected: bool = True) -> tuple[KillSwitchMonitor, Any, list[str]]:
+        """A monitor whose notifier and liquidation write down the order in which they are called."""
         from unittest.mock import AsyncMock, MagicMock
 
-        monitor, ks_event, _, _ = _make_monitor(initial_hwm=Decimal("100000"))
-        monitor._execution_manager._ledger = VirtualLedger()
+        monitor, _, _, _ = _make_monitor(initial_hwm=Decimal("100000"))
         monitor._last_valid_equity = Decimal("94000")
+        monitor._gateway.is_connected = connected
+        monitor._execution_manager.ledger = VirtualLedger()
 
-        from src.gateway.gateway import ConnectionState
-
-        monitor._gateway._connection_state = ConnectionState.CONNECTED
-        monitor._gateway.is_connected = True
-        monitor._gateway.request_emergency_global_cancel = AsyncMock()
-        monitor._execution_manager.liquidate_all = AsyncMock()
-
+        calls: list[str] = []
+        monitor._execution_manager.liquidate_all = AsyncMock(side_effect=lambda: calls.append("liquidate_all"))
         notifier = MagicMock()
-        notifier.send_alert = AsyncMock()
+        notifier.notify = MagicMock(side_effect=lambda *_args: calls.append("notify"))
+        notifier.send_alert = AsyncMock(side_effect=lambda **_kwargs: calls.append("send_alert"))
         monitor._notifier = notifier
+        return monitor, notifier, calls
+
+    def test_notifier_called_with_correct_args(self) -> None:
+        """One message before the liquidation, and one with its result after it."""
+        monitor, notifier, calls = self._monitor_with_notifier()
 
         with pytest.raises(SystemExit):
             asyncio.run(monitor._activate("telegram_test"))
 
+        assert calls == ["notify", "liquidate_all", "send_alert"]
+        severity, event, message = notifier.notify.call_args.args
+        assert (severity, event) == ("CRITICAL", "kill_switch")
+        assert "set by hand" in message
+        assert "closes all positions now" in message
+        assert "Highest equity 100000, last 94000." in message
         notifier.send_alert.assert_called_once()
-        call_kwargs = notifier.send_alert.call_args
-        assert call_kwargs.kwargs["severity"] == "CRITICAL"
-        assert call_kwargs.kwargs["bypass_cooldown"] is True
-        assert "KILL SWITCH ACTIVATED" in call_kwargs.kwargs["message"]
+        sent = notifier.send_alert.call_args.kwargs
+        assert (sent["severity"], sent["event_type"]) == ("CRITICAL", "kill_switch")
+        assert sent["message"].startswith("All positions are closed.")
+
+    def test_positions_still_open_are_named(self) -> None:
+        monitor, notifier, _ = self._monitor_with_notifier()
+        monitor._execution_manager.ledger.on_fill(
+            strategy_name="trend",
+            symbol="AAPL",
+            fill_qty=Decimal("10"),
+            fill_price=Decimal("150"),
+            perm_id=1,
+            timestamp=_ts(0),
+        )
+
+        with pytest.raises(SystemExit):
+            asyncio.run(monitor._activate("telegram_test"))
+
+        message = notifier.send_alert.call_args.kwargs["message"]
+        assert message.startswith("STILL OPEN: 10 AAPL (trend).")
+
+    def test_without_a_connection_it_says_that_nothing_is_closed(self) -> None:
+        monitor, notifier, calls = self._monitor_with_notifier(connected=False)
+
+        with pytest.raises(SystemExit):
+            asyncio.run(monitor._activate("telegram_test"))
+
+        assert "NOTHING IS CLOSED" in notifier.notify.call_args.args[2]
+        assert calls[0] == "notify"
+
+    def test_a_failing_first_alert_does_not_stop_the_protocol(self, caplog: Any) -> None:
+        monitor, notifier, calls = self._monitor_with_notifier()
+        notifier.notify.side_effect = RuntimeError("no network")
+
+        with pytest.raises(SystemExit):
+            asyncio.run(monitor._activate("telegram_test"))
+
+        assert calls == ["liquidate_all", "send_alert"]
+        assert "the first alert failed" in caplog.text
 
     def test_notifier_timeout_logs_warning(self, caplog: Any) -> None:
         """Notifier timeout in Step 5: WARNING logged, protocol continues to Step 6."""

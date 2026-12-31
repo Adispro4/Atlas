@@ -22,7 +22,6 @@ Tests cover:
 from __future__ import annotations
 
 import asyncio
-import contextlib
 import json
 import logging
 import os
@@ -32,7 +31,7 @@ from datetime import UTC, datetime
 from decimal import Decimal
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
-from unittest.mock import MagicMock
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 from pydantic import ValidationError as PydanticValidationError
@@ -1767,56 +1766,129 @@ class TestVerifyAfterAdoption:
 
 
 # ══════════════════════════════════════════════════════════════════════════════
-# async _notify() — Layer 5
+# _notify() — Layer 5
 # ══════════════════════════════════════════════════════════════════════════════
 
 
-class TestAsyncNotify:
-    """Tests for the async _notify() method."""
+class TestNotify:
+    """Tests for the _notify() method."""
 
     def test_with_notifier_sends(self, tmp_path: Path) -> None:
-        r, _, _, sp, _ = _make_reconciler(tmp_path)
+        r, _, _, _, _ = _make_reconciler(tmp_path)
+        notifier = MagicMock()
+        r._notifier = notifier
 
-        async def mock_send(msg: str, severity: str = "INFO") -> None:
-            mock_send.called_with = (msg, severity)
+        r._notify("crash_found", "test message")
 
-        mock_send.called_with = None  # type: ignore[attr-defined]
-        mock_notifier = MagicMock()
-        mock_notifier.send = mock_send
-        r._notifier = mock_notifier
+        notifier.notify.assert_called_once_with("CRITICAL", "crash_found", "test message")
 
-        asyncio.run(r._notify("test message", "CRITICAL"))
-        assert mock_send.called_with == ("test message", "CRITICAL")  # type: ignore[attr-defined]
-
-    def test_without_notifier_logs(
-        self,
-        tmp_path: Path,
-        caplog: pytest.LogCaptureFixture,
-    ) -> None:
+    def test_without_notifier_logs(self, tmp_path: Path, caplog: pytest.LogCaptureFixture) -> None:
         r, _, _, _, _ = _make_reconciler(tmp_path)
         r._notifier = None
 
         with caplog.at_level(logging.CRITICAL):
-            asyncio.run(r._notify("test msg", "CRITICAL"))
-        assert any("test msg" in rec.message for rec in caplog.records)
+            r._notify("crash_found", "test msg")
 
-    def test_delivery_failure_logged(
-        self,
-        tmp_path: Path,
-        caplog: pytest.LogCaptureFixture,
-    ) -> None:
+        assert any("test msg" in rec.message and rec.levelno == logging.CRITICAL for rec in caplog.records)
+
+    def test_delivery_failure_logged(self, tmp_path: Path, caplog: pytest.LogCaptureFixture) -> None:
         r, _, _, _, _ = _make_reconciler(tmp_path)
-
-        async def failing_send(msg: str, severity: str = "INFO") -> None:
-            raise ConnectionError("network down")
-
-        mock_notifier = MagicMock()
-        mock_notifier.send = failing_send
-        r._notifier = mock_notifier
+        notifier = MagicMock()
+        notifier.notify.side_effect = ConnectionError("network down")
+        r._notifier = notifier
 
         with caplog.at_level(logging.WARNING):
-            asyncio.run(r._notify("test", "WARNING"))
+            r._notify("unknown_order", "test")
+
         assert any("delivery failed" in rec.message for rec in caplog.records)
+
+
+class TestNotifyCallers:
+    """Each of the three callers of _notify() reports its own event."""
+
+    def test_a_crash_is_reported_as_crash_found(self, tmp_path: Path) -> None:
+        r, _, _, sp, _ = _make_reconciler(tmp_path)
+        r._notifier = notifier = MagicMock()
+        sp.previous_session = {
+            "session_dirty": 1,
+            "phase": "operational",
+            "pid": 999999,
+            "process_start_time": "2024-06-15T14:00:00",
+            "last_heartbeat_time": "2024-06-15T14:05:00",
+            "active_strategies": "[]",
+            "trading_mode": "paper",
+            "active_strategy_count": 0,
+        }
+
+        r._detect_previous_crash()
+
+        severity, event, message = notifier.notify.call_args.args
+        assert (severity, event) == ("CRITICAL", "crash_found")
+        assert "2024-06-15T14:05:00" in message
+
+    @pytest.mark.parametrize(("policy", "told"), [("halt_and_alert", True), ("auto_adopt", False)])
+    def test_an_unknown_order_is_reported_if_the_policy_halts(self, tmp_path: Path, policy: str, told: bool) -> None:
+        r, gw, _, _, _ = _make_reconciler(tmp_path, policy=policy)
+        _init_audit_db(tmp_path / "audit.sqlite")
+        r._notifier = notifier = MagicMock()
+
+        async def mock_request() -> None:
+            await r._consumer_queue.put(
+                {
+                    "type": "open_order",
+                    "timestamp": datetime.now(UTC),
+                    "order_id": 999,
+                    "contract": {"symbol": "TSLA"},
+                    "order": {},
+                    "order_state": {},
+                }
+            )
+            await r._consumer_queue.put(
+                {
+                    "type": "order_status",
+                    "timestamp": datetime.now(UTC),
+                    "order_id": 999,
+                    "perm_id": 888,
+                    "status": "Submitted",
+                    "filled": 0.0,
+                    "remaining": 50.0,
+                    "avg_fill_price": 0.0,
+                    "parent_id": 0,
+                    "last_fill_price": 0.0,
+                    "client_id": 1,
+                    "why_held": "",
+                    "mkt_cap_price": 0.0,
+                }
+            )
+            await r._consumer_queue.put({"type": "open_order_end", "timestamp": datetime.now(UTC)})
+
+        gw.request_open_orders = mock_request
+        asyncio.run(r._reconcile_orders())
+
+        if told:
+            severity, event, message = notifier.notify.call_args.args
+            assert (severity, event) == ("CRITICAL", "unknown_order")
+            assert "TSLA" in message
+            assert "888" in message
+        else:
+            notifier.notify.assert_not_called()
+
+    def test_a_refused_start_is_reported_as_start_failed(self, tmp_path: Path) -> None:
+        r, gw, _, _, _ = _make_reconciler(tmp_path, policy="halt_and_alert")
+        r._notifier = notifier = MagicMock()
+        gw.register_consumer = MagicMock()
+        gw.deregister_consumer = MagicMock()
+        difference = MagicMock(contract_identity=("AAPL", "STK", "SMART", "USD"))
+        r._reconcile_orders = AsyncMock(return_value=[])  # type: ignore[method-assign]
+        r._recover_downtime_fills = AsyncMock()  # type: ignore[method-assign]
+        r._detect_orphaned_universe_strategies = MagicMock(return_value=[])  # type: ignore[method-assign]
+        r._reconcile_positions = AsyncMock(return_value=[difference])  # type: ignore[method-assign]
+
+        assert asyncio.run(r.run()) == ReconciliationResult.FAILED
+
+        severity, event, message = notifier.notify.call_args.args
+        assert (severity, event) == ("CRITICAL", "start_failed")
+        assert message.startswith("1 positions differ from IBKR")
 
 
 # ══════════════════════════════════════════════════════════════════════════════
@@ -2280,69 +2352,6 @@ class TestRunStateErrorHandling:
             result = asyncio.run(r.run())
         assert result == ReconciliationResult.FAILED
         assert any("Failed to deregister" in rec.message for rec in caplog.records)
-
-
-class TestNotifySyncEdgeCases:
-    """Cover _notify_sync exception paths."""
-
-    def test_send_sync_failure_logs_warning(
-        self,
-        tmp_path: Path,
-        caplog: pytest.LogCaptureFixture,
-    ) -> None:
-        """Exception in send_sync → WARNING logged, no crash."""
-        r, _, _, _, _ = _make_reconciler(tmp_path)
-        mock_notifier = MagicMock()
-        mock_notifier.send_sync = MagicMock(side_effect=ConnectionError("network down"))
-        r._notifier = mock_notifier
-
-        with caplog.at_level(logging.WARNING):
-            r._notify_sync("test msg", "WARNING")
-        assert any("delivery failed" in rec.message for rec in caplog.records)
-
-
-class TestAsyncNotifyEdgeCases:
-    """Cover the send_sync branch and timeout branch in async _notify."""
-
-    def test_notify_uses_send_sync_when_no_async_send(self, tmp_path: Path) -> None:
-        """Notifier with send_sync but no send → uses send_sync."""
-        r, _, _, _, _ = _make_reconciler(tmp_path)
-        mock_notifier = MagicMock(spec=[])
-        mock_notifier.send_sync = MagicMock()
-        # Remove the 'send' attribute so hasattr(notifier, 'send') is False
-        del mock_notifier.send
-        r._notifier = mock_notifier
-
-        asyncio.run(r._notify("test", "WARNING"))
-        mock_notifier.send_sync.assert_called_once_with("test", severity="WARNING")
-
-    def test_notify_timeout_logs_warning(
-        self,
-        tmp_path: Path,
-        caplog: pytest.LogCaptureFixture,
-    ) -> None:
-        """Timeout in async _notify → WARNING logged."""
-        r, _, _, _, _ = _make_reconciler(tmp_path)
-
-        async def slow_send(msg: str, severity: str = "INFO") -> None:
-            await asyncio.sleep(30)  # Way past 10s timeout
-
-        mock_notifier = MagicMock()
-        mock_notifier.send = slow_send
-        r._notifier = mock_notifier
-
-        # Override the timeout to be very short for test speed
-        async def _run() -> None:
-            # Patch the wait_for timeout by calling _notify directly
-            # The 10s timeout in _notify will be too long for a test,
-            # so we test the timeout path by monkeypatching
-            with contextlib.suppress(TimeoutError):
-                await asyncio.wait_for(r._notify("test", "CRITICAL"), timeout=0.1)
-
-        with caplog.at_level(logging.WARNING):
-            asyncio.run(_run())
-        # The inner _notify may or may not have hit its own timeout
-        # depending on scheduling, but no exception should escape
 
 
 class TestLogPermIdDiagnosticInfoPath:

@@ -466,3 +466,43 @@ def test_remove_asks_the_process_only_about_what_it_runs(make: _Made) -> None:
 
     assert process.client.sent == ["remove trend"]  # type: ignore[attr-defined]
     assert removed == ["trend", "trend", "other"]
+
+
+_START = ("INFO", "Starting live system (mode=paper, host=127.0.0.1, port=7497)")
+_END = ("INFO", "The trading process ends")
+
+
+@pytest.mark.parametrize(
+    ("records", "vanished"),
+    [
+        ((), False),
+        ((_START,), True),
+        ((_START, ("INFO", "Live system running.")), True),
+        (((("INFO", "a long run whose start is out of sight")),), True),
+        ((_START, ("INFO", "Live system stopped"), _END), False),
+        ((_START, ("CRITICAL", "Refusing to start"), _END, ("WARNING", "Telegram alerts wait")), False),
+        ((_START, _END, _START, ("INFO", "Live system running.")), True),
+        ((_END, _START), True),
+        ((("WARNING", "w"), ("CRITICAL", "c")), False),  # a log level that leaves out the telling lines
+    ],
+)
+def test_vanished_is_a_run_that_did_not_say_that_it_ends(
+    make: _Made, account: Account, records: tuple[tuple[str, str], ...], vanished: bool
+) -> None:
+    when = datetime.now(UTC) - timedelta(hours=1)
+    _log(account, *records, when=when)
+
+    view = make().look()
+
+    assert (view.vanished, view.last_record) == (vanished, when if vanished else None)
+
+
+def test_a_running_or_halted_process_has_not_vanished(make: _Made, account: Account) -> None:
+    _log(account, _START)
+    process = make()
+    with trading_lock("paper"):
+        assert process.look(fresh=True).vanished is False
+
+    assert process.look(fresh=True).vanished is True
+    account.kill_switch_file.write_text("", encoding="utf-8")
+    assert process.look(fresh=True).vanished is False

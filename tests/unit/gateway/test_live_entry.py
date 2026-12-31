@@ -7,14 +7,24 @@ Validates: Req 13.1, 13.2, 13.3, 13.5, 13.7.
 from __future__ import annotations
 
 import logging
+from functools import partial
 from pathlib import Path
+from typing import TYPE_CHECKING
 from unittest.mock import MagicMock, patch
 
 import pytest
 from live import _build_parser, _check_kill_switch, _wait_for_previous, main
 
+from src.core.alerts import alert
+from src.core.config import NotificationsConfig
 from src.core.errors import ConfigurationError, IBKRConnectionError
 from src.core.run_window import trading_lock
+from src.notifications import AlertLogHandler, TelegramNotifier
+from tests.fake_telegram import FakeTelegram
+
+
+if TYPE_CHECKING:
+    from collections.abc import Iterator
 
 
 # -- Helpers ----------------------------------------------------------------
@@ -30,6 +40,7 @@ def _make_config() -> MagicMock:
     config.logging.level = "INFO"
     config.logging.rotate_max_mb = 50
     config.logging.retention_days = 90
+    config.notifications = NotificationsConfig()
     return config
 
 
@@ -252,6 +263,163 @@ class TestMain:
 
         assert exc_info.value.code == 1
         assert logging_.call_args.kwargs["name"] == "live_paper"
+        mock_run.assert_not_called()
+
+
+# == Alerts ===================================================================
+
+
+class TestAlertsOfAStart:
+    """What ``main()`` reports when trading does not start, and that the notifier is always closed."""
+
+    @pytest.fixture
+    def bot(self, monkeypatch: pytest.MonkeyPatch) -> Iterator[FakeTelegram]:
+        """A fake Telegram that ``main()`` sends to."""
+        server = FakeTelegram()
+        monkeypatch.setenv("TELEGRAM_BOT_TOKEN", "123:token")
+        monkeypatch.setenv("TELEGRAM_CHAT_ID", "42")
+        monkeypatch.setattr("src.notifications.telegram.TelegramNotifier", partial(TelegramNotifier, url=server.url))
+        yield server
+        server.close()
+
+    @pytest.fixture
+    def closed(self, monkeypatch: pytest.MonkeyPatch) -> list[bool]:
+        calls: list[bool] = []
+        real = TelegramNotifier.close
+
+        def close(notifier: TelegramNotifier, seconds: float = 10.0) -> None:
+            calls.append(True)
+            real(notifier, seconds)
+
+        monkeypatch.setattr(TelegramNotifier, "close", close)
+        return calls
+
+    @pytest.fixture(autouse=True)
+    def _no_handler_left(self) -> Iterator[None]:
+        before = list(logging.getLogger().handlers)
+        yield
+        for handler in list(logging.getLogger().handlers):
+            if isinstance(handler, AlertLogHandler) and handler not in before:
+                logging.getLogger().removeHandler(handler)
+
+    @staticmethod
+    def _main(**patches: object) -> None:
+        """Run ``main()`` with a paper config, without TWS and without the files of an account."""
+        with (
+            patch("sys.argv", ["live"]),
+            patch("live.resolve_config_path", return_value=Path("config.yaml")),
+            patch("live.load_and_validate_config", return_value=_make_config()),
+            patch("live.configure_logging"),
+            patch("live._check_kill_switch", **patches.get("kill_switch", {})),
+            patch("src.execution.account_files.AccountFiles") as files,
+            patch("live.asyncio.run", **patches.get("run", {})),
+        ):
+            files.return_value.claim.side_effect = patches.get("claim")
+            main()
+
+    def test_the_kill_switch_file(
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        bot: FakeTelegram,
+        closed: list[bool],
+    ) -> None:
+        monkeypatch.chdir(tmp_path)
+        (tmp_path / "data").mkdir()
+        (tmp_path / "data" / "KILLSWITCH_PAPER").touch()
+
+        with pytest.raises(SystemExit) as exc_info:
+            self._main(kill_switch={"side_effect": _check_kill_switch})
+
+        assert exc_info.value.code == 1
+        [text] = bot.texts
+        assert text.startswith("PAPER: Trading did not start\nKill switch lockfile found:")
+        assert closed == [True]
+
+    def test_tws_does_not_answer(self, bot: FakeTelegram, closed: list[bool]) -> None:
+        with pytest.raises(SystemExit):
+            self._main(run={"side_effect": IBKRConnectionError("refused")})
+
+        [text] = bot.texts
+        assert text.startswith("PAPER: Trading did not start\nTrading did not start: TWS does not answer at 127.0.0.1")
+        assert closed == [True]
+
+    def test_the_files_of_the_account_are_taken(self, bot: FakeTelegram, closed: list[bool]) -> None:
+        with pytest.raises(SystemExit):
+            self._main(claim=ConfigurationError("Another process already uses paper trading"))
+
+        assert bot.texts == [
+            "PAPER: Trading did not start\nRefusing to start: Another process already uses paper trading"
+        ]
+        assert closed == [True]
+
+    def test_an_error_without_a_grave_line_is_named(self, bot: FakeTelegram, closed: list[bool]) -> None:
+        with pytest.raises(OSError, match="disk"):
+            self._main(claim=OSError("disk"))
+
+        assert bot.texts == ["PAPER: Trading did not start\nOSError. See the log."]
+        assert closed == [True]
+
+    @pytest.mark.parametrize("end", [None, KeyboardInterrupt(), SystemExit(0), SystemExit(None)])
+    def test_an_orderly_end_sends_nothing(
+        self, bot: FakeTelegram, closed: list[bool], end: BaseException | None
+    ) -> None:
+        if end is None:
+            self._main()
+        else:
+            with pytest.raises(type(end)):
+                self._main(run={"side_effect": end})
+
+        assert bot.calls == []
+        assert closed == [True]
+
+    @pytest.mark.parametrize("told", ["kill_switch", "start_failed", "trading_ended", "shutdown"])
+    def test_no_second_message_after_one_that_says_it(self, bot: FakeTelegram, closed: list[bool], told: str) -> None:
+        def end_after_the_report(_coroutine: object) -> None:
+            logging.getLogger("atlas").critical("Already said.", extra=alert(told))  # type: ignore[arg-type]
+            raise SystemExit(1)
+
+        with pytest.raises(SystemExit):
+            self._main(run={"side_effect": end_after_the_report})
+
+        [text] = bot.texts
+        assert text.endswith("\nAlready said.")
+        assert closed == [True]
+
+    @pytest.mark.parametrize("missing", ["TELEGRAM_BOT_TOKEN", "TELEGRAM_CHAT_ID"])
+    def test_without_a_bot_nothing_is_created(
+        self, monkeypatch: pytest.MonkeyPatch, bot: FakeTelegram, missing: str
+    ) -> None:
+        monkeypatch.setenv(missing, "")
+        before = list(logging.getLogger().handlers)
+
+        with pytest.raises(SystemExit):
+            self._main(run={"side_effect": IBKRConnectionError("refused")})
+
+        assert logging.getLogger().handlers == before
+        assert bot.calls == []
+
+
+class TestTelegramCommand:
+    def test_it_only_sets_up_and_starts_nothing(self) -> None:
+        config = _make_config()
+        with (
+            patch("sys.argv", ["live", "telegram", "--config", "other.yaml"]),
+            patch("live.resolve_config_path", return_value=Path("other.yaml")) as resolve,
+            patch("live.load_and_validate_config", return_value=config),
+            patch("live.configure_logging") as logging_,
+            patch("live.set_up_telegram", return_value=1) as set_up,
+            patch("live.create_notifier") as create,
+            patch("live.asyncio.run") as mock_run,
+            pytest.raises(SystemExit) as exc_info,
+        ):
+            main()
+
+        assert exc_info.value.code == 1
+        resolve.assert_called_once_with("other.yaml")
+        set_up.assert_called_once_with(config.notifications, "PAPER")
+        assert logging_.call_args.kwargs["name"] == "live_paper_command"
+        create.assert_not_called()
         mock_run.assert_not_called()
 
 

@@ -9,6 +9,7 @@ from typing import Any
 import pytest
 import time_machine
 
+from src.execution.state import connection
 from src.execution.state.connection import ConnectionWatch
 
 
@@ -130,3 +131,142 @@ def test_run_follows_events_until_cancelled() -> None:
 
     asyncio.run(body())
     assert gateway.consumers == {}
+
+
+# ── Reporting a loss to the operator ─────────────────────────────────────
+
+
+class _Notifier:
+    def __init__(self) -> None:
+        self.sent: list[tuple[str, str, str]] = []
+
+    def notify(self, severity: str, event: str, message: str, strategy: str | None = None) -> None:
+        self.sent.append((severity, event, message))
+
+
+async def _until(condition: Any) -> None:
+    async with asyncio.timeout(5):
+        while not condition():
+            await asyncio.sleep(0.01)
+
+
+def _run_watch(gateway: _Gateway, notifier: _Notifier | None, body: Any) -> None:
+    """Run the watch beside *body*, which gets the watch and the queue of its events."""
+
+    async def both() -> None:
+        watch = ConnectionWatch(gateway, notifier)  # type: ignore[arg-type]
+        task = asyncio.create_task(watch.run())
+        await _until(lambda: gateway.consumers)
+        queue, _ = gateway.consumers["connection_status"]
+        try:
+            await body(watch, queue)
+            assert not task.done()
+        finally:
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+
+    asyncio.run(both())
+
+
+def test_the_time_to_report_is_three_minutes() -> None:
+    assert timedelta(minutes=3) == connection._REPORT_AFTER
+
+
+def test_a_short_loss_is_not_reported(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(connection, "_REPORT_AFTER", timedelta(seconds=0.3))
+    notifier = _Notifier()
+
+    async def body(watch: ConnectionWatch, queue: asyncio.Queue[dict[str, Any]]) -> None:
+        queue.put_nowait(_error(1100))
+        await asyncio.sleep(0.05)
+        queue.put_nowait(_error(1102))
+        await asyncio.sleep(0.5)
+
+    _run_watch(_Gateway(), notifier, body)
+
+    assert notifier.sent == []
+
+
+@pytest.mark.parametrize(
+    ("tws_is_up", "words"),
+    [
+        (True, "TWS has lost its own connection to IBKR, since {since} UTC."),
+        (False, "Since {since} UTC there is no connection to TWS."),
+    ],
+)
+def test_a_long_loss_and_its_return_are_reported_once(
+    monkeypatch: pytest.MonkeyPatch, tws_is_up: bool, words: str
+) -> None:
+    monkeypatch.setattr(connection, "_REPORT_AFTER", timedelta(seconds=0.1))
+    notifier, gateway = _Notifier(), _Gateway()
+    lost: list[datetime] = []
+
+    async def body(watch: ConnectionWatch, queue: asyncio.Queue[dict[str, Any]]) -> None:
+        if tws_is_up:
+            queue.put_nowait(_error(1100))
+        else:
+            gateway.is_connected = False
+            queue.put_nowait({"type": "connection_closed"})
+        await _until(lambda: notifier.sent)
+        lost.append(watch.status().since)
+        queue.put_nowait(_error(2110) if tws_is_up else {"type": "heartbeat_timeout"})
+        await asyncio.sleep(0.3)  # still lost, so nothing is said again
+        assert len(notifier.sent) == 1
+        gateway.is_connected = True
+        queue.put_nowait({"type": "reconnection_complete"})
+        await _until(lambda: len(notifier.sent) == 2)
+        queue.put_nowait({"type": "reconnection_complete"})
+        await asyncio.sleep(0.2)
+
+    _run_watch(gateway, notifier, body)
+
+    assert notifier.sent == [
+        ("CRITICAL", "connection_lost", words.format(since=f"{lost[0]:%H:%M}")),
+        ("INFO", "connection_back", "It was lost for 0 minutes."),
+    ]
+
+
+def test_the_return_says_for_how_many_minutes(monkeypatch: pytest.MonkeyPatch) -> None:
+    notifier = _Notifier()
+    with time_machine.travel(_START, tick=False) as clock:
+        watch = ConnectionWatch(_Gateway(), notifier)  # type: ignore[arg-type]
+        watch.handle(_error(1100))
+        clock.move_to(_START + 3 * _MINUTE - timedelta(seconds=1))
+        watch._report()
+        assert notifier.sent == []
+        clock.move_to(_START + 3 * _MINUTE)
+        watch._report()
+        clock.move_to(_START + 17 * _MINUTE)
+        watch.handle(_error(1101))
+        watch._report()
+        watch._report()
+
+    assert [event for _, event, _ in notifier.sent] == ["connection_lost", "connection_back"]
+    assert notifier.sent[1][2] == "It was lost for 17 minutes."
+
+
+def test_a_loss_from_the_start_is_reported_without_any_event(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(connection, "_REPORT_AFTER", timedelta(seconds=0.1))
+    notifier = _Notifier()
+
+    async def body(watch: ConnectionWatch, queue: asyncio.Queue[dict[str, Any]]) -> None:
+        await _until(lambda: notifier.sent)
+
+    _run_watch(_Gateway(connected=False), notifier, body)
+
+    assert [event for _, event, _ in notifier.sent] == ["connection_lost"]
+
+
+def test_without_a_notifier_a_long_loss_changes_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(connection, "_REPORT_AFTER", timedelta(seconds=0.05))
+
+    async def body(watch: ConnectionWatch, queue: asyncio.Queue[dict[str, Any]]) -> None:
+        queue.put_nowait(_error(1100))
+        await asyncio.sleep(0.2)
+        assert not watch.status().connected
+        queue.put_nowait(_error(1102))
+        await asyncio.sleep(0.05)
+        assert watch.status().connected
+
+    _run_watch(_Gateway(), None, body)

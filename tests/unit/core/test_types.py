@@ -23,18 +23,20 @@ class TestTypeAliasesExist:
 
 
 class TestAllExports:
-    """Verify __all__ contains exactly the four names in sorted order."""
+    """Verify __all__ contains exactly the expected names in sorted order."""
 
     def test_all_contains_exactly_four_names(self) -> None:
-        assert len(types_module.__all__) == 8
+        assert len(types_module.__all__) == 10
 
     def test_all_contains_expected_names(self) -> None:
         expected = [
+            "AlertEvent",
             "NotifierProtocol",
             "OrderId",
             "OrderIdDispenserProtocol",
             "PermId",
             "RateLimiterProtocol",
+            "Severity",
             "StrategyName",
             "SymbolPriceProvider",
             "TickerId",

@@ -604,10 +604,10 @@ class TestRankingCycleUnit:
         notifier = MagicMock()
         _run_cycle(entries, summaries={}, notifier=notifier)
 
-        notifier.send_alert.assert_called_once()
-        call_args = notifier.send_alert.call_args
-        assert "orphan" in call_args[0][0]
-        assert call_args[1]["severity"] == "critical"
+        notifier.notify.assert_called_once()
+        severity, event, text, strategy = notifier.notify.call_args.args
+        assert (severity, event, strategy) == ("CRITICAL", "strategy_skipped", "orphan")
+        assert "'orphan' has no weight" in text
 
     def test_tier1_price_unavailable_skipped(self) -> None:
         """last_price=0.0 -> signal skipped as price_unavailable (Req 4.9)."""

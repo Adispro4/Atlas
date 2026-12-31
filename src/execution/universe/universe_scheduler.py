@@ -27,6 +27,7 @@ from zoneinfo import ZoneInfo
 import numpy as np
 from pydantic import ValidationError as _PydanticValidationError
 
+from src.core.alerts import alert
 from src.core.bar_checks import BarFinding, describe, scale_change, usable_bars
 from src.core.const import EXTRA_BARS
 from src.core.errors import ConfigurationError, IBKRConnectionError, IBKRError, PrecisionError, StateTransitionError
@@ -1392,7 +1393,7 @@ class UniverseRebalanceScheduler:
                     strategy.name,
                     len(delta_orders) - sent,
                     len(delta_orders),
-                    extra=_DOMAIN,
+                    extra=_DOMAIN | alert("rebalance_skipped", strategy.name),
                 )
                 self._record_unsent(strategy, delta_orders[sent:], "the deadline for orders has passed")
                 break
@@ -1420,7 +1421,7 @@ class UniverseRebalanceScheduler:
                     strategy.name,
                     delta.symbol,
                     exc_info=True,
-                    extra=_DOMAIN,
+                    extra=_DOMAIN | alert("rebalance_skipped", strategy.name),
                 )
                 break
             accepted += result.status in _ACCEPTED

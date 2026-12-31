@@ -114,16 +114,10 @@ logging:
   retention_days: 90
   rotate_max_mb: 50
 
-# Alerting & notifications (NT-01 through NT-05)
+# Alerts by Telegram. The token of the bot and the chat ID stand in .env, as TELEGRAM_BOT_TOKEN and
+# TELEGRAM_CHAT_ID. Without them nothing is sent. "python live.py telegram" helps to set them up.
 notifications:
-  telegram_bot_token_env_var: "TELEGRAM_BOT_TOKEN"
-  telegram_chat_id: ""
-  critical_events:
-    - kill_switch_activation
-    - strategy_disabled
-    - tws_fatal_disconnect
-    - reconciliation_failure
-    - margin_breach
+  muted_events: []                            # such as [connection_back]. All names: src/core/alerts.py
 
 # Graceful shutdown (SD-01 through SD-05)
 shutdown:

@@ -13,6 +13,9 @@ from decimal import Decimal
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock
 
+import pytest
+
+from src.core.alerts import alert_of
 from src.core.markets import US
 from src.execution.universe.universe_scheduler import (
     UniverseRebalanceScheduler,
@@ -656,3 +659,18 @@ class TestUniverseSchedulerRanking:
         assert entries[0].target_weight == 0.5
         assert entries[0].is_exit is False
         assert entries[0].quantity == 5.0
+
+
+@pytest.mark.parametrize("case", ["deadline", "error"])
+def test_a_rebalance_that_is_not_finished_is_reported(caplog: pytest.LogCaptureFixture, case: str) -> None:
+    sched = _make_scheduler()
+    sched._schedule = MagicMock()
+    sched._schedule.is_past_deadline.return_value = case == "deadline"
+    sched._submit_delta = AsyncMock(side_effect=RuntimeError("a fault"))  # type: ignore[method-assign]
+
+    asyncio.run(
+        sched._submit_rebalance_orders(_make_strat(), [_make_delta(action="SELL")], {}, MagicMock(), asyncio.Event())
+    )
+
+    found = [alert_of(record) for record in caplog.records]
+    assert [item for item in found if item is not None] == [("rebalance_skipped", "test", None)]

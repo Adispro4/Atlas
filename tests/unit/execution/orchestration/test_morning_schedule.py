@@ -11,6 +11,7 @@ import time_machine
 from hypothesis import given
 from hypothesis import strategies as st
 
+from src.core.alerts import alert_of
 from src.core.config import ExecutionConfig
 from src.core.errors import IBKRError
 from src.core.markets import US
@@ -221,3 +222,39 @@ def test_the_upcoming_run_skips_a_holiday_once_ibkr_has_said_so() -> None:
         assert schedule.upcoming_run(now) == holiday, "nothing is known yet"
         asyncio.run(schedule.refresh())
         assert schedule.upcoming_run(now) == _new_york(4, 9, month=1, year=2027)
+
+
+def _alerted(caplog: pytest.LogCaptureFixture) -> list[str]:
+    return [found[0] for record in caplog.records if (found := alert_of(record)) is not None]
+
+
+@pytest.mark.parametrize(
+    ("now", "told"),
+    [
+        ("2026-12-29T14:20:00Z", ["strategy_skipped"]),  # the market is open, so the run could have been made
+        ("2026-12-29T22:00:00Z", []),  # the session is over
+    ],
+)
+def test_a_missed_run_is_reported_while_the_market_is_open(
+    caplog: pytest.LogCaptureFixture, now: str, told: list[str]
+) -> None:
+    schedule = _schedule()
+    with time_machine.travel(now, tick=False):
+        asyncio.run(schedule.refresh())
+        schedule._report_missed(date(2026, 12, 29))
+
+    assert _alerted(caplog) == told
+
+
+def test_no_calendar_until_the_deadline_is_reported(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    monkeypatch.setattr(schedule_module, "RETRY_SECONDS", 0.01)
+    schedule = _schedule()
+    schedule._requests.failures = 10**6  # type: ignore[attr-defined]
+    schedule.can_retry = lambda: False  # type: ignore[method-assign]
+
+    with time_machine.travel("2026-12-29T14:00:00Z", tick=False):
+        assert asyncio.run(schedule._refreshed(asyncio.Event())) is False
+
+    assert _alerted(caplog) == ["strategy_skipped"]

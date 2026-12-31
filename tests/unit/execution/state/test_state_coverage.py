@@ -31,12 +31,13 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
+from src.core.alerts import alert_of
 from src.core.config import SystemConfig
 from src.core.context import LiveContext
 from src.core.errors import StateCorruptionError, StateError
 from src.core.request_ids import RequestIdDispenser
 from src.execution.orders.execution import VirtualLedger, VirtualPosition
-from src.execution.state.state import StatePersistence
+from src.execution.state.state import SHUTDOWN_PAUSE_REASON, StatePersistence
 
 
 # ── Shared helpers ────────────────────────────────────────────────────────────
@@ -747,3 +748,104 @@ class TestAuditTransitionWriteFailure:
             assert sp.get_state("test_strat") == "validated"
         finally:
             asyncio.run(_close_sp(sp))
+
+
+# ═══════════════════════════════════════════════════════════════════════════════
+# What the operator is told
+# ═══════════════════════════════════════════════════════════════════════════════
+
+
+def _alerted(caplog: pytest.LogCaptureFixture) -> list[tuple[str, str | None]]:
+    return [(found[0], found[1]) for record in caplog.records if (found := alert_of(record)) is not None]
+
+
+@pytest.mark.parametrize(
+    ("state", "runs", "told"),
+    [
+        ("paused", True, "strategy_paused"),
+        ("disabled", False, "strategy_not_started"),
+        ("isolated", False, "strategy_not_started"),
+    ],
+)
+def test_a_strategy_that_stays_stopped_at_a_start_is_reported(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture, state: str, runs: bool, told: str
+) -> None:
+    async def _run() -> None:
+        async with StatePersistence(_make_context(tmp_path), VirtualLedger()) as sp:
+            assert sp.activate_strategy("trend") is True
+            sp.transition_state("trend", state, reason="drift")
+            caplog.clear()
+
+            assert sp.activate_strategy("trend") is runs
+
+    asyncio.run(_run())
+
+    assert _alerted(caplog) == [(told, "trend")]
+
+
+def test_a_start_after_a_normal_shutdown_is_not_reported(tmp_path: Path, caplog: pytest.LogCaptureFixture) -> None:
+    async def _run() -> None:
+        async with StatePersistence(_make_context(tmp_path), VirtualLedger()) as sp:
+            sp.activate_strategy("trend")
+            sp.transition_state("trend", "paused", reason=SHUTDOWN_PAUSE_REASON)
+
+            assert sp.activate_strategy("trend") is True
+
+    asyncio.run(_run())
+
+    assert _alerted(caplog) == []
+
+
+def test_a_fill_that_cannot_be_saved_is_reported(tmp_path: Path, caplog: pytest.LogCaptureFixture) -> None:
+    async def _run() -> None:
+        async with StatePersistence(_make_context(tmp_path), VirtualLedger()) as sp:
+            sp._check_conn().execute("DROP TABLE strategy_trades")
+
+            sp.persist_fill(
+                _sample_position(),
+                trade_time=datetime.now(UTC),
+                side="BUY",
+                fill_qty=Decimal(1),
+                fill_price=Decimal(150),
+                perm_id=1,
+            )
+
+    asyncio.run(_run())
+
+    assert _alerted(caplog) == [("records_failed", "test_strat")]
+
+
+def test_a_heartbeat_that_keeps_failing_is_reported(tmp_path: Path, caplog: pytest.LogCaptureFixture) -> None:
+    async def _run() -> None:
+        async with StatePersistence(_make_context(tmp_path, heartbeat_interval_sec=30), VirtualLedger()) as sp:
+
+            def failing() -> None:
+                raise sqlite3.OperationalError("disk failure")
+
+            sp._heartbeat_batch_persist = failing  # type: ignore[method-assign]
+            object.__setattr__(sp._config.storage, "heartbeat_interval_sec", 0.01)
+            task = asyncio.create_task(sp._heartbeat_loop())
+            async with asyncio.timeout(5):
+                while not _alerted(caplog):
+                    await asyncio.sleep(0.01)
+            task.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await task
+            object.__setattr__(sp._config.storage, "heartbeat_interval_sec", 30)
+
+    asyncio.run(_run())
+
+    assert set(_alerted(caplog)) == {("records_failed", None)}
+
+
+def test_a_damaged_database_is_reported(tmp_path: Path) -> None:
+    notifier = MagicMock()
+    context = _make_context(tmp_path, notifier=notifier)
+    (tmp_path / "live_state.sqlite").write_bytes(b"CORRUPT " * 100)
+
+    with pytest.raises(StateCorruptionError):
+        asyncio.run(StatePersistence(context, VirtualLedger()).__aenter__())
+
+    severity, event, message = notifier.notify.call_args.args
+    assert (severity, event) == ("CRITICAL", "records_failed")
+    assert "integrity check failed" in message

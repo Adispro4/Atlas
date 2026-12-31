@@ -1437,7 +1437,9 @@ class DriftMonitor:
                 try:
                     await self._notifier.send_alert(
                         severity="CRITICAL",
-                        message=f"Drift flatten triggered for strategy '{strategy_name}': {reason}",
+                        event_type="drift",
+                        message=f"All positions of '{strategy_name}' are being closed: {reason}",
+                        strategy_name=strategy_name,
                     )
                 except Exception:
                     logger.error(

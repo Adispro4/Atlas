@@ -13,6 +13,7 @@ import contextlib
 import logging
 from typing import TYPE_CHECKING
 
+from src.core.alerts import alert
 from src.core.bar_checks import describe, usable_bars
 from src.core.const import EXTRA_BARS
 from src.core.errors import IBKRError
@@ -109,7 +110,7 @@ class DailyRunner:
                 "Strategies in %s no longer run until the next start. Their stops and targets stay at IBKR.",
                 schedule.market.city,
                 exc_info=True,
-                extra=_DOMAIN,
+                extra=_DOMAIN | alert("strategy_skipped"),
             )
 
     async def _run_market(

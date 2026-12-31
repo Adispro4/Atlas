@@ -16,6 +16,8 @@ Sequence:
   6. Claim the files, port and client ID of the account -- exit(1) if another process has them.
   7. Register SIGINT/SIGTERM handlers for graceful shutdown.
   8. Create LiveContext, IBKRGateway, run via asyncio.run().
+
+``python live.py telegram`` helps to set up the alerts, and starts nothing.
 """
 
 from __future__ import annotations
@@ -31,16 +33,21 @@ from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from src.core.alerts import alert
 from src.core.config import SystemConfig, load_and_validate_config, resolve_config_path
 from src.core.const import FIRST_LIVE_REQUEST_ID, KILL_SWITCH_DIR
 from src.core.errors import ConfigurationError, IBKRConnectionError
 from src.core.logging import configure_logging
 from src.core.markets import MARKETS, US, Market, first_to_open
+from src.notifications import AlertLogHandler, create_notifier
+from src.notifications.setup import set_up_telegram
 
 
 if TYPE_CHECKING:
+    from src.core.types import NotifierProtocol
     from src.execution.orchestration.release_loader import LoadedReleases
     from src.execution.orders.execution import VirtualLedger
+    from src.notifications import TelegramNotifier
 
 
 logger = logging.getLogger(__name__)
@@ -76,6 +83,7 @@ def _build_parser() -> argparse.ArgumentParser:
       - ``reduce``: send a reduce command to the running API server.
       - ``resume``: let a strategy trade again.
       - ``price``: list or enter prices that IBKR did not report.
+      - ``telegram``: set up the alerts by Telegram, or send a test message.
     """
     parser = argparse.ArgumentParser(
         prog="live",
@@ -126,6 +134,11 @@ def _build_parser() -> argparse.ArgumentParser:
     price_parser.add_argument("--trade", type=int, default=None, help="Number of the trade")
     price_parser.add_argument("--price", type=_number, default=None, help="Its price. Zero for shares from a split")
     price_parser.add_argument("--config", type=str, default=None, dest="config_override", help="Config path override")
+
+    telegram_parser = subparsers.add_parser("telegram", help="Set up the alerts by Telegram, or send a test message")
+    telegram_parser.add_argument(
+        "--config", type=str, default=None, dest="config_override", help="Config path override"
+    )
 
     return parser
 
@@ -292,7 +305,7 @@ async def _run_cli_command(config: SystemConfig, command: str, args: argparse.Na
     return 1
 
 
-async def _run_gateway(config: SystemConfig, config_path: Path) -> None:  # noqa: PLR0912, PLR0915 — boot sequence grows with each feature phase
+async def _run_gateway(config: SystemConfig, config_path: Path, notifier: NotifierProtocol | None = None) -> None:  # noqa: PLR0912, PLR0915 — boot sequence grows with each feature phase
     """Create LiveContext + IBKRGateway and run the async lifecycle.
 
     This is the coroutine passed to asyncio.run(). Feature 5.x will
@@ -330,6 +343,7 @@ async def _run_gateway(config: SystemConfig, config_path: Path) -> None:  # noqa
     from src.execution.orchestration.release_loader import load_releases
     from src.execution.orchestration.run_window import hold_run_windows
     from src.execution.orchestration.schedule import MorningSchedule
+    from src.execution.orchestration.summaries import Summaries
     from src.execution.orchestration.turns import MorningTurns
     from src.execution.orders.broker_events import BrokerEventProcessor
     from src.execution.orders.execution import ExecutionManager, VirtualLedger
@@ -394,6 +408,7 @@ async def _run_gateway(config: SystemConfig, config_path: Path) -> None:  # noqa
         rate_limiter=rate_limiter,
         state_db_path=Path(config.storage.live_state_db).resolve(),
         audit_db_path=Path(config.storage.audit_db).resolve(),
+        notifier=notifier,
     )
 
     gateway = IBKRGateway(context, rate_limiter=rate_limiter)
@@ -407,7 +422,7 @@ async def _run_gateway(config: SystemConfig, config_path: Path) -> None:  # noqa
         # starts before reconciliation and ends after teardown.
         connection_events: asyncio.Queue[dict[str, Any]] = asyncio.Queue()
         gateway.register_consumer("connection_watch", connection_events, frozenset({"tws_fatal_disconnect"}))
-        connection = ConnectionWatch(gateway)
+        connection = ConnectionWatch(gateway, context.notifier)
         connection_task = asyncio.create_task(connection.run(), name="connection_status")
         broker_events_task = asyncio.create_task(gateway.run_dispatcher(), name="gateway_dispatcher")
 
@@ -535,6 +550,7 @@ async def _run_gateway(config: SystemConfig, config_path: Path) -> None:  # noqa
                 kill_switch_event=kill_switch_event,
                 apply_broker_events=order_events.drain,
                 outside_changes=outside_changes,
+                notifier=context.notifier,
             )
             recon_result = await reconciler.run()
             if recon_result == ReconciliationResult.FAILED:
@@ -555,7 +571,7 @@ async def _run_gateway(config: SystemConfig, config_path: Path) -> None:  # noqa
 
             # Orders outside trading hours are refused, so the hours must be known from the start.
             markets = _markets_in_use(config, releases, ledger)
-            schedules = {
+            schedules: dict[str, MorningSchedule] = {
                 market.name: MorningSchedule(requests, trading_hours, config.execution, rates, market)
                 for market in markets
             }
@@ -825,6 +841,19 @@ async def _run_gateway(config: SystemConfig, config_path: Path) -> None:  # noqa
                     tg.create_task(rates.run(shutdown_event, kill_switch_event))
                     tg.create_task(hold_run_windows(config, releases.markets, shutdown_event, kill_switch_event))
 
+                    if context.notifier is not None:
+                        summaries = Summaries(
+                            schedules=schedules,
+                            releases=releases.trading,
+                            market_of=config.execution.market_of,
+                            audit_db=Path(config.storage.audit_db).resolve(),
+                            state_db=db_path,
+                            base_currency=base_currency,
+                            high_water_mark=lambda: kill_switch_monitor.high_water_mark,
+                            notifier=context.notifier,
+                        )
+                        tg.create_task(summaries.run(shutdown_event, kill_switch_event))
+
                     # Feature 9.2: API server + position monitor
                     api_task = tg.create_task(api_server.serve())  # noqa: F841
                     if position_monitor is not None and config.monitoring.position_monitor_enabled:
@@ -896,7 +925,8 @@ async def _run_gateway(config: SystemConfig, config_path: Path) -> None:  # noqa
                         "Unhandled TaskGroup exception: %s",
                         exc,
                         exc_info=exc,
-                        extra=_DOMAIN,
+                        extra=_DOMAIN
+                        | alert("trading_ended", text=f"A part of Atlas failed: {exc or type(exc).__name__}"),
                     )
 
             remove_token(db_path)
@@ -963,7 +993,7 @@ def _in_views(amount: Decimal, currency: str, pound_in_dollars: Decimal) -> dict
     return {"GBP": pounds, "USD": amount if currency == "USD" else amount * pound_in_dollars}
 
 
-def main() -> None:
+def main() -> None:  # noqa: PLR0912 — one branch per command
     """Entry point: parse args, validate config, dispatch gateway lifecycle."""
     parser = _build_parser()
     args = parser.parse_args()
@@ -1011,6 +1041,36 @@ def main() -> None:
     if args.command == "resume":
         sys.exit(_resume_strategy(config, args.strategy, cause_solved=args.cause_solved))
 
+    label = mode.replace("_", " ").upper()
+    if args.command == "telegram":
+        sys.exit(set_up_telegram(config.notifications, label))
+
+    notifier = create_notifier(config.notifications, label)
+    alerts = None if notifier is None else AlertLogHandler(notifier)
+    if alerts is not None:
+        logging.getLogger().addHandler(alerts)
+    try:
+        _trade(config, config_path, notifier)
+    except BaseException as exc:
+        orderly = isinstance(exc, KeyboardInterrupt) or (isinstance(exc, SystemExit) and not exc.code)
+        if notifier is not None and alerts is not None and not orderly:
+            _tell_failed_start(notifier, alerts, exc)
+        raise
+    finally:
+        logger.info("The trading process ends", extra=_DOMAIN)
+        if notifier is not None:
+            notifier.close()
+
+
+def _tell_failed_start(notifier: TelegramNotifier, alerts: AlertLogHandler, exc: BaseException) -> None:
+    """Report a failed start. A failure after the start has been reported where it happened."""
+    if notifier.was_told("kill_switch", "start_failed", "trading_ended", "shutdown"):
+        return
+    notifier.notify("CRITICAL", "start_failed", alerts.last_reasons or f"{type(exc).__name__}. See the log.")
+
+
+def _trade(config: SystemConfig, config_path: Path, notifier: NotifierProtocol | None) -> None:
+    """Claim the files of the account and trade until the end."""
     # Check kill switch lockfile for gateway mode (Req 13.3)
     _check_kill_switch(config)
 
@@ -1036,15 +1096,15 @@ def main() -> None:
         extra=_DOMAIN,
     )
     try:
-        _run_until_stopped(config, config_path)
+        _run_until_stopped(config, config_path, notifier)
     finally:
         account_files.release()
 
 
-def _run_until_stopped(config: SystemConfig, config_path: Path) -> None:
+def _run_until_stopped(config: SystemConfig, config_path: Path, notifier: NotifierProtocol | None) -> None:
     """Run the gateway lifecycle, and say in the log why it failed if it does."""
     try:
-        asyncio.run(_run_gateway(config, config_path))
+        asyncio.run(_run_gateway(config, config_path, notifier))
     except IBKRConnectionError as exc:
         logger.critical(
             "Trading did not start: TWS does not answer at %s:%d. Start TWS, log in to the %s account, and try again. "

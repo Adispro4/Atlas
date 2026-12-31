@@ -631,6 +631,28 @@ A step that is finished already for exactly this form, with today's costs and fr
 - Trading in live mode: stop and kill switch work, start and restart need `allow_live_start`, and no release can be added until promotion to live is built (task 31).
 - Tried with real processes: `tests/e2e/live_with_sim_broker.py` runs `live.py` with a simulated broker, and the dashboard starts, stops, restarts and halts it.
 
+**Design of the alerts (tasks 18 and 19).**
+
+*Sending.* `src/notifications/telegram.py` has `TelegramNotifier`. `notify()` puts a message in a list and returns at once, and a thread of its own sends it, so nothing that trades ever waits (R44). Without a network the messages wait up to 12 hours and then say when the event happened. At the end of the process `close()` gives them up to 10 seconds. `live.py` creates the notifier before it claims the account, so a failed start is reported too. Messages are plain text, because Markdown would swallow the underscores in names.
+
+*Events.* `src/core/types.py` lists them (`AlertEvent`), and `src/core/alerts.py` has their titles. Code that has the notifier calls it. Other code marks the line that it logs anyway: `extra=_DOMAIN | alert("position_without_stop", strategy)`, and `AlertLogHandler` passes it on.
+
+*Not too many* (R47). One message of an event goes at once. More of the same event within a minute are gathered and sent as one, so none is lost. The kill switch, a failed start, an end after an error and a stop always go at once and cannot be switched off. `notifications.muted_events` names what is not sent. The settings page (task 28) will change it.
+
+*When.* A lost connection is reported after 3 minutes, because TWS starts itself again every night, and its return only if the loss was reported. The kill switch sends two messages: at once, and with what is still open at the end. Orders that Atlas itself refuses are in the summary, not in an alert.
+
+*Setting up.* The token of the bot and the chat ID stand in `.env` (`TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID`). `python live.py telegram` lists the chats that have written to the bot if the chat ID is missing, and else sends a test message. The token is part of Telegram's address, so no address may be logged.
+
+*Summaries* (R45, `src/execution/orchestration/summaries.py`). A task in `live.py` that only reads the databases. Two minutes after the deadline of a market: which strategies ran there, their signals and orders, and refusals and missed runs with their reasons. Nothing is sent if no strategy was due. A quarter of an hour after the last close of the day: fills, profit or loss of the day, equity, and the distance to its highest value. This one is sent on every trading day, so that its absence is a sign. A fault in it is logged and stops nothing.
+
+*A dead process* (R46, `src/dashboard/watcher.py`). A thread of the dashboard looks at each account every 30 seconds. It reports a trading process that has not answered for 2 minutes, and one that is gone without the line "The trading process ends" in its log. That also covers a restart of the PC while the dashboard was off. Each case is reported once. What `live.py` could report itself is not reported again.
+
+**As built in tasks 18 and 19:**
+
+- As designed. 26 events. The calls that did not fit `NotifierProtocol` are corrected, and mypy now checks each event name.
+- Found by the tests: `live.py` stayed alive after the kill switch if the dashboard had used its API, because a worker thread of the server waited. It held the lock of the log, so the next start would have failed. The token check no longer uses such a thread, and a test checks that the process ends.
+- Tried with the simulated broker and a stand-in for Telegram: summaries of a day with a trade, a refused order, a lost connection, and the kill switch with real processes. Not yet tried with Telegram itself, because that needs the operator's bot.
+
 **Design of the comparison with holding (R80).** For the days of a result: the traded symbol bought with everything at the first open and held, or the symbols of a list in equal parts, in the currency of the switch, without costs, beside cash at `backtest.cash_rate_pct`. It is worked out from the stored prices by `src/backtest/holding.py` when a run is saved, and stored with it, so that a later change of prices does not alter it.
 
 - For each strategy: its traded symbols, not those that it only reads. For the whole portfolio: each strategy's weight in the holding of that strategy, and the rest as money without interest.
@@ -747,8 +769,8 @@ It is merged into `SystemConfig` at load, so the code behind it keeps reading `e
 - [x] 16. `[opus]` API of `live.py`: token, state, connection, pause, resume, remove, stop, start again after errors. R28, R29, R41, R65, R97, R98, R100
 - [x] 16a. `[opus]` Check at each start, after a reconnection and while running, all handled alike: pause after a difference, positions without a strategy, unknown prices, result in the API and on the page. R91
 - [x] 17. `[opus]` Promote page, recheck, start and stop of paper trading, kill switch button. R15 to R27, R33
-- [ ] 18. `[opus]` Telegram in `live.py` and the 11 calls. R44, R47
-- [ ] 19. `[sonnet]` Summaries and the alert for a dead process. R45, R46
+- [x] 18. `[opus]` Telegram in `live.py` and the 11 calls. R44, R47
+- [x] 19. `[sonnet]` Summaries and the alert for a dead process. R45, R46
 - [ ] 19a. `[opus]` Drift check in `live.py`, prompts and answers, and the automatic version. It is here so that it runs from the first paper trade. R73, R94, R101, R103
 - [ ] 20. `[opus]` End to end, then paper TWS. **A strategy goes from research to paper trading**
 

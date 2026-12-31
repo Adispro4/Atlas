@@ -75,7 +75,7 @@ class PositionCommandResponse(BaseModel):
 def create_live_api(command_handler: PositionCommandHandler, control: OperatorControl, token: str) -> FastAPI:
     """Make the application that ``live.py`` serves. Every request without *token* is refused."""
 
-    def check_token(given: Annotated[str, Header(alias=TOKEN_HEADER)] = "") -> None:
+    async def check_token(given: Annotated[str, Header(alias=TOKEN_HEADER)] = "") -> None:
         if not hmac.compare_digest(given.encode(), token.encode()):
             raise HTTPException(status_code=403, detail="The token of this trading process is missing or wrong")
 

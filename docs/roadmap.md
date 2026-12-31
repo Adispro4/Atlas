@@ -22,7 +22,7 @@ The live path repair (`docs/specs/live-path-wiring/spec.md`) is done. Adam appro
 2. London-listed ETFs, currencies, and GBP as the base currency (`docs/specs/london-etfs/spec.md`). Built on `claude/london-build`, **not finished**. It waits for the paper test of orders at the London open on 31 December 2026 (task 10, which settles R9 and R10), the paper tests with VUAG and of the kill switch (P3 and P4), and the review (task 12).
 3. 9.10 stop entries for breakout strategies, and the simulator faults. Branch `claude/stop-entries`.
 4. 6.2 dashboard. Branch `claude/dashboard`, which contains step 2. Its research part is built and has not run on Windows yet.
-5. 6.1 notifications. It implements the existing `NotifierProtocol` in `src/core/types.py`.
+5. 6.1 notifications. Built on `claude/dashboard` with the dashboard (tasks 18 and 19 of its spec).
 
 A feature is specified only after its dependencies are built, unless Adam decides otherwise.
 
@@ -86,7 +86,7 @@ A feature is specified only after its dependencies are built, unless Adam decide
 
 | Order | Feature Spec | Key Deliverables | Depends On |
 |-------|-------------|------------------|------------|
-| 6.1 | **Telegram Notification Service** | `src/notifications/telegram.py`, `src/notifications/dispatcher.py`, rate limiting | 1.1 |
+| 6.1 | **Telegram Notification Service** | Built, not merged. `src/notifications/telegram.py`, `src/core/alerts.py`, `src/execution/orchestration/summaries.py`, `src/dashboard/watcher.py` | 1.1 |
 | 6.2 | **FastAPI + HTMX Dashboard** | `src/dashboard/app.py`, routes, templates, SSE push — includes Dashboard Download Panel (route interface defined in Feature 2.3 design). Framework: FastAPI + HTMX for app structure, Plotly.js for research/analysis charts, TradingView Lightweight Charts for live price panel. | 4.5, 5.1, 5.3, 2.3, 9.* |
 | 6.2a | **Signal Visualisation & Trade Plots** | Chart markers for signal triggers (entry/exit, color-coded by strategy), strategy select/deselect overlays, order placement status per signal with rejection reason links, equity curves, profit distribution, cumulative P&L. Research charts via Plotly.js, live monitoring via Lightweight Charts. | 6.2, 9.2, 9.5 |
 | 6.2b | **Backtest Assumptions Configuration Page** | Per-strategy research config UI: execution timing (close vs next open), transaction cost model, slippage, fill model. Strategy-specific, stored in strategy registry. Accessible from research section of dashboard. | 6.2, 9.8 |

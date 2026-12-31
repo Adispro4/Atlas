@@ -6,6 +6,7 @@ import logging
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Literal
 
+from src.core.alerts import alert
 from src.core.errors import IBKRError
 from src.core.waiting import sleep_or_stop
 
@@ -106,7 +107,12 @@ class InstrumentFinder:
                 except TimeoutError:
                     problem = TimeoutError(f"IBKR did not answer about {symbol}")
             if problem is not None:
-                logger.critical("Strategy '%s' is not activated: %s", strategy_name, problem, extra=_DOMAIN)
+                logger.critical(
+                    "Strategy '%s' is not activated: %s",
+                    strategy_name,
+                    problem,
+                    extra=_DOMAIN | alert("strategy_not_started", strategy_name),
+                )
                 return False
         return True
 

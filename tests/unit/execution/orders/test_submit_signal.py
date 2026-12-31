@@ -19,9 +19,10 @@ import asyncio
 import sqlite3
 from datetime import UTC, datetime, timedelta
 from pathlib import Path  # noqa: TC003 — used at runtime
-from typing import Any
-from unittest.mock import MagicMock
+from typing import TYPE_CHECKING, Any
+from unittest.mock import AsyncMock, MagicMock
 
+from src.core.alerts import alert_of
 from src.core.config import SystemConfig
 from src.core.context import LiveContext
 from src.core.contracts import EquityContract
@@ -31,6 +32,11 @@ from src.execution.orders.execution import ExecutionManager
 from src.execution.orders.risk import BracketPolicy, RiskGate
 from src.gateway.order_ids import OrderIdDispenser
 from src.strategy.models import SignalOutput
+from tests.unit.execution.position_doubles import World, run
+
+
+if TYPE_CHECKING:
+    import pytest
 
 
 # ── Shared helpers ────────────────────────────────────────────────────────────
@@ -315,6 +321,51 @@ class TestSubmitSignalAuditFailure:
         )
         assert result.status == "audit_write_failed"
         assert gw.calls == []
+
+
+class TestRecordFailuresAreReported:
+    """Every place where Atlas cannot save or read its records tells the operator."""
+
+    @staticmethod
+    def _alerts(caplog: pytest.LogCaptureFixture) -> list[tuple[str, str | None, str | None]]:
+        return [found for record in caplog.records if (found := alert_of(record)) is not None]
+
+    def test_the_audit_record_of_an_order(self, tmp_path: Path, caplog: pytest.LogCaptureFixture) -> None:
+        em = _make_em(tmp_path, gateway=MockGateway())
+        with sqlite3.connect(str(tmp_path / "audit.sqlite")) as conn:
+            conn.execute("DROP TABLE order_audit")
+
+        asyncio.run(
+            em.submit_signal(
+                strategy_name="test_strat",
+                signal=_valid_signal(),
+                contract=_valid_contract(),
+                last_price=150.0,
+                bar_close_time=_fresh_bar_close(),
+                timeframe="5 mins",
+            )
+        )
+
+        assert ("records_failed", "test_strat", None) in self._alerts(caplog)
+
+    def test_reading_the_audit_database(self, tmp_path: Path, caplog: pytest.LogCaptureFixture) -> None:
+        em = _make_em(tmp_path, gateway=MockGateway())
+        em._changer.change = AsyncMock(side_effect=sqlite3.OperationalError("locked"))  # type: ignore[method-assign]
+        change = MagicMock(strategy_name="test_strat", symbol="AAPL")
+
+        result = asyncio.run(em._carry_out(change))
+
+        assert result.status == "audit_write_failed"
+        assert self._alerts(caplog) == [("records_failed", "test_strat", None)]
+
+    def test_saving_a_fill(self, tmp_path: Path, caplog: pytest.LogCaptureFixture) -> None:
+        async def body(world: World) -> None:
+            world.state.persist_fill = MagicMock(side_effect=sqlite3.OperationalError("disk full"))  # type: ignore[method-assign]
+            world.fill(10, 100)
+
+        run(tmp_path, body)
+
+        assert ("records_failed", "s", "A fill in AAPL was not saved.") in self._alerts(caplog)
 
 
 # ══════════════════════════════════════════════════════════════════════════════

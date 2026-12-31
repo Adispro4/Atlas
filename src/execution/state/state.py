@@ -40,6 +40,7 @@ from decimal import Decimal
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from src.core.alerts import alert
 from src.core.currency import VIEW_CURRENCIES, FillInViews, NewestRate, Profit
 from src.core.errors import PrecisionError, StateCorruptionError, StateError, StateTransitionError
 from src.core.precision import to_execution_decimal
@@ -835,10 +836,7 @@ class StatePersistence:
         # Notify via optional notifier (Feature 6.1)
         if self._notifier is not None:
             try:
-                # Duck-type: call notify if it exists
-                notify_fn = getattr(self._notifier, "notify", None)
-                if callable(notify_fn):
-                    notify_fn(f"CRITICAL: {msg}")
+                self._notifier.notify("CRITICAL", "records_failed", f"{msg}. The newest good backup is used instead.")
             except Exception:  # Best-effort notification — see steering_friction_log.md 2026-09-09
                 logger.warning("Failed to send corruption notification", extra=_DOMAIN)
 
@@ -1626,7 +1624,7 @@ class StatePersistence:
                     logger.critical(
                         "Heartbeat persist failed %d consecutive times — crash recovery data may be stale",
                         self._consecutive_heartbeat_failures,
-                        extra=_DOMAIN,
+                        extra=_DOMAIN | alert("records_failed"),
                     )
 
     def _heartbeat_batch_persist(self) -> None:
@@ -2353,7 +2351,8 @@ class StatePersistence:
                 strategy_name,
                 reason,
                 strategy_name,
-                extra=_STRATEGY_DOMAIN,
+                extra=_STRATEGY_DOMAIN
+                | alert("strategy_paused", strategy_name, text=f"It opens no positions: it is paused ({reason})."),
             )
             return True
         if state == "active":  # left by a crash
@@ -2368,7 +2367,8 @@ class StatePersistence:
             reason,
             strategy_name,
             " --cause-solved" if state == "disabled" else "",
-            extra=_STRATEGY_DOMAIN,
+            extra=_STRATEGY_DOMAIN
+            | alert("strategy_not_started", strategy_name, text=f"It does not run: it is {state} ({reason})."),
         )
         return False
 
@@ -3217,7 +3217,10 @@ class StatePersistence:
                 position.symbol,
                 perm_id,
                 exc,
-                extra=_DOMAIN,
+                extra=_DOMAIN
+                | alert(
+                    "records_failed", position.strategy_name, text=f"A fill in {position.symbol} was not saved: {exc}"
+                ),
             )
             return
 

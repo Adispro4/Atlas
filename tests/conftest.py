@@ -37,6 +37,10 @@ settings.register_profile("ci", deadline=None, suppress_health_check=[HealthChec
 settings.load_profile("ci")
 
 
+# No test may send a message to the operator. An empty value is not replaced by the one in .env.
+os.environ["TELEGRAM_BOT_TOKEN"] = ""
+
+
 # ---------------------------------------------------------------------------
 # Live-connection gate constants
 # ---------------------------------------------------------------------------

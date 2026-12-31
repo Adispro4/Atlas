@@ -14,6 +14,7 @@ import time_machine
 from hypothesis import given
 from hypothesis import strategies as st
 
+from src.core.alerts import alert_of
 from src.core.bar_checks import BarChecker
 from src.core.config import DataConfig, ExecutionConfig, InstrumentConfig, SystemConfig
 from src.core.const import EXTRA_BARS
@@ -388,3 +389,18 @@ def test_find_instrument(answers: list[Any], found: bool) -> None:
         instrument = asyncio.run(runner.find_instrument("trend", asyncio.Event()))
     assert (instrument is not None) is found
     assert hours.update.called is found
+
+
+def test_a_strategy_that_is_not_activated_is_reported(caplog: pytest.LogCaptureFixture) -> None:
+    finder = InstrumentFinder(
+        ExecutionConfig.model_validate({"instruments": {"trend": {"symbol": "AAPL"}}}),
+        MagicMock(),
+        MagicMock(),
+        MagicMock(),
+    )
+    finder._confirm = AsyncMock(side_effect=instruments.InstrumentError("IBKR has 0 contracts"))  # type: ignore[method-assign]
+
+    assert asyncio.run(finder.find("trend")) is None
+
+    found = [alert_of(record) for record in caplog.records]
+    assert [item for item in found if item is not None] == [("strategy_not_started", "trend", None)]

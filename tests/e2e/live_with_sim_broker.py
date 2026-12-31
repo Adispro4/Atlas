@@ -6,17 +6,20 @@ It takes the arguments of ``live.py``. The folder ``sim/`` beside the config is 
 ``broker.pickle`` holds it from one process to the next, as IBKR keeps positions and orders while
 Atlas is stopped, ``clock`` the time at which the process starts, and each ``<n>.json`` is a call,
 such as ``{"call": "open_market", "kwargs": {"AAPL": 101}}``, answered in ``<n>.done``.
+Alerts go to the address in ``ATLAS_TEST_TELEGRAM_URL``, if it is set, in place of Telegram.
 """
 
 from __future__ import annotations
 
 import itertools
 import json
+import os
 import pickle
 import sys
 import threading
 import time
 from datetime import datetime
+from functools import partial
 from pathlib import Path
 from typing import Any
 
@@ -28,6 +31,7 @@ sys.path[0] = str(Path(__file__).resolve().parents[2])
 
 import live  # noqa: E402 - needs the path above
 
+from src.notifications import telegram  # noqa: E402 - the same
 from tests.e2e.harness import hurry  # noqa: E402 - the same
 from tests.e2e.sim_broker import SimBroker  # noqa: E402 - the same
 
@@ -112,6 +116,9 @@ def main() -> None:
     patch = pytest.MonkeyPatch()
     broker.install(patch)
     hurry(patch)
+    if url := os.environ.get("ATLAS_TEST_TELEGRAM_URL"):
+        # The address is a default of the constructor, so the constructor is what is replaced.
+        patch.setattr(telegram, "TelegramNotifier", partial(telegram.TelegramNotifier, url=url))
     started = datetime.fromisoformat((folder / "clock").read_text(encoding="utf-8"))
     with time_machine.travel(started) as clock:
         threading.Thread(target=_serve, args=(broker, folder, clock), daemon=True).start()

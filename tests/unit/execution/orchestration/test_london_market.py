@@ -12,6 +12,7 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 import time_machine
 
+from src.core.alerts import alert_of
 from src.core.config import ExecutionConfig
 from src.core.markets import LONDON, US
 from src.core.request_ids import RequestIdDispenser
@@ -279,3 +280,13 @@ def test_a_release_with_symbols_of_two_markets_is_refused(tmp_path: Path) -> Non
     loaded = load_releases(_config(tmp_path, "basket", listings={"PEP": _CSPX}))
     assert loaded.trading == {}
     assert loaded.refused["basket"] == "it trades symbols from London and New York, which open at different times"
+
+
+def test_a_fault_in_a_market_is_reported(caplog: pytest.LogCaptureFixture) -> None:
+    london = MagicMock(market=LONDON)
+    london.next_run = AsyncMock(side_effect=RuntimeError("a fault"))
+
+    asyncio.run(_runner({"LONDON": london}).run({}, AsyncMock(), asyncio.Event()))
+
+    found = [alert_of(record) for record in caplog.records]
+    assert [item for item in found if item is not None] == [("strategy_skipped", None, None)]

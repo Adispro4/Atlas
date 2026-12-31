@@ -41,6 +41,8 @@ from src.dashboard.own_db import OwnDatabase
 from src.dashboard.rendering import Dashboard
 from src.dashboard.security import SecurityMiddleware, error_response
 from src.dashboard.strategy_path import PathCache
+from src.dashboard.watcher import Watcher
+from src.notifications import create_notifier
 
 
 if TYPE_CHECKING:
@@ -86,9 +88,19 @@ def create_app(settings: Settings) -> FastAPI:
     @asynccontextmanager
     async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
         jobs.start()
+        # Without a bot nobody could be told, so nothing is watched.
+        notifier = create_notifier(settings.research.notifications, "DASHBOARD")
+        watcher = None
+        if notifier is not None:
+            watcher = Watcher(dashboard.trading, notifier, database, time_zone=settings.time_zone)
+            watcher.start()
         try:
             yield
         finally:
+            if watcher is not None:
+                watcher.close()
+            if notifier is not None:
+                notifier.close()
             jobs.close()
 
     app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None, lifespan=lifespan)

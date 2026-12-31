@@ -11,6 +11,7 @@ import logging
 from datetime import UTC, date, datetime, time, timedelta
 from typing import TYPE_CHECKING
 
+from src.core.alerts import alert
 from src.core.errors import IBKRError
 from src.core.markets import US
 from src.core.order_rules import is_due, new_sessions, new_sessions_of_other, sessions_held
@@ -95,6 +96,11 @@ class MorningSchedule:
     def is_trading_day(self, day: date) -> bool:
         """Whether the market opens on *day*. Needs ``refresh()`` on or shortly before it."""
         return self._hours.market_session(self.market, day) is not None
+
+    def close(self, day: date) -> datetime | None:
+        """When the regular session of *day* ends, in UTC. ``None`` if closed or unknown."""
+        session = self._hours.market_session(self.market, day)
+        return session[1] if session is not None else None
 
     @property
     def last_session(self) -> date:
@@ -201,7 +207,7 @@ class MorningSchedule:
                         "No trading calendar of %s from IBKR, so no strategy runs there today: %s",
                         self.market.city,
                         exc,
-                        extra=_DOMAIN,
+                        extra=_DOMAIN | alert("strategy_skipped"),
                     )
                     return False
                 logger.warning("No trading calendar of %s from IBKR yet: %s", self.market.city, exc, extra=_DOMAIN)
@@ -217,5 +223,5 @@ class MorningSchedule:
             day,
             self._deadline.strftime("%H:%M"),
             self.market.city,
-            extra=_DOMAIN,
+            extra=_DOMAIN if closed else _DOMAIN | alert("strategy_skipped"),
         )

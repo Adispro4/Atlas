@@ -31,6 +31,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from pydantic import ValidationError as _PydanticValidationError
 
+from src.core.alerts import alert
 from src.core.const import ORPHAN_STRATEGY_NAME, WORKING_ORDER_STATUSES
 from src.core.currency import NO_PROFIT, VIEW_CURRENCIES, FillInViews, MissingRateError, Profit, Valuation, split_profit
 from src.core.errors import PrecisionError, StateTransitionError
@@ -1365,7 +1366,7 @@ class ExecutionManager:
                 change.strategy_name,
                 change.symbol,
                 exc,
-                extra=_DOMAIN,
+                extra=_DOMAIN | alert("records_failed", change.strategy_name),
             )
             return OrderResult(status="audit_write_failed")
 
@@ -1775,7 +1776,7 @@ class ExecutionManager:
                 strategy_name,
                 symbol,
                 exc,
-                extra=_DOMAIN,
+                extra=_DOMAIN | alert("records_failed", strategy_name),
             )
             return OrderResult(status="audit_write_failed", gate_result=gate_result)
 
@@ -2354,7 +2355,7 @@ class ExecutionManager:
                     strategy_name,
                     symbol,
                     exc_info=True,
-                    extra=_DOMAIN,
+                    extra=_DOMAIN | alert("records_failed", strategy_name, text=f"A fill in {symbol} was not saved."),
                 )
 
         strategy = self._strategy_registry.get(strategy_name)
@@ -2611,7 +2612,12 @@ class ExecutionManager:
             order.symbol,
             order.strategy_name,
             error_string,
-            extra=_DOMAIN,
+            extra=_DOMAIN
+            | alert(
+                "order_refused",
+                order.strategy_name,
+                text=f"{order.action} {order.quantity} {order.symbol}: {error_string}",
+            ),
         )
 
     def _set_audit_status(self, order_id: int, status: str, *, from_statuses: tuple[str, ...]) -> None:
@@ -2893,6 +2899,7 @@ class ExecutionManager:
 
         policy = IBKR_ERROR_POLICIES.get(error_code)
         now_iso = datetime.now(UTC).isoformat()
+        refused = alert("order_refused", strategy_name, text=f"{symbol}: {error_string} (IBKR error {error_code})")
 
         if error_code == 110:  # noqa: PLR2004
             # Price exceeds cap — informational, order handled by IBKR
@@ -2912,7 +2919,7 @@ class ExecutionManager:
                 strategy_name,
                 symbol,
                 error_string,
-                extra=_DOMAIN,
+                extra=_DOMAIN | refused,
             )
             self._update_audit_status_and_error(order_id, "REJECTED", error_code, error_string, now_iso)
             self._write_risk_event(
@@ -2964,7 +2971,7 @@ class ExecutionManager:
                 order_id,
                 symbol,
                 error_string,
-                extra=_DOMAIN,
+                extra=_DOMAIN | refused,
             )
             self._update_audit_status_and_error(order_id, "REJECTED", error_code, error_string, now_iso)
             self._write_risk_event(
@@ -2985,7 +2992,7 @@ class ExecutionManager:
                 "IBKR error 399 (order message error): order_id=%d %s",
                 order_id,
                 error_string,
-                extra=_DOMAIN,
+                extra=_DOMAIN | refused,
             )
             self._update_audit_status_and_error(order_id, "REJECTED", error_code, error_string, now_iso)
             self._write_risk_event(
@@ -3002,7 +3009,7 @@ class ExecutionManager:
                 "IBKR error 404 (shares not available): order_id=%d %s",
                 order_id,
                 error_string,
-                extra=_DOMAIN,
+                extra=_DOMAIN | refused,
             )
             self._update_audit_status_and_error(order_id, "REJECTED", error_code, error_string, now_iso)
             self._write_risk_event(
@@ -3035,7 +3042,12 @@ class ExecutionManager:
                 error_code,
                 order_id,
                 error_string,
-                extra=_DOMAIN,
+                extra=_DOMAIN
+                | alert(
+                    "order_refused",
+                    strategy_name,
+                    text=f"The number of an order for {symbol} was used before. No order is sent until the next start.",
+                ),
             )
             self._update_audit_error(order_id, error_code, error_string, now_iso)
             # Halt all submissions by setting liquidation flag

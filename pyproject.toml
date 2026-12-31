@@ -217,6 +217,15 @@ show_missing = true
 root_packages = ["src"]
 
 [[tool.importlinter.contracts]]
+name = "notifications may import only core"
+type = "forbidden"
+source_modules = ["src.notifications"]
+forbidden_modules = [
+    "src.gateway", "src.execution", "src.backtest", "src.dashboard", "src.strategy", "src.indicators", "src.data",
+    "src.cli",
+]
+
+[[tool.importlinter.contracts]]
 name = "core must not import gateway, execution, backtest, or dashboard"
 type = "forbidden"
 source_modules = ["src.core"]

@@ -266,6 +266,8 @@ class Workspace:
         self._tested: dict[str, _Tested] = {}
         self.closing_rules: dict[str, Callable[[Any, PositionView], str | None]] = {}
         self.atlas = Atlas()
+        self.notifier: Any = None
+        """Is told what the operator would be told."""
         shipped = yaml.safe_load((repo_root / REPO_CONFIG).read_text(encoding="utf-8"))
         shipped["storage"]["portfolio_file"] = str(repo_root / shipped["storage"]["portfolio_file"])
         self.config: dict[str, Any] = with_portfolio(shipped)
@@ -368,7 +370,7 @@ class Workspace:
         self.atlas = Atlas()
 
         async def process() -> None:
-            atlas_task = asyncio.create_task(live._run_gateway(config, path))
+            atlas_task = asyncio.create_task(live._run_gateway(config, path, self.notifier))
             script_task = asyncio.create_task(script(self.atlas))  # type: ignore[arg-type]
             both = {atlas_task, script_task}
             done, _ = await asyncio.wait(both, timeout=timeout, return_when=asyncio.FIRST_COMPLETED)
