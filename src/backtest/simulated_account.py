@@ -20,6 +20,7 @@ if TYPE_CHECKING:
     from datetime import date
 
     from src.core.currency import ExchangeRates
+    from src.core.entry_fills import EntryMoment
 
 
 __all__: list[str] = ["Bracket", "ClosedTrade", "Position", "SimulatedAccount", "StrategyDay"]
@@ -34,8 +35,8 @@ class Bracket:
     quantity: Decimal
     stop: Decimal
     target: Decimal
-    entered_after_open: bool = False
-    """Whether the entry filled during the current day and not at its open."""
+    entered: EntryMoment = "open"
+    """When the entry filled, on the day of the entry. ``open`` on every later day."""
 
 
 @dataclass

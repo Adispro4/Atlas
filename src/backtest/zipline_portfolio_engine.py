@@ -640,6 +640,7 @@ def _process_strategy_bar(
         # Validate via SignalOutput
         validated = SignalOutput.model_validate(raw_signal)
         signal_value = validated.signal
+        entry_stop = validated.metadata.entry_stop_price
 
     except Exception as exc:
         logger.warning(
@@ -652,6 +653,14 @@ def _process_strategy_bar(
         signal_cache[name].append(0)
         per_strategy_equity[name].append(weight * portfolio_value)
         return 0
+
+    # Outside the try: an order that ignored the level would give wrong results without a word
+    if entry_stop is not None:
+        msg = (
+            f"Strategy '{name}' gives entry_stop_price {entry_stop}, and the Zipline engine cannot simulate "
+            "stop entries. Use 'research.py strategy-backtest' instead."
+        )
+        raise ValueError(msg)
 
     # Cache signal and record equity
     signal_cache[name].append(signal_value)

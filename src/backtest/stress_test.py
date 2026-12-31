@@ -342,6 +342,7 @@ class StressTestRunner:
             commission_rate=commission_rate,
             commission_minimum=commission_minimum,
             commission_maximum_pct=commission_maximum_pct,
+            commission_model=cost_cfg.model if cost_cfg else "per_share",
         )
         self._metrics_calculator = MetricsCalculator()
         self._table_ensured: bool = False

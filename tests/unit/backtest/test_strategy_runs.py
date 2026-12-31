@@ -558,3 +558,63 @@ def test_a_strategy_of_two_markets_fails_the_run(folder: Folder) -> None:
 
     assert ended == "failed"
     assert "uses symbols from London and New York" in folder.one("error", run_id)
+
+
+# ── Entries that wait for a level ────────────────────────────────────────────
+
+
+def stop_buyer(folder: Folder, level: float) -> None:
+    """Like ``buyer``, but it buys only once the price has risen to *level* times the last close."""
+    source = SINGLE.replace("side = 1 if len(data) % 7 < 4 else -1", "side = 1").replace(
+        '"take_profit_price": price * (1 + 0.05 * side)',
+        f'"take_profit_price": price * 1.2, "entry_stop_price": price * {level}',
+    )
+    folder.write_strategy("buyer", source)
+
+
+def risk_of(folder: Folder, **risk: Any) -> SystemConfig:
+    values = folder.settings().model_dump(mode="json")
+    values["risk"] |= risk
+    return SystemConfig.model_validate(values)
+
+
+def test_an_old_database_gets_the_column_for_the_entry_stop(folder: Folder) -> None:
+    RunStore(folder.database)
+    connection = sqlite3.connect(folder.database)
+    with connection:
+        connection.execute("ALTER TABLE backtest_orders DROP COLUMN entry_stop_price")
+    connection.close()
+    stop_buyer(folder, 1.05)
+
+    RunStore(folder.database)
+    RunStore(folder.database)  # opening it again changes nothing
+    run_id, ended = folder.run()
+
+    assert ended == "finished"
+    rows = folder.rows("SELECT entry_stop_price, fill_price FROM backtest_orders WHERE run_id = ?", run_id)
+    assert all(level is not None for level, _fill in rows)
+    assert any(fill is not None for _level, fill in rows)
+
+
+@pytest.mark.parametrize("limit_pct", [3.0, None])
+def test_a_stop_limit_that_changes_no_fill_is_no_difference(folder: Folder, limit_pct: float | None) -> None:
+    """No open is 5% above the last close, so no limit is ever needed."""
+    stop_buyer(folder, 1.05)
+    run_id, ended = folder.run()
+    assert ended == "finished"
+    assert folder.rows("SELECT 1 FROM backtest_orders WHERE filled_quantity > 0")
+
+    assert repeat_run(run_id, "buyer", risk_of(folder, entry_stop_limit_pct=limit_pct)) is None
+
+
+@pytest.mark.parametrize("limit_pct", [10.0, None])
+def test_a_stop_limit_that_changes_a_fill_is_found(folder: Folder, limit_pct: float | None) -> None:
+    """The first open is beyond 2% above the level: it fills at the limit, and with a wider one at the open."""
+    stop_buyer(folder, 0.97)
+    run_id, ended = folder.run()
+    assert ended == "finished"
+
+    difference = repeat_run(run_id, "buyer", risk_of(folder, entry_stop_limit_pct=limit_pct))
+
+    assert difference is not None
+    assert "fill_price" in difference

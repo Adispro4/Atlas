@@ -18,8 +18,45 @@ from hypothesis import strategies as st
 from src.backtest._numpy_fallback import (
     _apply_slippage,
     _compute_commission,
-    simulate_portfolio,
 )
+from src.backtest._numpy_fallback import (
+    simulate_portfolio as simulate_next_open_portfolio,
+)
+
+
+def simulate_portfolio(
+    close: np.ndarray,
+    entries: np.ndarray,
+    exits: np.ndarray,
+    short_entries: np.ndarray | None = None,
+    short_exits: np.ndarray | None = None,
+    **kwargs: float,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """The engine, for accounting tests that name the price at which each order fills.
+
+    A flag on bar i here means "an order fills at close[i]". The engine fills at
+    the open of the bar after a signal, so it gets one bar in front, every open
+    equal to the price of its bar, and each signal one bar before its fill. The
+    added bar is cut from the results. The fill rules themselves are tested in
+    ``test_sweep_fills.py``.
+    """
+
+    def before_fill(signals: np.ndarray) -> np.ndarray:
+        return np.concatenate([signals, np.zeros_like(signals[:1])])
+
+    prices = np.concatenate([close[:1], close])
+    equity, pnls, records = simulate_next_open_portfolio(
+        prices,
+        before_fill(entries),
+        before_fill(exits),
+        short_entries=before_fill(short_entries) if short_entries is not None else None,
+        short_exits=before_fill(short_exits) if short_exits is not None else None,
+        open_prices=prices,
+        **kwargs,
+    )
+    records["entry_bar"] -= 1
+    records["exit_bar"] -= 1
+    return equity[1:], pnls, records
 
 
 # ── Property 9: Slippage Computation Correctness ──────────────────────────────
@@ -75,9 +112,14 @@ class TestSlippage:
 
 class TestCommission:
     def test_minimum_floor_enforced(self) -> None:
-        """Commission never goes below minimum."""
-        result = _compute_commission(trade_value=100.0, shares=1.0, rate=0.001, minimum=1.0, maximum_pct=0.5)
+        """A commission below the minimum is raised to it."""
+        result = _compute_commission(trade_value=1000.0, shares=1.0, rate=0.001, minimum=1.0, maximum_pct=0.5)
         assert result == 1.0
+
+    def test_maximum_goes_before_minimum(self) -> None:
+        """A very small order pays the maximum share of its value, as CommissionRule does."""
+        result = _compute_commission(trade_value=100.0, shares=1.0, rate=0.001, minimum=1.0, maximum_pct=0.5)
+        assert result == 0.5
 
     def test_maximum_cap_enforced(self) -> None:
         """Commission never exceeds trade_value * maximum_pct / 100."""
@@ -110,11 +152,11 @@ class TestCommission:
         minimum: float,
         maximum_pct: float,
     ) -> None:
-        """Commission >= minimum AND commission <= trade_value * maximum_pct / 100."""
+        """Commission is at most the maximum, and at least the minimum where the maximum allows it."""
         result = _compute_commission(trade_value, shares, rate, minimum, maximum_pct)
         cap = trade_value * maximum_pct / 100.0
-        assert result >= minimum - 1e-12
-        assert result <= max(minimum, cap) + 1e-12
+        assert result >= min(minimum, cap) - 1e-12
+        assert result <= cap + 1e-12
 
 
 # ── Portfolio Simulation Tests ────────────────────────────────────────────────
@@ -1155,8 +1197,12 @@ class TestVectorbtShortCrossValidation:
         short_entries[5, 0] = True
         short_exits[40, 0] = True
 
-        eq_vbt, pnls_vbt, _ = adapter._run_vectorbt_simulation(close, entries, exits, short_entries, short_exits)
-        eq_np, pnls_np, _ = adapter._run_numpy_fallback(close, entries, exits, short_entries, short_exits)
+        eq_vbt, pnls_vbt, _ = adapter._run_vectorbt_simulation(
+            close, entries, exits, short_entries, short_exits, open_prices=close
+        )
+        eq_np, pnls_np, _ = adapter._run_numpy_fallback(
+            close, entries, exits, short_entries, short_exits, open_prices=close
+        )
 
         # Trade counts should match
         assert len(pnls_vbt[0]) == len(pnls_np[0])
@@ -1193,8 +1239,12 @@ class TestVectorbtShortCrossValidation:
         short_entries[12, 0] = True
         short_exits[20, 0] = True
 
-        eq_vbt, pnls_vbt, _ = adapter._run_vectorbt_simulation(close, entries, exits, short_entries, short_exits)
-        eq_np, pnls_np, _ = adapter._run_numpy_fallback(close, entries, exits, short_entries, short_exits)
+        eq_vbt, pnls_vbt, _ = adapter._run_vectorbt_simulation(
+            close, entries, exits, short_entries, short_exits, open_prices=close
+        )
+        eq_np, pnls_np, _ = adapter._run_numpy_fallback(
+            close, entries, exits, short_entries, short_exits, open_prices=close
+        )
 
         # Same number of trades
         assert len(pnls_vbt[0]) == len(pnls_np[0])

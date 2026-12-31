@@ -148,22 +148,22 @@ class TestTradeRecordFrozen:
 
 
 class TestTradeRecordBarOrdering:
-    """Tests for entry_bar < exit_bar constraint (Req 1.2)."""
+    """Tests for entry_bar <= exit_bar constraint (Req 1.2, stop-entries section 5)."""
 
-    def test_model_entry_bar_equal_to_exit_bar_rejected(self) -> None:
-        with pytest.raises(ValidationError, match="entry_bar.*must be strictly less than.*exit_bar"):
-            TradeRecord(
-                entry_bar=5,
-                exit_bar=5,
-                entry_price=100.0,
-                exit_price=110.0,
-                side="LONG",
-                pnl=10.0,
-                quantity=1.0,
-            )
+    def test_model_entry_bar_equal_to_exit_bar_accepted(self) -> None:
+        record = TradeRecord(
+            entry_bar=5,
+            exit_bar=5,
+            entry_price=100.0,
+            exit_price=110.0,
+            side="LONG",
+            pnl=10.0,
+            quantity=1.0,
+        )
+        assert record.exit_bar - record.entry_bar == 0
 
     def test_model_entry_bar_greater_than_exit_bar_rejected(self) -> None:
-        with pytest.raises(ValidationError, match="entry_bar.*must be strictly less than.*exit_bar"):
+        with pytest.raises(ValidationError, match="entry_bar.*must not be after.*exit_bar"):
             TradeRecord(
                 entry_bar=10,
                 exit_bar=5,
@@ -1217,7 +1217,7 @@ class TestAdaptFromNumpy:
         records[0]["exit_bar"] = 5
         close = np.ones(50) * 100.0
 
-        with pytest.raises(TradeAnalysisError, match="Record 0.*entry_bar.*>=.*exit_bar"):
+        with pytest.raises(TradeAnalysisError, match="Record 0.*entry_bar.*> exit_bar"):
             adapt_from_numpy(records, close, side="LONG")
 
     def test_adapt_uniform_side_string(self) -> None:
@@ -1419,7 +1419,7 @@ class TestAdaptFromCsv:
             ],
         )
 
-        with pytest.raises(TradeAnalysisError, match="Row 0.*entry_bar.*>=.*exit_bar"):
+        with pytest.raises(TradeAnalysisError, match="Row 0.*entry_bar.*> exit_bar"):
             adapt_from_csv(csv_file)
 
     def test_adapt_csv_invalid_side_raises(self, tmp_path: Path) -> None:

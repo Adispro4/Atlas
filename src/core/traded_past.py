@@ -15,7 +15,7 @@ from decimal import Decimal
 from typing import TYPE_CHECKING, Any
 from zoneinfo import ZoneInfo
 
-from src.core.const import WORKING_ORDER_STATUSES
+from src.core.const import STOP_ENTRY_TYPES, WORKING_ORDER_STATUSES
 from src.core.precision import to_execution_decimal
 from src.core.releases import ReleaseError, open_read_only
 
@@ -89,6 +89,8 @@ class TradedPast:
     """For each day with a record of the strategy, in order."""
     positions: Sequence[HeldPosition] = ()
     outside_closes: Mapping[date, Sequence[OutsideClose]] = field(default_factory=dict)
+    stop_entries: Mapping[date, bool] = field(default_factory=dict)
+    """Earlier days on which it sent an entry that waits for a level, and whether any of it filled."""
 
     def terms_on(self, day: date) -> DayTerms:
         """The terms of *day*. Without a record they are those before it, and the strategy did not run."""
@@ -121,6 +123,11 @@ def read_traded_past(
                 "SELECT symbol, order_type, quantity, limit_price, aux_price, status, parent_id, created_at, "
                 "last_updated_at FROM order_audit WHERE strategy_name = ? AND COALESCE(parent_id, 0) != 0 ORDER BY id",
                 (name,),
+            ).fetchall()
+            stop_entries = connection.execute(
+                "SELECT created_at, filled_qty FROM order_audit WHERE strategy_name = ? "
+                "AND COALESCE(parent_id, 0) = 0 AND order_type IN (?, ?)",
+                (name, *STOP_ENTRY_TYPES),
             ).fetchall()
         with closing(open_read_only(state_db)) as connection:
             connection.row_factory = sqlite3.Row
@@ -155,7 +162,11 @@ def read_traded_past(
                 )
             )
     before = [row for row in trades if _day(row["trade_time"]) < first]
-    return TradedPast(first, terms, _positions(before, orders, first), dict(outside))
+    waited: dict[date, bool] = {}
+    for row in stop_entries:
+        if (day := _day(row["created_at"])) < first:
+            waited[day] = waited.get(day, False) or bool(row["filled_qty"])
+    return TradedPast(first, terms, _positions(before, orders, first), dict(outside), waited)
 
 
 def _day(moment: str) -> date:

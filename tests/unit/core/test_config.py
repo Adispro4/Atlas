@@ -1692,3 +1692,53 @@ def test_london_costs_default_to_the_fixed_prices_of_ibkr() -> None:
 def test_london_costs_name_gbp_and_usd(currencies: list[str]) -> None:
     with pytest.raises(ValidationError, match="london_costs"):
         BacktestConfig.model_validate({"london_costs": {currency: {} for currency in currencies}})
+
+
+# ── Stop entries (roadmap 9.10) ──────────────────────────────────────────────
+
+
+def test_stop_entry_defaults() -> None:
+    from src.core.config import RiskConfig
+
+    cfg = RiskConfig()
+    assert (cfg.entry_stop_limit_pct, cfg.plain_stop_reserve_pct) == (2.0, 5.0)
+    assert (cfg.stop_entries.limit_pct, cfg.stop_entries.reserve_pct) == (2, 5)
+
+
+def test_the_limit_of_stop_entries_can_be_switched_off() -> None:
+    from src.core.config import RiskConfig
+
+    assert RiskConfig(entry_stop_limit_pct=None).stop_entries.limit_pct is None
+
+
+@pytest.mark.parametrize(
+    ("name", "value"),
+    [
+        ("entry_stop_limit_pct", 0.1),
+        ("entry_stop_limit_pct", 20.0),
+        ("plain_stop_reserve_pct", 0.0),
+        ("plain_stop_reserve_pct", 50.0),
+    ],
+)
+def test_stop_entry_settings_at_their_bounds(name: str, value: float) -> None:
+    from src.core.config import RiskConfig
+
+    assert getattr(RiskConfig.model_validate({name: value}), name) == value
+
+
+@pytest.mark.parametrize(
+    ("name", "value"),
+    [
+        ("entry_stop_limit_pct", 0.09),
+        ("entry_stop_limit_pct", 0),
+        ("entry_stop_limit_pct", 20.1),
+        ("plain_stop_reserve_pct", -0.1),
+        ("plain_stop_reserve_pct", 50.1),
+        ("plain_stop_reserve_pct", None),
+    ],
+)
+def test_stop_entry_settings_out_of_range_are_refused(name: str, value: float | None) -> None:
+    from src.core.config import RiskConfig
+
+    with pytest.raises(ValidationError, match=name):
+        RiskConfig.model_validate({name: value})

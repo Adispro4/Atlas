@@ -6,6 +6,7 @@ The tables are in ``strategy_registry.sqlite``. Section 5b of
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 import logging
@@ -111,7 +112,7 @@ CREATE TABLE IF NOT EXISTS backtest_signals (
 CREATE TABLE IF NOT EXISTS backtest_orders (
     run_id TEXT, signal_number INTEGER, number INTEGER, action TEXT, order_type TEXT, good_for TEXT,
     quantity REAL, limit_price REAL, stop_price REAL, target_price REAL, exit_reason TEXT, refused TEXT,
-    filled_quantity REAL, fill_price REAL, PRIMARY KEY (run_id, signal_number, number)
+    filled_quantity REAL, fill_price REAL, entry_stop_price REAL, PRIMARY KEY (run_id, signal_number, number)
 );
 CREATE TABLE IF NOT EXISTS backtest_positions (
     run_id TEXT, strategy TEXT, symbol TEXT, quantity REAL, entry_price REAL,
@@ -232,6 +233,10 @@ class RunStore:
         database.parent.mkdir(parents=True, exist_ok=True)
         with closing(self._connect()) as connection:
             connection.executescript(_TABLES)
+            columns = {row[1] for row in connection.execute("PRAGMA table_info(backtest_orders)")}
+            if "entry_stop_price" not in columns:  # a database from before stop entries
+                with contextlib.suppress(sqlite3.OperationalError):  # another process has just added it
+                    connection.execute("ALTER TABLE backtest_orders ADD COLUMN entry_stop_price REAL")
 
     def begin(self, request: StrategyBacktestRequest, settings: dict[str, Any], release_id: str | None = None) -> str:
         """Save a new run as running and return its ID."""
@@ -508,17 +513,21 @@ def repeat_run(run_id: str, strategy: str, config: SystemConfig) -> str | None:
         msg = f"the stored prices{' of ' + ', '.join(changed) if changed else ''} have changed since run {run_id}"
         raise StrategyBacktestError(msg)
     tables, _metrics_of_run = _result_rows(plan, _trade(plan, then, rates))
-    if then.risk.entry_collar_pct != json.loads(run["settings"])["risk"]["entry_collar_pct"]:
+    before, today = json.loads(run["settings"])["risk"], then.risk.model_dump(mode="json")
+    if any(before.get(name) != today[name] for name in _ENTRY_LIMITS):
         # A new limit moves the price of every entry. What counts is whether that changes a fill.
         for row in [*saved["backtest_orders"], *tables["backtest_orders"]]:
             del row["limit_price"]
+            if row["order_type"] == "STP":
+                row["order_type"] = "STP LMT"
     return _first_difference(saved, tables, strategy)
 
 
 def _settings_of(saved: dict[str, Any], config: SystemConfig) -> SystemConfig:
     """The settings of a run, with today's values of those that belong to the form of a strategy."""
     today = config.model_dump(mode="json")
-    saved["risk"]["entry_collar_pct"] = today["risk"]["entry_collar_pct"]
+    for name in (*_ENTRY_LIMITS, "plain_stop_reserve_pct"):
+        saved["risk"][name] = today["risk"][name]
     for name in ("weekly_rebalance_day", "min_fresh_data_pct"):
         saved["execution"][name] = today["execution"][name]
     saved["data"] = today["data"]
@@ -539,6 +548,7 @@ def _first_difference(
     return None
 
 
+_ENTRY_LIMITS = ("entry_collar_pct", "entry_stop_limit_pct")
 _COMPARED = ("signal", "order", "trade", "daily value")
 
 
@@ -874,6 +884,7 @@ def _result_rows(plan: RunPlan, result: StrategyBacktestResult) -> tuple[dict[st
                     "refused": order.refused,
                     "filled_quantity": float(order.filled_quantity),
                     "fill_price": _float(order.fill_price),
+                    "entry_stop_price": _float(order.entry_stop),
                 }
             )
     return tables, metrics("")

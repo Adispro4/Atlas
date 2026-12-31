@@ -78,7 +78,6 @@ class TestConstructBracketOrder:
             limit_price=Decimal("150"),
             stop_loss_price=145.0,
             take_profit_price=160.0,
-            last_price=Decimal("150"),
         )
         assert error is None
         assert len(orders) == 3
@@ -96,7 +95,6 @@ class TestConstructBracketOrder:
             limit_price=Decimal("150"),
             stop_loss_price=145.0,
             take_profit_price=160.0,
-            last_price=Decimal("150"),
         )
         parent_order = orders[0][2]
         assert parent_order.transmit is False
@@ -111,7 +109,6 @@ class TestConstructBracketOrder:
             limit_price=Decimal("150"),
             stop_loss_price=145.0,
             take_profit_price=160.0,
-            last_price=Decimal("150"),
         )
         tp_order = orders[1][2]
         assert tp_order.transmit is False
@@ -126,7 +123,6 @@ class TestConstructBracketOrder:
             limit_price=Decimal("150"),
             stop_loss_price=145.0,
             take_profit_price=160.0,
-            last_price=Decimal("150"),
         )
         sl_order = orders[2][2]
         assert sl_order.transmit is True
@@ -141,7 +137,6 @@ class TestConstructBracketOrder:
             limit_price=Decimal("150"),
             stop_loss_price=145.0,
             take_profit_price=160.0,
-            last_price=Decimal("150"),
         )
         tp_order = orders[1][2]
         assert tp_order.orderType == "LMT"
@@ -156,7 +151,6 @@ class TestConstructBracketOrder:
             limit_price=Decimal("150"),
             stop_loss_price=145.0,
             take_profit_price=160.0,
-            last_price=Decimal("150"),
         )
         sl_order = orders[2][2]
         assert sl_order.orderType == "STP"
@@ -171,7 +165,6 @@ class TestConstructBracketOrder:
             limit_price=Decimal("150"),
             stop_loss_price=145.0,
             take_profit_price=160.0,
-            last_price=Decimal("150"),
         )
         parent_order = orders[0][2]
         tp_order = orders[1][2]
@@ -190,7 +183,6 @@ class TestConstructBracketOrder:
             limit_price=Decimal("150"),
             stop_loss_price=145.0,
             take_profit_price=160.0,
-            last_price=Decimal("150"),
         )
         parent_id = orders[0][0]
         tp_order = orders[1][2]
@@ -208,7 +200,6 @@ class TestConstructBracketOrder:
             limit_price=Decimal("150"),
             stop_loss_price=150.0,  # sl >= last_price
             take_profit_price=160.0,
-            last_price=Decimal("150"),
         )
         assert error is not None
         assert error.status == "rejected"
@@ -225,7 +216,6 @@ class TestConstructBracketOrder:
             limit_price=Decimal("150"),
             stop_loss_price=145.0,
             take_profit_price=150.0,  # tp <= last_price
-            last_price=Decimal("150"),
         )
         assert error is not None
         assert error.status == "rejected"
@@ -241,7 +231,6 @@ class TestConstructBracketOrder:
             limit_price=Decimal("150"),
             stop_loss_price=150.0,  # sl <= last_price for SELL
             take_profit_price=140.0,
-            last_price=Decimal("150"),
         )
         assert error is not None
         assert error.rejection_reason == "invalid_bracket_prices"
@@ -256,7 +245,6 @@ class TestConstructBracketOrder:
             limit_price=Decimal("150"),
             stop_loss_price=160.0,
             take_profit_price=150.0,  # tp >= last_price for SELL
-            last_price=Decimal("150"),
         )
         assert error is not None
         assert error.rejection_reason == "invalid_bracket_prices"
@@ -271,7 +259,6 @@ class TestConstructBracketOrder:
             limit_price=Decimal("150"),
             stop_loss_price=160.0,  # sl > last_price
             take_profit_price=140.0,  # tp < last_price
-            last_price=Decimal("150"),
         )
         assert error is None
         assert len(orders) == 3
@@ -286,7 +273,6 @@ class TestConstructBracketOrder:
             limit_price=Decimal("150"),
             stop_loss_price=float("nan"),
             take_profit_price=160.0,
-            last_price=Decimal("150"),
         )
         assert error is not None
         assert error.status == "validation_error"
@@ -302,7 +288,6 @@ class TestConstructBracketOrder:
             limit_price=Decimal("150"),
             stop_loss_price=145.0,
             take_profit_price=float("inf"),
-            last_price=Decimal("150"),
         )
         assert error is not None
         assert error.status == "validation_error"
@@ -317,7 +302,6 @@ class TestConstructBracketOrder:
             limit_price=Decimal("150"),
             stop_loss_price=145.0,
             take_profit_price=160.0,
-            last_price=Decimal("150"),
         )
         assert orders[0][2].tif == "GTC"
 
@@ -331,7 +315,6 @@ class TestConstructBracketOrder:
             limit_price=Decimal("150"),
             stop_loss_price=145.0,
             take_profit_price=160.0,
-            last_price=Decimal("150"),
         )
         assert orders[0][2].tif == "DAY"
 
@@ -345,7 +328,6 @@ class TestConstructBracketOrder:
             limit_price=Decimal("150"),
             stop_loss_price=145.0,
             take_profit_price=160.0,
-            last_price=Decimal("150"),
         )
         assert orders[1][2].action == "SELL"
         assert orders[2][2].action == "SELL"
@@ -360,7 +342,6 @@ class TestConstructBracketOrder:
             limit_price=Decimal("150"),
             stop_loss_price=160.0,
             take_profit_price=140.0,
-            last_price=Decimal("150"),
         )
         assert orders[1][2].action == "BUY"
         assert orders[2][2].action == "BUY"

@@ -41,13 +41,24 @@ HOLD: dict[str, Any] = {
 }
 
 
-def want(position: float, stop: float = 90.0, target: float = 120.0, limit: float | None = None) -> dict[str, Any]:
-    """A signal for this signed position."""
+def want(
+    position: float,
+    stop: float = 90.0,
+    target: float = 120.0,
+    limit: float | None = None,
+    level: float | None = None,
+) -> dict[str, Any]:
+    """A signal for this signed position. With *level* the entry waits for that price."""
     return {
         "signal": -1 if position < 0 else 1,
         "confidence": 1.0,
         "target_position_size": abs(float(position)),
-        "metadata": {"stop_loss_price": stop, "take_profit_price": target, "limit_price": limit},
+        "metadata": {
+            "stop_loss_price": stop,
+            "take_profit_price": target,
+            "limit_price": limit,
+            "entry_stop_price": level,
+        },
     }
 
 
@@ -443,9 +454,14 @@ class Basket(BaseUniverseStrategy):
     """Answers with the next of *targets*, and with the last one from then on."""
 
     def __init__(
-        self, *targets: dict[str, float], symbols: str = "XYZ", limits: dict[str, float] | None = None
+        self,
+        *targets: dict[str, float],
+        symbols: str = "XYZ",
+        limits: dict[str, float] | None = None,
+        stops: dict[str, float] | None = None,
     ) -> None:
         self._symbols, self._targets, self._limits = list(symbols), list(targets), limits or {}
+        self._stops = stops or {}
         self.seen: list[dict[str, pd.DataFrame]] = []
         super().__init__()
 
@@ -457,7 +473,13 @@ class Basket(BaseUniverseStrategy):
     def generate_portfolio(self, universe_data: dict[str, pd.DataFrame]) -> Any:
         self.seen.append(universe_data)
         target = self._targets.pop(0) if len(self._targets) > 1 else self._targets[0]
-        return {"positions": target, "confidence": 1.0, "metadata": {}, "limit_prices": self._limits}
+        return {
+            "positions": target,
+            "confidence": 1.0,
+            "metadata": {},
+            "limit_prices": self._limits,
+            "entry_stop_prices": {symbol: price for symbol, price in self._stops.items() if symbol in target},
+        }
 
     def on_fill(self, fill_event: dict[str, object]) -> None:
         pass
@@ -1216,3 +1238,320 @@ def test_a_strategy_with_symbols_of_two_markets_is_refused(item: TradedStrategy)
     bars = {symbol: frame([FLAT, FLAT]) for symbol in "XLY"}
     with pytest.raises(StrategyBacktestError, match="uses symbols from London and New York"):
         tester.run([item], bars, calendars(MONDAY, date(2026, 1, 9)), MONDAY)
+
+
+# ── Entries that wait for a level ────────────────────────────────────────────
+
+TRIGGER: Row = (101, 106, 100, 104)
+"""Opens below a level of 105 and reaches it."""
+
+
+@pytest.mark.parametrize(
+    ("day", "price"),
+    [
+        (TRIGGER, "105"),
+        ((106, 108, 105.5, 107), "106"),
+        ((109, 110, 107, 108), "107.10"),
+        ((109, 110, 108, 109), None),
+        ((101, 104.99, 100, 103), None),
+    ],
+    ids=["triggers", "opens-beyond-the-level", "comes-back-to-the-limit", "stays-beyond", "never-reaches"],
+)
+def test_the_fill_of_a_stop_entry(day: Row, price: str | None) -> None:
+    result = run(script(want(10, level=105)), [FLAT, day])
+    order = result.signals[0].orders[0]
+    assert (order.order_type, order.good_for, order.entry_stop, order.limit_price) == (
+        "STP LMT",
+        "DAY",
+        Decimal(105),
+        Decimal("107.10"),
+    )
+    assert (order.filled_quantity, order.fill_price) == ((10, Decimal(price)) if price else (0, None))
+    assert [p.quantity for p in result.open_positions] == ([10] if price else [])
+
+
+def test_a_stop_entry_that_did_not_fill_is_gone_the_next_day() -> None:
+    result = run(script(want(10, level=105)), [FLAT, (109, 110, 108, 109), TRIGGER])
+    assert result.open_positions == []
+    assert [len(record.orders) for record in result.signals] == [1, 0]
+
+
+@pytest.mark.parametrize(
+    ("day", "price"),
+    [
+        ((99, 100, 94, 96), "95"),
+        ((94, 94.5, 92, 93.5), "94"),
+        ((92, 93.5, 91, 92), "93.10"),
+        ((92, 93, 91, 92), None),
+        ((99, 100, 95.01, 96), None),
+    ],
+    ids=["triggers", "opens-beyond-the-level", "comes-back-to-the-limit", "stays-beyond", "never-reaches"],
+)
+def test_the_fill_of_a_stop_entry_of_a_short_sale(day: Row, price: str | None) -> None:
+    result = run(script(want(-10, stop=110, target=80, level=95)), [FLAT, day])
+    order = result.signals[0].orders[0]
+    assert (order.action, order.entry_stop, order.limit_price) == ("SELL", Decimal(95), Decimal("93.10"))
+    assert order.fill_price == (Decimal(price) if price else None)
+    assert [p.quantity for p in result.open_positions] == ([-10] if price else [])
+
+
+@pytest.mark.parametrize(
+    ("day", "exit_price", "reason"),
+    [
+        ((101, 106, 89, 95), 90, "stop_loss"),
+        ((101, 106, 89, 104), 90, "stop_loss"),  # the low may have come first: the worse case counts
+        ((101, 121, 100, 118), 120, "take_profit"),
+        ((106, 121, 105, 110), 120, "take_profit"),  # filled at the open, so the whole day came after
+        ((109, 121, 107, 120.5), 120, "take_profit"),
+        ((109, 121, 107, 110), None, None),  # came back to the limit: only the close is known to be later
+    ],
+)
+def test_stop_and_target_on_the_day_of_a_stop_entry(day: Row, exit_price: int | None, reason: str | None) -> None:
+    result = run(script(want(10, level=105)), [FLAT, day])
+    assert result.signals[0].orders[0].filled_quantity == 10
+    assert [(t.exit_price, t.exit_reason) for t in result.trades] == ([(exit_price, reason)] if reason else [])
+
+
+OFF = {"entry_stop_limit_pct": None}
+
+
+@pytest.mark.parametrize(("day", "price"), [(TRIGGER, 105), ((150, 151, 149, 150), 150), ((101, 104, 100, 103), None)])
+def test_without_the_limit_setting_a_stop_entry_pays_any_open(day: Row, price: int | None) -> None:
+    result = run(script(want(10, target=200, level=105)), [FLAT, day], settings=config(**OFF))
+    order = result.signals[0].orders[0]
+    assert (order.order_type, order.good_for, order.entry_stop, order.limit_price) == ("STP", "DAY", 105, None)
+    assert order.fill_price == price
+
+
+@pytest.mark.parametrize(
+    ("risk", "limit", "refused"),
+    [
+        ({}, 107.10, None),
+        ({}, 107.11, "price_cap_exceeded"),
+        (OFF, 115.0, None),
+    ],
+)
+def test_the_own_limit_of_a_stop_entry(risk: dict[str, Any], limit: float, refused: str | None) -> None:
+    result = run(script(want(10, limit=limit, level=105)), [FLAT, FLAT], settings=config(**risk))
+    record = result.signals[0]
+    order = record.orders[0]
+    assert (record.reason, order.refused) == (refused, refused)
+    assert (order.order_type, order.limit_price) == ("STP LMT", Decimal(str(limit)))
+
+
+def test_a_level_far_from_the_last_close_is_no_reason_to_refuse() -> None:
+    result = run(script(want(10, stop=150, target=250, level=200)), [FLAT, FLAT])
+    assert (result.signals[0].outcome, result.signals[0].reason) == ("submitted", None)
+
+
+@pytest.mark.parametrize(
+    ("risk", "stop", "target", "refused"),
+    [
+        ({}, 104.99, 107.11, None),  # the stop-loss may be above the last close
+        ({}, 105, 120, "invalid_bracket_prices"),
+        ({}, 90, 107.10, "invalid_bracket_prices"),
+        (OFF, 104.99, 105.01, None),  # without a limit the level takes its place
+        (OFF, 90, 105, "invalid_bracket_prices"),
+        (OFF, 105, 120, "invalid_bracket_prices"),
+    ],
+)
+def test_brackets_have_to_fit_the_level_and_the_limit(
+    risk: dict[str, Any], stop: float, target: float, refused: str | None
+) -> None:
+    plan = script(want(10, stop=stop, target=target, level=105))
+    result = run(plan, [FLAT, FLAT], settings=config(**risk))
+    assert result.signals[0].orders[0].refused == refused
+
+
+@pytest.mark.parametrize(
+    ("position", "level", "limit", "risk", "wanted"),
+    [
+        (1, None, None, {}, 100),  # without a level: the last close
+        (1, 105, None, {}, 93),  # 10,000 dollars at the limit of 107.10
+        (1, 105, 106.0, {}, 94),
+        (1, 105, None, OFF, 90),  # no limit: the level and 5% on top
+        (-1, 95, None, {}, -105),  # a short sale brings at most its level
+    ],
+)
+def test_a_share_of_the_capital_is_sized_at_the_most_it_can_cost(
+    position: int, level: float | None, limit: float | None, risk: dict[str, Any], wanted: int
+) -> None:
+    stop, target = (90, 120) if position > 0 else (110, 80)
+    signal = want(position, stop=stop, target=target, limit=limit, level=level) | {"capital_share": 0.1}
+    result = run(script(signal), [FLAT, FLAT], settings=config(**risk))
+    assert (result.signals[0].wanted, result.signals[0].reason) == (wanted, None)
+
+
+@pytest.mark.parametrize(("level", "size"), [(None, 7), (105, 6)])
+def test_the_largest_order_counts_the_limit_of_a_stop_entry(level: float | None, size: int) -> None:
+    result = run(script(want(10, level=level)), [FLAT, FLAT], settings=config(per_strategy_max_notional=700.0))
+    assert result.signals[0].orders[0].quantity == size
+
+
+@pytest.mark.parametrize(("equity_of_account", "reason"), [("1071", None), ("1070", "insufficient_capital")])
+def test_the_capital_of_a_strategy_counts_the_limit(equity_of_account: str, reason: str | None) -> None:
+    """10 shares at a limit of 107.10. At the last close of 100 both would be enough."""
+    days = weekdays(2)
+    tester = StrategyBacktester(
+        config(concentration_limit_pct=100.0),
+        ExchangeRates({}),
+        initial_equity=Decimal(10) * Decimal(equity_of_account),
+        currencies=["USD"],
+    )
+    item = TradedStrategy(Scripted("one", script(want(10, level=105))), 0.1, "X")
+    result = tester.run([item], {"X": frame([FLAT, FLAT])}, us(days), days[1])
+    assert result.signals[0].reason == reason
+
+
+@pytest.mark.parametrize(("pct", "second"), [(31.42, None), (31.41, "concentration_limit")])
+def test_a_waiting_stop_entry_counts_with_its_limit_for_the_concentration(pct: float, second: str | None) -> None:
+    """20 shares at 107.10 and 10 at 100 are 3,142 dollars of 10,000."""
+    reasons = two(want(20, level=105), want(10), (0.5, 0.5), concentration_limit_pct=pct)
+    assert reasons == [None, second]
+
+
+@pytest.mark.parametrize(("pct", "second"), [(20.71, None), (20.70, "currency_exposure_limit")])
+def test_a_waiting_stop_entry_counts_with_its_limit_for_the_currency(pct: float, second: str | None) -> None:
+    """20 shares at 107.10 and 20 at 100 dollars are 2,071 pounds of 10,000."""
+    days = weekdays(2)
+    rates = ExchangeRates({("GBP", "USD"): dict.fromkeys(days, Decimal(2))})
+    tester = StrategyBacktester(
+        config(max_currency_exposure_pct=pct), rates, initial_equity=Decimal(10_000), currencies=["GBP"]
+    )
+    items = [
+        TradedStrategy(Scripted("first", script(want(20, level=105))), 0.5, "X"),
+        TradedStrategy(Scripted("second", script(want(20))), 0.5, "Y"),
+    ]
+    result = tester.run(items, {symbol: frame([FLAT, FLAT]) for symbol in "XY"}, us(days), days[1])
+    assert [record.reason for record in result.signals] == [None, second]
+
+
+# ── Weekly entries that wait ─────────────────────────────────────────────────
+
+
+def weekly(
+    rows: Sequence[Row], plan: Callable[[pd.DataFrame], dict[str, Any]] | None = None
+) -> tuple[StrategyBacktestResult, Scripted]:
+    """A weekly strategy from Monday 12 January on, which always wants to buy above 105."""
+    days = weekdays(len(rows))
+    strategy = Scripted("one", plan or (lambda _bars: want(10, level=105)))
+    tester = StrategyBacktester(config(), ExchangeRates({}), initial_equity=Decimal(100_000), currencies=["USD"])
+    item = TradedStrategy(strategy, 1.0, "X", schedule="weekly")
+    return tester.run([item], {"X": frame(rows, days)}, us(days), days[5]), strategy
+
+
+def test_a_weekly_entry_is_sent_again_until_the_next_run() -> None:
+    result, strategy = weekly([FLAT] * 11)
+    days = weekdays(11)
+    assert [record.day for record in result.signals] == days[5:]
+    assert [record.orders[0].order_type for record in result.signals] == ["STP LMT"] * 6
+    friday, next_friday = (pd.Timestamp(days[number], tz="UTC") for number in (4, 9))
+    assert [bars.index[-1] for bars in strategy.seen] == [friday] * 5 + [next_friday]
+    assert all(bars.equals(strategy.seen[0]) for bars in strategy.seen[:5])
+    assert result.open_positions == []
+
+
+def test_a_weekly_entry_that_fills_later_in_the_week_is_not_sent_again() -> None:
+    result, _ = weekly([FLAT] * 7 + [TRIGGER, FLAT, FLAT, FLAT])
+    days = weekdays(11)
+    assert [record.day for record in result.signals] == [*days[5:8], days[10]]
+    assert result.signals[2].orders[0].fill_price == 105
+    assert result.signals[3].outcome == "no_delta"
+
+
+def test_a_weekly_entry_that_was_stopped_out_is_not_sent_again_in_that_week() -> None:
+    result, _ = weekly([FLAT] * 6 + [(101, 106, 89, 95), FLAT, FLAT, FLAT, FLAT])
+    days = weekdays(11)
+    assert [(t.exit_day, t.exit_reason) for t in result.trades] == [(days[6], "stop_loss")]
+    assert [record.day for record in result.signals] == [days[5], days[6], days[10]]
+    assert result.signals[2].orders[0].order_type == "STP LMT"  # the next run decides anew
+
+
+def test_a_weekly_signal_without_a_level_is_not_sent_again() -> None:
+    result, _ = weekly([FLAT] * 11, lambda _bars: want(10, limit=98))
+    days = weekdays(11)
+    assert [record.day for record in result.signals] == [days[5], days[10]]
+
+
+def test_a_jump_on_monday_stops_the_repeat_on_tuesday() -> None:
+    result, _ = weekly([FLAT] * 5 + [(70, 70, 60, 61)] + [(61, 62, 60, 61)])
+    monday, tuesday = result.signals
+    assert monday.outcome == "submitted"
+    assert (tuesday.day, tuesday.outcome, tuesday.orders) == (weekdays(7)[6], "missed", [])
+    assert tuesday.reason == (
+        f"daily bars to check: X moved by -40% on {weekdays(6)[5]}, and more than 25% may be wrong data"
+    )
+
+
+# ── Universe strategies with entries that wait ───────────────────────────────
+
+
+@pytest.mark.parametrize(
+    ("day", "price"),
+    [(TRIGGER, 105), ((106, 108, 105.5, 107), 106), ((101, 104, 100, 103), None)],
+    ids=["triggers", "opens-beyond-the-level", "never-reaches"],
+)
+def test_a_basket_buys_at_its_level_and_sizes_at_the_limit(day: Row, price: int | None) -> None:
+    basket = Basket({"X": 0.5}, stops={"X": 105.0})
+    result = run_basket(basket, {"X": [FLAT, day], "Y": [FLAT] * 2, "Z": [FLAT] * 2})
+    order = result.signals[0].orders[0]
+    assert (order.order_type, order.good_for, order.entry_stop, order.limit_price) == (
+        "STP LMT",
+        "DAY",
+        Decimal(105),
+        Decimal("107.10"),
+    )
+    assert order.quantity == 46  # 5,000 dollars at 107.10, not at 100
+    assert (order.filled_quantity, order.fill_price) == ((46, price) if price else (0, None))
+
+
+def test_a_stop_buy_after_sells_waits_for_its_level() -> None:
+    basket = Basket({"X": 1.0}, {"Y": 1.0}, stops={"Y": 105.0})
+    rows = {"X": [FLAT, FLAT, (90, 91, 89, 90)], "Y": [FLAT, FLAT, TRIGGER], "Z": [FLAT] * 3}
+    result = run_basket(basket, rows)
+    buy = next(s.orders[0] for s in result.signals if s.symbol == "Y" and s.orders)
+    # X sold at 90 leaves 9,000 dollars, and a share of Y may cost 107.10
+    assert (buy.quantity, buy.good_for, buy.fill_price) == (84, "DAY", 105)
+    assert held(result) == {"Y": 84}
+
+
+def test_the_atr_brackets_of_a_stop_buy_are_measured_from_the_level() -> None:
+    settings = config().model_dump()
+    settings["execution"]["universe_bracket_overrides"] = {"basket": {"bracket_policy": "atr_bracket", "atr_period": 2}}
+    quiet: Row = (100, 101, 99, 100)  # an average range of 2, so the stop is 4 below and the target 6 above
+    basket = Basket({"X": 0.1}, stops={"X": 105.0})
+    rows = {"X": [quiet] * 3 + [TRIGGER], "Y": [quiet] * 4, "Z": [quiet] * 4}
+    days = weekdays(4)
+    tester = StrategyBacktester(
+        SystemConfig.model_validate(settings), ExchangeRates({}), initial_equity=Decimal(10_000), currencies=["USD"]
+    )
+    bars = {symbol: frame(prices, days) for symbol, prices in rows.items()}
+    result = tester.run([TradedStrategy(basket, 1.0)], bars, us(days), days[3])
+    order = result.signals[0].orders[0]
+    assert (order.refused, order.brackets) == (None, (Decimal(101), Decimal(111)))
+    assert order.fill_price == 105
+
+
+# ── A replay with entries that waited ────────────────────────────────────────
+
+
+@pytest.mark.parametrize(
+    ("waited", "sent"),
+    [({5: False}, True), ({5: True}, False), ({}, False), ({4: False}, False), ({5: False, 6: True}, False)],
+    ids=["waits", "had-filled", "none-sent", "from-last-week", "filled-on-tuesday"],
+)
+def test_a_replay_that_starts_mid_week_sends_a_waiting_entry_again(waited: dict[int, bool], sent: bool) -> None:
+    days = weekdays(10)
+    start = days[7]  # Wednesday
+    past = TradedPast(
+        start,
+        dict.fromkeys(days[7:], TERMS),
+        stop_entries={days[n]: filled for n, filled in waited.items()},
+    )
+    tester = StrategyBacktester(config(), ExchangeRates({}), initial_equity=Decimal(1000), currencies=["USD"])
+    strategy = Scripted("one", lambda _bars: want(1, level=105))
+    item = TradedStrategy(strategy, 0.2, "X", schedule="weekly", release="one_x")
+    result = tester.run([item], {"X": frame([FLAT] * 10, days)}, us(days), start, past=past)
+    assert [record.day for record in result.signals] == (days[7:] if sent else [])
+    if sent:
+        assert strategy.seen[0].index[-1] == pd.Timestamp(days[4], tz="UTC")

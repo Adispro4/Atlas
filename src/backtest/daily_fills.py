@@ -9,21 +9,21 @@ beyond it, a stop-loss fills with slippage, and it goes before a target.
 from __future__ import annotations
 
 from dataclasses import dataclass
-from decimal import ROUND_CEILING, ROUND_FLOOR, Decimal
 from typing import TYPE_CHECKING
 
+from src.core.entry_fills import stop_entry_fill, worse_price
 from src.core.precision import to_execution_decimal
 
 
 if TYPE_CHECKING:
     from datetime import date
+    from decimal import Decimal
 
     from src.core.config import TransactionCostConfig
+    from src.core.entry_fills import EntryFill, EntryMoment
 
 
 __all__: list[str] = ["CommissionRule", "DayBar", "FillRule"]
-
-_PRICE_STEP = Decimal("0.0001")
 
 
 @dataclass(frozen=True)
@@ -59,25 +59,27 @@ class FillRule:
         best = bar.low if action == "BUY" else bar.high
         return limit if _reaches(action, best, self._better(action, limit)) else None
 
-    def stop(self, action: str, stop: Decimal, bar: DayBar) -> Decimal | None:
-        """A stop-loss that was working all day."""
-        if _reaches(_opposite(action), bar.open, stop):
+    def stop_entry(self, action: str, stop: Decimal, limit: Decimal | None, bar: DayBar) -> EntryFill | None:
+        """An entry that waits for the price to reach *stop*. *limit* is the worst price it accepts."""
+        return stop_entry_fill(action, stop, limit, opens=bar.open, high=bar.high, low=bar.low, slippage=self._slippage)
+
+    def stop(self, action: str, stop: Decimal, bar: DayBar, *, entered: EntryMoment = "open") -> Decimal | None:
+        """A stop-loss. *entered* is when an entry on this day filled: what may have come after it counts."""
+        if entered == "open" and _reaches(_opposite(action), bar.open, stop):
             return self._worse(action, bar.open)
         worst = bar.high if action == "BUY" else bar.low
         return self._worse(action, stop) if _reaches(_opposite(action), worst, stop) else None
 
-    def target(self, action: str, target: Decimal, bar: DayBar, *, entered_after_open: bool) -> Decimal | None:
-        """A target. If the entry filled during the day, only the close is known to come after it."""
-        if entered_after_open:
+    def target(self, action: str, target: Decimal, bar: DayBar, *, entered: EntryMoment = "open") -> Decimal | None:
+        """A target. *entered* is when an entry on this day filled: only what certainly came after it counts."""
+        if entered == "return":
             return target if _reaches(action, bar.close, self._better(action, target)) else None
-        if _reaches(action, bar.open, target):
+        if entered == "open" and _reaches(action, bar.open, target):
             return bar.open
         return self.limit_after_open(action, target, bar)
 
     def _worse(self, action: str, price: Decimal) -> Decimal:
-        if action == "BUY":
-            return (price * (1 + self._slippage)).quantize(_PRICE_STEP, ROUND_CEILING)
-        return (price * (1 - self._slippage)).quantize(_PRICE_STEP, ROUND_FLOOR)
+        return worse_price(action, price, self._slippage)
 
     def _better(self, action: str, price: Decimal) -> Decimal:
         return price * (1 - self._slippage) if action == "BUY" else price * (1 + self._slippage)

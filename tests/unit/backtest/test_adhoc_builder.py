@@ -1716,6 +1716,18 @@ class TestRunOrchestrator:
         assert len(results) == 1
         assert results[0].symbol == "AAPL"
 
+    @pytest.mark.parametrize(("bar_size", "minutes"), [("1 day", 390.0), ("5 mins", 5.0)])
+    def test_bar_length_is_in_trading_minutes(self, tmp_path: Path, bar_size: str, minutes: float) -> None:
+        """A day has 390 minutes of trading, not the 1440 of the calendar (S21)."""
+        from unittest.mock import MagicMock
+
+        runner, _ = self._build_runner(tmp_path)
+        runner._run_simulation = MagicMock(return_value={"num_trades": 0})
+
+        runner.run(config=_make_config(), symbols=["AAPL"], bar_size=bar_size, sec_type="STK")
+
+        assert runner._run_simulation.call_args.args[2] == minutes
+
     def test_all_symbols_fail_raises(self, tmp_path: Path) -> None:
         """All symbols failing raises AdhocBacktestError."""
         from unittest.mock import MagicMock

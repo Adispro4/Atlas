@@ -5,9 +5,37 @@ from ``ParquetStore``, evaluates config-driven strategies (``SimulationConfig``)
 and produces trade-by-trade output compatible with downstream analysis tools
 (Monte Carlo 9.3, MAE/MFE 9.5, reporting 3.5, metrics).
 
+**Fill rules** (version ``SIMULATION_FILL_RULES``). A daily bar hides the path of
+the price, so where it leaves a doubt the worse outcome is assumed.
+
+- A signal is read on a close. Size, stop-loss and target come from that bar.
+  Sizes are whole shares.
+- ``NEXT_OPEN`` buys at the next open, ``LIMIT`` places a limit order for the
+  next bar only, ``SAME_CLOSE`` assumes an order at the close of the signal.
+- ``STOP`` places a stop entry for the next bar only, filled by
+  ``src.core.entry_fills``. Its level is read on the signal bar. Size and cash
+  are fixed at the price limit, without one at the level. Stop-loss and target
+  are measured from the level, and without both on their side of the order there
+  is no order.
+- A stop-loss fills at the open when the bar opens beyond it, else at its price.
+  A target and a limit entry fill at a better open, else only when the price
+  goes beyond them by the slippage setting. A stop-loss goes before a target.
+- Entries that fill at the open come first, then those later in the day.
+- The entry bar counts. After a limit entry during the day, a target fills only
+  if the close reaches it. ``same_bar_exit="bar_direction"`` reads the order of
+  high and low after a triggered stop entry from the direction of the bar.
+- An exit rule sells at the next open, under ``SAME_CLOSE`` at the close.
+- Nothing trades on a day without a bar. A position whose data ends before the
+  run does closes at its last close less ``backtest.end_of_data_haircut_pct``.
+- Short positions pay ``backtest.short_borrow_pct`` a year by calendar days.
+
+**Equity of a strategy**: its share of the start capital (start capital divided
+by the number of strategies) plus its own profit, open positions valued at the
+close. The curves of all strategies add up to the portfolio's.
+
 **Import boundary** — ALLOWED: numpy, pandas, pydantic, logging, sqlite3, uuid,
 pathlib, datetime, math, json, typing, dataclasses, src.core.*, src.indicators.*,
-src.backtest.sizing_rules, src.backtest.metrics, src.backtest._numpy_fallback,
+src.backtest.daily_fills, src.backtest.sizing_rules, src.backtest.metrics, src.backtest._numpy_fallback,
 src.backtest.trade_analysis, src.data.historical.parquet_store.
 
 **FORBIDDEN**: src.gateway, src.execution, src.dashboard, src.notifications.
@@ -24,10 +52,11 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 import sqlite3
 import uuid
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal, Self
 
@@ -36,8 +65,10 @@ import pandas as pd
 from pydantic import BaseModel, Field, model_validator
 
 from src.backtest._numpy_fallback import TRADE_RECORD_DTYPE
+from src.backtest.daily_fills import CommissionRule, DayBar, FillRule
 from src.backtest.sizing_rules import SizingRuleConfig
 from src.core.errors import SimulationError
+from src.core.precision import to_execution_decimal
 from src.core.ranking import (
     compute_composite_score,
     momentum_score,
@@ -54,6 +85,7 @@ if TYPE_CHECKING:
     from numpy.typing import NDArray
 
     from src.core.config import SystemConfig
+    from src.core.entry_fills import EntryMoment
     from src.data.historical.parquet_store import ParquetStore
 
 
@@ -61,6 +93,12 @@ logger = logging.getLogger(__name__)
 
 
 # ── Module-level constants ────────────────────────────────────────────────────
+
+SIMULATION_FILL_RULES = 2
+"""Version of the fill rules, saved with each run. Runs saved without it used version 1."""
+
+_LEVEL_DECIMALS = 8
+"""Decimals of a stop entry level and its limit, so that float noise does not move them past a price."""
 
 _MULTI_OUTPUT_INDICATORS: frozenset[str] = frozenset({"macd", "bollinger_bands", "stochastic"})
 """Indicators that return a tuple of arrays instead of a single array."""
@@ -76,6 +114,8 @@ INDICATOR_DISPATCH: dict[str, Callable[..., Any]] = {
     "stochastic": core.stochastic,
     "vwap": core.vwap,
     "obv": core.obv,
+    "highest": core.highest,
+    "lowest": core.lowest,
 }
 """Maps indicator name strings to ``src/indicators/core.py`` functions.
 
@@ -100,10 +140,13 @@ INDICATOR_INPUT_COLUMNS: dict[str, list[str]] = {
     "stochastic": ["high", "low", "close"],
     "vwap": ["close", "volume"],
     "obv": ["close", "volume"],
+    "highest": ["close"],
+    "lowest": ["close"],
 }
 """Each indicator function's fixed set of required OHLCV columns.
 
-For single-column indicators (sma, ema, rsi, macd, bollinger_bands),
+For single-column indicators (sma, ema, rsi, macd, bollinger_bands, highest,
+lowest),
 ``IndicatorRef.column`` overrides which OHLCV column is used as the
 primary input (default: ``"close"``).  For multi-column indicators
 (atr, adx, stochastic, vwap, obv), the column inputs are fixed by
@@ -120,7 +163,8 @@ class IndicatorRef(BaseModel):
     Attributes:
         indicator: Name of the indicator function (must be in INDICATOR_DISPATCH).
         column: Primary OHLCV input column (default: ``"close"``).  Only used
-            for single-column indicators (sma, ema, rsi, macd, bollinger_bands).
+            for single-column indicators (sma, ema, rsi, macd, bollinger_bands,
+            highest, lowest).
             Multi-column indicators (atr, adx, stochastic, vwap, obv) use
             fixed column sets per their function signatures.
         params: Numeric parameters passed to the indicator function (e.g. period=14).
@@ -239,6 +283,31 @@ class LimitPriceConfig(BaseModel):
     offset_pct: float | None = None
 
 
+class StopPriceConfig(BaseModel):
+    """The level of a ``STOP`` entry, read on the signal bar.
+
+    ``offset_pct`` and ``atr`` put it beyond the close: above for a long entry,
+    below for a short one. ``indicator`` takes the value of the indicator.
+    """
+
+    model_config = {"frozen": True, "strict": True}
+
+    mode: Literal["offset_pct", "atr", "indicator"]
+    offset_pct: float | None = Field(default=None, ge=0.0)
+    multiplier: float | None = Field(default=None, ge=0.0)
+    indicator: IndicatorRef | None = None
+
+    @model_validator(mode="after")
+    def _validate_active_mode_field(self) -> Self:
+        """Enforce that the active mode's required field is set."""
+        field_map: dict[str, str] = {"offset_pct": "offset_pct", "atr": "multiplier", "indicator": "indicator"}
+        required_field = field_map[self.mode]
+        if getattr(self, required_field) is None:
+            msg = f"mode={self.mode!r} requires {required_field} to be set (got None)"
+            raise ValueError(msg)
+        return self
+
+
 class SimulationConfig(BaseModel):
     """Complete strategy definition as a configuration object.
 
@@ -256,8 +325,12 @@ class SimulationConfig(BaseModel):
     exit_rule: list[IndicatorCondition] | None = None
     exit_stop: ExitStopConfig | None = None
     exit_limit: ExitLimitConfig | None = None
-    fill_model: Literal["NEXT_OPEN", "SAME_CLOSE", "LIMIT"] = "NEXT_OPEN"
+    fill_model: Literal["NEXT_OPEN", "SAME_CLOSE", "LIMIT", "STOP"] = "NEXT_OPEN"
     limit_price: LimitPriceConfig | None = None
+    stop_price: StopPriceConfig | None = None
+    stop_limit_pct: float | None = Field(default=2.0, gt=0.0)
+    """How far beyond its level a stop entry may pay. ``None``: any price."""
+    same_bar_exit: Literal["worst_case", "bar_direction"] = "worst_case"
     atr_period: int = Field(default=14, ge=1)
 
     @model_validator(mode="after")
@@ -292,6 +365,24 @@ class SimulationConfig(BaseModel):
         if self.fill_model == "LIMIT" and self.limit_price is None:
             msg = "fill_model='LIMIT' requires limit_price to be defined"
             raise ValueError(msg)
+        return self
+
+    @model_validator(mode="after")
+    def _validate_stop_fill_model(self) -> Self:
+        """Verify a STOP fill_model has a usable stop_price."""
+        if self.fill_model == "STOP" and self.stop_price is None:
+            msg = "fill_model='STOP' requires stop_price to be defined"
+            raise ValueError(msg)
+        if self.fill_model == "STOP" and self.direction == "both":
+            msg = "fill_model='STOP' has one level, so direction='both' is not possible. Use two strategies"
+            raise ValueError(msg)
+        if (
+            self.stop_price is not None
+            and self.stop_price.mode == "indicator"
+            and self.stop_price.indicator is not None
+        ):
+            _check_indicator_name(self.stop_price.indicator.indicator)
+            _check_multi_output_selector(self.stop_price.indicator)
         return self
 
     @model_validator(mode="after")
@@ -363,6 +454,33 @@ class OpenPosition:
     capital_at_entry: float
     fill_model: str
     entry_commission: float
+    entered: EntryMoment = "open"
+    """When the entry filled, on the bar of the entry. ``open`` on every later bar."""
+    entry_slipped: bool = True
+    """Whether slippage was added to the entry price."""
+    same_bar_exit: str = "worst_case"
+    """``SimulationConfig.same_bar_exit`` of the strategy."""
+    exit_pending: bool = False
+    """Whether the exit rule was met, so the position is sold at the next open."""
+    borrow_cost: float = 0.0
+    """Paid so far for borrowing the shares of a short position."""
+
+
+@dataclass(frozen=True)
+class _Order:
+    """An entry decided on the close of a bar, with everything known on that bar."""
+
+    strategy: SimulationConfig
+    symbol: str
+    side: str
+    score: float
+    quantity: float
+    limit: float | None
+    reserved: float
+    stop_price: float | None
+    target_price: float | None
+    entry_stop: float | None = None
+    """The level of a stop entry, ``None`` for any other order."""
 
 
 # ── SimulationTradeRecord NumPy Dtype ─────────────────────────────────────────
@@ -482,6 +600,11 @@ class SimulationResult(BaseModel):
     persisted: bool
     status: str
     error_message: str | None
+    per_strategy_equity: dict[str, list[float]] = Field(default_factory=dict)
+    """Share of the start capital plus own profit of each strategy, per bar."""
+    fill_rules: int = SIMULATION_FILL_RULES
+    assumptions: list[str] = Field(default_factory=list)
+    """What the numbers take for granted, in words."""
 
     @property
     def equity_curve_array(self) -> NDArray[np.float64]:
@@ -500,6 +623,7 @@ __all__: list[str] = [
     "INDICATOR_DISPATCH",
     "INDICATOR_INPUT_COLUMNS",
     "MULTI_OUTPUT_SELECTORS",
+    "SIMULATION_FILL_RULES",
     "SIMULATION_TRADE_DTYPE",
     "ExitLimitConfig",
     "ExitStopConfig",
@@ -511,6 +635,7 @@ __all__: list[str] = [
     "RankingConfig",
     "SimulationConfig",
     "SimulationResult",
+    "StopPriceConfig",
     "compute_stop_price",
     "compute_target_price",
     "to_trade_analysis_input",
@@ -936,9 +1061,8 @@ class PortfolioSimulator:
     def _compute_commission(self, quantity: float, price: float, sec_type: str) -> float:
         """Compute commission for a single fill using the config cost model.
 
-        Reads ``self._system_config.backtest.transaction_costs[sec_type]``
-        for model/rate/minimum/maximum_pct.  Falls back to zero if the
-        sec_type has no configured cost model.
+        Reads ``self._system_config.backtest.transaction_costs[sec_type]``.
+        Falls back to zero if the sec_type has no configured cost model.
         """
         backtest_cfg = getattr(self._system_config, "backtest", None)
         if backtest_cfg is None:
@@ -950,7 +1074,8 @@ class PortfolioSimulator:
         if tc is None:
             return 0.0
 
-        return _compute_commission_from_model(tc.model, tc.rate, tc.minimum, tc.maximum_pct, quantity, price)
+        cost = CommissionRule(tc).commission(to_execution_decimal(quantity), to_execution_decimal(price))
+        return float(cost)
 
     # ── Exit handling (Req 8.1-8.8, 15.3) ────────────────────────────────
 
@@ -962,37 +1087,62 @@ class PortfolioSimulator:
         indicator_cache: dict[str, NDArray[np.float64]],
         bar_idx: int,
     ) -> tuple[bool, str, float]:
-        """Evaluate three exit conditions per open position at each bar.
+        """Evaluate three exit conditions of an open position on one bar.
 
-        Priority order (Req 8.1, 8.5): ``exit_stop`` > ``exit_limit`` > ``exit_rule``.
-        First condition that triggers wins; subsequent are not evaluated.
+        Priority order: a price the open already passed, then ``exit_stop``,
+        ``exit_limit`` and ``exit_rule``.
 
-        Returns ``(triggered, exit_type, exit_price)``.
-        Returns ``(False, "", 0.0)`` when no exit conditions trigger (Req 8.7).
+        Returns ``(triggered, exit_type, exit_price)``.  The price of a stop or
+        target is the fill price, slippage included.  For ``"rule"`` it is the
+        close on which the rule was met: the caller decides when to sell.
+        Returns ``(False, "", 0.0)`` when no exit conditions trigger.
         """
-        bar_low = bar_data["low"]
-        bar_high = bar_data["high"]
-        bar_close = bar_data["close"]
-
-        # --- Gate 1: Stop-loss (highest priority) ---
-        if position.stop_price is not None:
-            triggered, price = _check_stop_trigger(position.side, position.stop_price, bar_low, bar_high)
-            if triggered:
-                return (True, "stop", price)
-
-        # --- Gate 2: Profit target ---
-        if position.target_price is not None:
-            triggered, price = _check_target_trigger(position.side, position.target_price, bar_low, bar_high)
-            if triggered:
-                return (True, "limit", price)
-
-        # --- Gate 3: Indicator-based exit rule (lowest priority) ---
-        if strategy.exit_rule is not None:
-            all_met = all(self._evaluate_entry_signal(cond, indicator_cache, bar_idx) for cond in strategy.exit_rule)
-            if all_met:
-                return (True, "rule", bar_close)
-
+        exit_type, price = self._price_exit(position, bar_data)
+        if exit_type:
+            return (True, exit_type, price)
+        if self._exit_rule_met(strategy, indicator_cache, bar_idx):
+            return (True, "rule", bar_data["close"])
         return (False, "", 0.0)
+
+    def _price_exit(self, position: OpenPosition, bar_data: dict[str, float]) -> tuple[str, float]:
+        """Exit type and fill price of the stop-loss or target on a bar, ``("", 0.0)`` if neither fills.
+
+        The open comes first: a level that the bar opens beyond fills there
+        before anything later in the day.  If an entry filled during the bar,
+        the open was before it and does not count.
+
+        The stop-loss goes before the target, except on the bar of a triggered
+        stop entry under ``bar_direction``.
+        """
+        fills = self._fill_rule()
+        action = "SELL" if position.side == "LONG" else "BUY"
+        bar = _day_bar(bar_data)
+        at_open = DayBar(bar.day, bar.open, bar.open, bar.open, bar.open)
+        levels = [("stop", position.stop_price, fills.stop), ("limit", position.target_price, fills.target)]
+        if position.entered == "trigger" and position.same_bar_exit == "bar_direction":
+            # The path is open, low, high, close on a rising bar and open, high, low, close on a falling
+            # one (mirrored for a short): either way the target can be reached before the stop-loss.
+            levels.reverse()
+            if not _adverse_after_entry(position, bar):
+                levels.pop()
+        for seen in (at_open, bar) if position.entered == "open" else (bar,):
+            for exit_type, level, fill in levels:
+                if level is not None:
+                    price = fill(action, to_execution_decimal(level), seen, entered=position.entered)
+                    if price is not None:
+                        return exit_type, float(price)
+        return "", 0.0
+
+    def _exit_rule_met(
+        self, strategy: SimulationConfig, indicator_cache: dict[str, NDArray[np.float64]], bar_idx: int
+    ) -> bool:
+        """Whether all conditions of the exit rule hold on this close."""
+        if strategy.exit_rule is None:
+            return False
+        return all(self._evaluate_entry_signal(cond, indicator_cache, bar_idx) for cond in strategy.exit_rule)
+
+    def _fill_rule(self) -> FillRule:
+        return FillRule(self._system_config.backtest.default_slippage_bps)
 
     # ── Persistence (Req 11.1-11.4) ─────────────────────────────────────
 
@@ -1027,7 +1177,7 @@ class PortfolioSimulator:
                         result.initial_capital,
                         result.final_equity,
                         result.num_trades,
-                        json.dumps(result.metrics, default=str),
+                        json.dumps({**result.metrics, "fill_rules": result.fill_rules}, default=str),
                         result.status,
                         result.error_message,
                     ),
@@ -1126,7 +1276,7 @@ class PortfolioSimulator:
             )
         return result
 
-    def _execute_simulation(  # noqa: PLR0913, PLR0912, PLR0915
+    def _execute_simulation(  # noqa: PLR0913
         self,
         *,
         run_id: str,
@@ -1158,93 +1308,32 @@ class PortfolioSimulator:
         # Phase 4: Precompute indicators
         indicator_cache = self._precompute_indicators(strat_list, aligned_data)
 
-        # Get slippage from config
-        backtest_cfg = getattr(self._system_config, "backtest", None)
-        slippage_bps: int = getattr(backtest_cfg, "default_slippage_bps", 2) if backtest_cfg else 2
+        names = [strategy.name for strategy in strat_list]
+        if len(set(names)) != len(names):
+            raise SimulationError(f"Strategy names must be unique, got {names}")
 
         # Phase 5: Main bar-by-bar loop
-        cash = initial_capital
-        open_positions: dict[tuple[str, str, str], OpenPosition] = {}
-        completed_trades: list[dict[str, object]] = []
-        per_strategy_trades: dict[str, list[dict[str, float]]] = {s.name: [] for s in strat_list}
+        book = _Book(
+            simulator=self,
+            strategies=strat_list,
+            cache=indicator_cache,
+            index=common_index,
+            has_bar={symbol: _has_bar(df, common_index) for symbol, df in symbol_data.items()},
+            sec_type=sec_type,
+            cash=initial_capital,
+            max_positions=max_positions,
+            max_positions_per_strategy=max_positions_per_strategy,
+            max_position_pct=max_position_pct,
+        )
+        share = initial_capital / len(strat_list)
         equity_curve: list[float] = []
-        pending_limit_orders: list[tuple[SimulationConfig, str, str, int, float, float]] = []
-
+        strategy_curves: dict[str, list[float]] = {name: [] for name in names}
         for bar_idx in range(num_bars):
-            # 5a. EXIT: evaluate exit conditions for all open positions
-            cash, open_positions, completed_trades, per_strategy_trades = _process_exits(
-                bar_idx=bar_idx,
-                aligned_data=aligned_data,
-                indicator_cache=indicator_cache,
-                open_positions=open_positions,
-                completed_trades=completed_trades,
-                per_strategy_trades=per_strategy_trades,
-                strat_list=strat_list,
-                cash=cash,
-                slippage_bps=slippage_bps,
-                sec_type=sec_type,
-                simulator=self,
-                num_bars=num_bars,
-            )
-
-            # 5f. Process pending LIMIT orders from previous bar
-            cash, open_positions, pending_limit_orders = _process_pending_limits(
-                bar_idx=bar_idx,
-                aligned_data=aligned_data,
-                indicator_cache=indicator_cache,
-                open_positions=open_positions,
-                pending_limit_orders=pending_limit_orders,
-                cash=cash,
-                slippage_bps=slippage_bps,
-                sec_type=sec_type,
-                max_positions=max_positions,
-                max_positions_per_strategy=max_positions_per_strategy,
-                max_position_pct=max_position_pct,
-                per_strategy_trades=per_strategy_trades,
-                simulator=self,
-            )
-
-            # 5b-5e. ENTRY: collect, rank, and fill candidates
-            cash, open_positions, pending_limit_orders = _process_entries(
-                bar_idx=bar_idx,
-                num_bars=num_bars,
-                aligned_data=aligned_data,
-                indicator_cache=indicator_cache,
-                open_positions=open_positions,
-                per_strategy_trades=per_strategy_trades,
-                strat_list=strat_list,
-                cash=cash,
-                slippage_bps=slippage_bps,
-                sec_type=sec_type,
-                max_positions=max_positions,
-                max_positions_per_strategy=max_positions_per_strategy,
-                max_position_pct=max_position_pct,
-                pending_limit_orders=pending_limit_orders,
-                simulator=self,
-            )
-
-            # 5g. Update equity curve
-            mark_to_market = 0.0
-            for pos in open_positions.values():
-                sym_close = float(aligned_data[pos.symbol]["close"].iloc[bar_idx])
-                if pos.side == "LONG":
-                    mark_to_market += pos.quantity * sym_close
-                else:
-                    mark_to_market += pos.quantity * (2.0 * pos.entry_price - sym_close)
-            equity_curve.append(cash + mark_to_market)
-
-        # Phase 6: Close all remaining positions at final bar's close
-        if open_positions:
-            final_bar = num_bars - 1
-            for key in list(open_positions.keys()):
-                pos = open_positions.pop(key)
-                sym_close = float(aligned_data[pos.symbol]["close"].iloc[final_bar])
-                exit_price = self._apply_slippage(sym_close, pos.side != "LONG", slippage_bps)
-                exit_commission = self._compute_commission(pos.quantity, exit_price, sec_type)
-                trade = _build_trade_dict(pos, final_bar, exit_price, "end_of_data", exit_commission, slippage_bps)
-                completed_trades.append(trade)
-                per_strategy_trades[pos.strategy_name].append({"pnl": float(trade["pnl"])})
-                cash += float(trade["pnl"]) + pos.quantity * pos.entry_price + pos.entry_commission
+            book.process_bar(bar_idx)
+            equity_curve.append(book.equity(bar_idx))
+            for name in names:
+                strategy_curves[name].append(share + book.profit(name, bar_idx))
+        completed_trades = book.trades
 
         # Phase 7: Build SIMULATION_TRADE_DTYPE array
         if completed_trades:
@@ -1290,7 +1379,7 @@ class PortfolioSimulator:
             if strat_trades:
                 strat_pnls = np.array([float(trade_array[t]["pnl"]) for t in strat_trades], dtype=np.float64)
                 per_strategy_metrics[strat.name] = calculator.compute_all(
-                    equity_curve=eq_arr,
+                    equity_curve=np.array(strategy_curves[strat.name], dtype=np.float64),
                     trade_pnls=strat_pnls,
                     bar_duration_minutes=bar_dur,
                 )
@@ -1320,6 +1409,8 @@ class PortfolioSimulator:
             persisted=False,
             status="completed",
             error_message=None,
+            per_strategy_equity=strategy_curves,
+            assumptions=_assumptions(strat_list),
         )
 
         # Phase 11: Persist to SQLite
@@ -1334,377 +1425,377 @@ class PortfolioSimulator:
 # ── Module-level helpers for Layer 6 (simulation loop) ────────────────────────
 
 
-def _process_exits(  # noqa: PLR0913
-    *,
-    bar_idx: int,
-    aligned_data: dict[str, pd.DataFrame],
-    indicator_cache: dict[str, dict[str, NDArray[np.float64]]],
-    open_positions: dict[tuple[str, str, str], OpenPosition],
-    completed_trades: list[dict[str, object]],
-    per_strategy_trades: dict[str, list[dict[str, float]]],
-    strat_list: list[SimulationConfig],
-    cash: float,
-    slippage_bps: int,
-    sec_type: str,
-    simulator: PortfolioSimulator,
-    num_bars: int,  # noqa: ARG001
-) -> tuple[float, dict[tuple[str, str, str], OpenPosition], list[dict[str, object]], dict[str, list[dict[str, float]]]]:
-    """Evaluate exit conditions for all open positions (Req 1.2 — exits before entries)."""
-    strat_map = {s.name: s for s in strat_list}
-    for key in list(open_positions.keys()):
-        pos = open_positions[key]
-        strategy = strat_map.get(pos.strategy_name)
-        if strategy is None:
+def _assumptions(strategies: list[SimulationConfig]) -> list[str]:
+    """What the numbers of a run take for granted, in words."""
+    lines: list[str] = []
+    for s in strategies:
+        if s.fill_model == "SAME_CLOSE":
+            lines.append(f"{s.name}: assumes an order at the close that produced its signal (SAME_CLOSE).")
+        if s.fill_model != "STOP":
             continue
-        sym_cache = indicator_cache.get(pos.symbol, {})
-        bar_data = _extract_bar_data(aligned_data, pos.symbol, bar_idx)
-        triggered, exit_type, exit_price = simulator._evaluate_exit_conditions(
-            pos,
-            strategy,
-            bar_data,
-            sym_cache,
-            bar_idx,
+        if s.stop_limit_pct is None:
+            lines.append(f"{s.name}: stop entries have no price limit, so after a gap they fill at any price.")
+        if s.same_bar_exit == "bar_direction":
+            lines.append(f"{s.name}: assumes the order of high and low within the entry bar (bar_direction).")
+    return lines
+
+
+@dataclass
+class _Book:
+    """Cash, positions, waiting orders and closed trades of one run."""
+
+    simulator: PortfolioSimulator
+    strategies: list[SimulationConfig]
+    cache: dict[str, dict[str, NDArray[np.float64]]]
+    index: pd.DatetimeIndex
+    has_bar: dict[str, NDArray[np.bool_]]
+    sec_type: str
+    cash: float
+    max_positions: int
+    max_positions_per_strategy: int | None
+    max_position_pct: float
+
+    def __post_init__(self) -> None:
+        backtest = self.simulator._system_config.backtest
+        self.slippage_bps: int = backtest.default_slippage_bps
+        self.haircut: float = backtest.end_of_data_haircut_pct / 100.0
+        self.borrow_rate: float = backtest.short_borrow_pct / 100.0
+        self.positions: dict[tuple[str, str, str], OpenPosition] = {}
+        self.orders: list[_Order] = []
+        self.trades: list[dict[str, Any]] = []
+        self.by_name = {strategy.name: strategy for strategy in self.strategies}
+        # Results of the closed trades of each strategy, as a running total and one by one for Kelly sizing.
+        self.realized = dict.fromkeys(self.by_name, 0.0)
+        self.completed: dict[str, list[dict[str, float]]] = {name: [] for name in self.by_name}
+        self.last_bar = {symbol: int(np.flatnonzero(has)[-1]) for symbol, has in self.has_bar.items() if has.any()}
+        self.marks: dict[str, NDArray[np.float64]] = {
+            symbol: pd.Series(np.where(has, self.cache[symbol]["_raw_close"], np.nan)).ffill().to_numpy()
+            for symbol, has in self.has_bar.items()
+        }
+
+    # ── Order of events on one bar ────────────────────────────────────────
+
+    def process_bar(self, t: int) -> None:
+        """Everything that happens on one bar, in the order in which it happens."""
+        self._charge_borrow(t)
+        orders, self.orders = self.orders, []
+        self._exit_at_open(t)
+
+        during_day: list[tuple[_Order, float, EntryMoment]] = []
+        for order in orders:
+            fill = self._entry_fill(order, t)
+            if fill is None:
+                continue
+            price, moment = fill
+            if moment == "open":
+                self._fill(order, t, price, moment, slipped=True)
+            else:
+                during_day.append((order, price, moment))
+
+        for key in list(self.positions):
+            self._exit_on_price(key, t)
+
+        for order, price, moment in during_day:
+            # A limit entry that the price came back to pays its limit, without slippage.
+            if self._fill(order, t, price, moment, slipped=moment == "trigger"):
+                self._exit_on_price((order.strategy.name, order.symbol, order.side), t)
+
+        self._read_exit_rules(t)
+        self._read_entry_signals(t)
+        self._close_where_data_ends(t)
+
+    def _entry_fill(self, order: _Order, t: int) -> tuple[float, EntryMoment] | None:
+        """Price and moment at which a waiting order fills on bar *t*, or ``None``: it has expired."""
+        if not self.has_bar[order.symbol][t]:
+            return None
+        bar = self._bar(order.symbol, t)
+        action = _entry_action(order.side)
+        rule = self.simulator._fill_rule()
+        limit = None if order.limit is None else to_execution_decimal(order.limit)
+        if order.entry_stop is not None:
+            fill = rule.stop_entry(action, to_execution_decimal(order.entry_stop), limit, _day_bar(bar))
+            return None if fill is None else (float(fill.price), fill.moment)
+        if limit is None:
+            return self._slipped(bar["open"], is_buy=order.side == "LONG"), "open"
+        price = rule.limit_at_open(action, limit, _day_bar(bar))
+        if price is not None:
+            return float(price), "open"
+        price = rule.limit_after_open(action, limit, _day_bar(bar))
+        return None if price is None else (float(price), "return")
+
+    def _charge_borrow(self, t: int) -> None:
+        """Borrowing costs of the short positions held since the previous bar."""
+        if t == 0:
+            return
+        days = (self.index[t].date() - self.index[t - 1].date()).days
+        for position in self.positions.values():
+            if position.side == "SHORT":
+                value = position.quantity * float(self.marks[position.symbol][t - 1])
+                cost = value * self.borrow_rate * days / 365.0
+                position.borrow_cost += cost
+                self.cash -= cost
+
+    def _exit_at_open(self, t: int) -> None:
+        for key, position in list(self.positions.items()):
+            if not self.has_bar[position.symbol][t]:
+                continue
+            opening = self._bar(position.symbol, t)["open"]
+            if position.exit_pending:
+                self._close(key, t, self._slipped(opening, is_buy=position.side == "SHORT"), "rule")
+            else:
+                self._exit_on_price(key, t, {"open": opening, "high": opening, "low": opening, "close": opening})
+
+    def _exit_on_price(self, key: tuple[str, str, str], t: int, bar: dict[str, float] | None = None) -> None:
+        """Close a position whose stop-loss or target fills on *bar*, by default the whole bar *t*."""
+        position = self.positions[key]
+        if not self.has_bar[position.symbol][t]:
+            return
+        exit_type, price = self.simulator._price_exit(position, bar or self._bar(position.symbol, t))
+        if exit_type:
+            self._close(key, t, price, exit_type)
+
+    def _read_exit_rules(self, t: int) -> None:
+        for key, position in list(self.positions.items()):
+            if not self.has_bar[position.symbol][t]:
+                continue
+            position.entered = "open"
+            strategy = self.by_name[position.strategy_name]
+            if position.exit_pending or not self.simulator._exit_rule_met(strategy, self.cache[position.symbol], t):
+                continue
+            if strategy.fill_model == "SAME_CLOSE":
+                close = self._bar(position.symbol, t)["close"]
+                self._close(key, t, self._slipped(close, is_buy=position.side == "SHORT"), "rule")
+            else:
+                position.exit_pending = True
+
+    def _read_entry_signals(self, t: int) -> None:
+        """Rank the signals of this close and turn them into orders."""
+        # A position that is sold at the next open is no longer in the way of a new one.
+        held = [p for p in self.positions.values() if not p.exit_pending]
+        candidates: list[tuple[float, str, str, SimulationConfig, str]] = []
+        for strategy in self.strategies:
+            for symbol in sorted(self.cache):
+                if not self.has_bar[symbol][t]:
+                    continue
+                for side in _get_directions(strategy.direction):
+                    if any(
+                        p.strategy_name == strategy.name
+                        and p.symbol == symbol
+                        and (p.side == side or strategy.direction == "both")
+                        for p in held
+                    ):
+                        continue
+                    if not all(
+                        self.simulator._evaluate_entry_signal(cond, self.cache[symbol], t)
+                        for cond in strategy.entry_setup
+                    ):
+                        continue
+                    score = self.simulator._compute_ranking_score(strategy, symbol, self.cache, t)
+                    candidates.append((score, strategy.name, symbol, strategy, side))
+
+        # Descending score, ties broken by strategy name then symbol
+        candidates.sort(key=lambda c: (-c[0], c[1], c[2]))
+
+        for score, name, symbol, strategy, side in candidates:
+            if strategy.fill_model == "SAME_CLOSE" and t >= self.last_bar[symbol]:
+                continue  # nothing comes after this close
+            taken = [p.strategy_name for p in self.positions.values() if not p.exit_pending]
+            # An order at the next open is sure to fill, unlike one that waits for a price.
+            taken += [o.strategy.name for o in self.orders if o.limit is None and o.entry_stop is None]
+            if self._is_full(name, taken):
+                continue
+            order = self._order(strategy, symbol, side, score, t)
+            if order is None:
+                continue
+            if strategy.fill_model == "SAME_CLOSE":
+                price = self._slipped(self._bar(symbol, t)["close"], is_buy=side == "LONG")
+                self._fill(order, t, price, "open", slipped=True)
+            else:
+                self.orders.append(order)
+
+    def _order(self, strategy: SimulationConfig, symbol: str, side: str, score: float, t: int) -> _Order | None:
+        """Size, stop-loss and target on the close of bar *t*, or ``None`` if there is no order."""
+        close = self._bar(symbol, t)["close"]
+        atr = _get_atr_at_bar(self.cache[symbol], strategy.atr_period, t)
+        entry_stop: float | None = None
+        limit: float | None = None
+        if strategy.fill_model == "STOP":
+            entry_stop = _resolve_stop_price(strategy, self.cache[symbol], t, side)
+            if entry_stop is None:
+                return None
+            if strategy.stop_limit_pct is not None:
+                beyond = strategy.stop_limit_pct / 100.0
+                limit = round(entry_stop * (1.0 + beyond if side == "LONG" else 1.0 - beyond), _LEVEL_DECIMALS)
+            price = unit_cost = entry_stop if limit is None else limit
+            bracket = _stop_entry_bracket(strategy, side, entry_stop, limit, atr)
+            if bracket is None:
+                return None
+            stop_price, target_price = bracket
+        else:
+            if strategy.fill_model == "LIMIT":
+                limit = _resolve_limit_price(strategy, close, side)
+            price = close if limit is None else limit
+            unit_cost = self._slipped(close, is_buy=side == "LONG") if limit is None else limit
+            stop_price = compute_stop_price(side, price, strategy.exit_stop, atr)
+            target_price = compute_target_price(side, price, strategy.exit_limit, atr)
+        quantity = self.simulator._compute_position_size(
+            strategy, symbol, price, self.equity(t), self.cache, t, self.max_position_pct, self.completed[strategy.name]
         )
-        if triggered:
-            exit_price = simulator._apply_slippage(exit_price, pos.side != "LONG", slippage_bps)
-            exit_commission = simulator._compute_commission(pos.quantity, exit_price, sec_type)
-            trade = _build_trade_dict(pos, bar_idx, exit_price, exit_type, exit_commission, slippage_bps)
-            completed_trades.append(trade)
-            per_strategy_trades[pos.strategy_name].append({"pnl": float(trade["pnl"])})
-            # Return capital: entry notional + PnL (already includes all commissions)
-            cash += float(trade["pnl"]) + pos.quantity * pos.entry_price + pos.entry_commission
-            del open_positions[key]
-    return cash, open_positions, completed_trades, per_strategy_trades
+        # Cash that no waiting order has reserved, with what the sales at the next open will bring.
+        available = (
+            self.cash
+            - sum(order.reserved for order in self.orders)
+            + sum(self._value(p, t) for p in self.positions.values() if p.exit_pending)
+        )
+        if quantity <= 0.0 or quantity * price > available:
+            return None
 
+        def cost(shares: float) -> float:
+            return shares * unit_cost + self.simulator._compute_commission(shares, unit_cost, self.sec_type)
 
-def _process_entries(  # noqa: PLR0913, PLR0912
-    *,
-    bar_idx: int,
-    num_bars: int,
-    aligned_data: dict[str, pd.DataFrame],
-    indicator_cache: dict[str, dict[str, NDArray[np.float64]]],
-    open_positions: dict[tuple[str, str, str], OpenPosition],
-    per_strategy_trades: dict[str, list[dict[str, float]]],
-    strat_list: list[SimulationConfig],
-    cash: float,
-    slippage_bps: int,
-    sec_type: str,
-    max_positions: int,
-    max_positions_per_strategy: int | None,
-    max_position_pct: float,
-    pending_limit_orders: list[tuple[SimulationConfig, str, str, int, float, float]],
-    simulator: PortfolioSimulator,
-) -> tuple[float, dict[tuple[str, str, str], OpenPosition], list[tuple[SimulationConfig, str, str, int, float, float]]]:
-    """Collect, rank, and fill entry candidates at this bar."""
-    candidates: list[tuple[float, str, str, SimulationConfig, str]] = []
+        # Slippage and commission must be paid too: take fewer shares until they fit.
+        while quantity > 0.0 and cost(quantity) > available:
+            quantity -= max(1.0, math.ceil((cost(quantity) - available) / unit_cost))
+        if quantity <= 0.0:
+            return None
 
-    for strategy in strat_list:
-        directions = _get_directions(strategy.direction)
-        sym_keys = sorted(indicator_cache.keys())
-        for symbol in sym_keys:
-            sym_cache = indicator_cache.get(symbol, {})
-            close_arr = sym_cache.get("_raw_close")
-            if close_arr is None or bar_idx >= len(close_arr):
+        return _Order(
+            strategy=strategy,
+            symbol=symbol,
+            side=side,
+            score=score,
+            quantity=quantity,
+            limit=limit,
+            reserved=cost(quantity),
+            stop_price=stop_price,
+            target_price=target_price,
+            entry_stop=entry_stop,
+        )
+
+    def _is_full(self, strategy_name: str, taken: list[str]) -> bool:
+        """Whether *taken*, one strategy name per position, leaves no room for another one."""
+        if len(taken) >= self.max_positions:
+            return True
+        limit = self.max_positions_per_strategy
+        return limit is not None and taken.count(strategy_name) >= limit
+
+    def _fill(self, order: _Order, t: int, price: float, moment: EntryMoment, *, slipped: bool) -> bool:
+        """Open the position of an order, unless the positions are full."""
+        strategy = order.strategy
+        if self._is_full(strategy.name, [p.strategy_name for p in self.positions.values()]):
+            return False
+        commission = self.simulator._compute_commission(order.quantity, price, self.sec_type)
+        self.positions[(strategy.name, order.symbol, order.side)] = OpenPosition(
+            strategy_name=strategy.name,
+            symbol=order.symbol,
+            side=order.side,
+            quantity=order.quantity,
+            entry_price=price,
+            entry_bar=t,
+            stop_price=order.stop_price,
+            target_price=order.target_price,
+            ranking_score=order.score,
+            sizing_rule=strategy.quantity.rule_type if strategy.quantity is not None else "all_in",  # type: ignore[union-attr]
+            capital_at_entry=self.cash,
+            fill_model=strategy.fill_model,
+            entry_commission=commission,
+            entered=moment,
+            entry_slipped=slipped,
+            same_bar_exit=strategy.same_bar_exit,
+        )
+        self.cash -= order.quantity * price + commission
+        return True
+
+    def _close_where_data_ends(self, t: int) -> None:
+        """Close at the last close what cannot be held any longer."""
+        for key, position in list(self.positions.items()):
+            if self.last_bar[position.symbol] != t:
                 continue
-            if np.isnan(float(close_arr[bar_idx])):
-                continue
-            for side in directions:
-                # Check not already holding (Req 3.4)
-                already_holding = any(
-                    p.strategy_name == strategy.name
-                    and p.symbol == symbol
-                    and (p.side == side or strategy.direction == "both")
-                    for p in open_positions.values()
-                )
-                if already_holding:
-                    continue
-                # Evaluate all entry_setup conditions with AND semantics
-                all_met = all(
-                    simulator._evaluate_entry_signal(cond, sym_cache, bar_idx) for cond in strategy.entry_setup
-                )
-                if not all_met:
-                    continue
-                score = simulator._compute_ranking_score(strategy, symbol, indicator_cache, bar_idx)
-                candidates.append((score, strategy.name, symbol, strategy, side))
+            is_buy = position.side == "SHORT"
+            close = self._bar(position.symbol, t)["close"]
+            if t == len(self.index) - 1:
+                self._close(key, t, self._slipped(close, is_buy=is_buy), "end_of_data")
+            else:
+                close *= 1.0 + self.haircut if is_buy else 1.0 - self.haircut
+                self._close(key, t, self._slipped(close, is_buy=is_buy), "data_ended")
 
-    # 5d. RANK: descending score, break ties by strategy name then symbol (Req 4.4, 14.2)
-    candidates.sort(key=lambda c: (-c[0], c[1], c[2]))
+    def _close(self, key: tuple[str, str, str], t: int, price: float, exit_type: str) -> None:
+        position = self.positions.pop(key)
+        commission = self.simulator._compute_commission(position.quantity, price, self.sec_type)
+        gain = (price - position.entry_price) * position.quantity
+        if position.side == "SHORT":
+            gain = -gain
+        # The borrowing costs have left the cash already, the entry commission too.
+        self.cash += position.quantity * position.entry_price + gain - commission
+        total_commission = position.entry_commission + commission
+        pnl = gain - total_commission - position.borrow_cost
+        self.realized[position.strategy_name] += pnl
+        self.completed[position.strategy_name].append({"pnl": pnl})
+        slipped_value = position.entry_price * position.entry_slipped + price * (exit_type != "limit")
+        self.trades.append(
+            {
+                "strategy_name": position.strategy_name,
+                "symbol": position.symbol,
+                "side": position.side,
+                "entry_bar": position.entry_bar,
+                "exit_bar": t,
+                "entry_price": position.entry_price,
+                "exit_price": price,
+                "quantity": position.quantity,
+                "pnl": pnl,
+                "return_pct": pnl / (position.quantity * position.entry_price) * 100.0,
+                "duration_bars": t - position.entry_bar,
+                "ranking_score": position.ranking_score,
+                "sizing_rule": position.sizing_rule,
+                "capital_at_entry": position.capital_at_entry,
+                "fill_model": position.fill_model,
+                "exit_type": exit_type,
+                "commission": total_commission,
+                "slippage_cost": position.quantity * slipped_value * self.slippage_bps / 10_000.0,
+            }
+        )
 
-    # 5e. Fill in ranked order
-    for score, _, symbol, strategy, side in candidates:
-        if len(open_positions) >= max_positions:
-            break
-        if max_positions_per_strategy is not None:
-            strat_count = sum(1 for p in open_positions.values() if p.strategy_name == strategy.name)
-            if strat_count >= max_positions_per_strategy:
-                continue
+    # ── Values ────────────────────────────────────────────────────────────
 
-        sym_cache = indicator_cache.get(symbol, {})
-        close_val = float(aligned_data[symbol]["close"].iloc[bar_idx])
+    def equity(self, t: int) -> float:
+        """All cash, reserved cash included, and the positions at the close of bar *t*."""
+        return self.cash + sum(self._value(p, t) for p in self.positions.values())
 
-        # Fill model branching
-        if strategy.fill_model == "SAME_CLOSE":
-            if bar_idx >= num_bars - 1:
-                continue  # Final bar — no room for exit (would violate entry_bar < exit_bar)
-            fill_price = simulator._apply_slippage(close_val, side == "LONG", slippage_bps)
-            cash, open_positions = _try_fill_entry(
-                strategy,
-                symbol,
-                side,
-                fill_price,
-                score,
-                cash,
-                open_positions,
-                per_strategy_trades,
-                indicator_cache,
-                sym_cache,
-                bar_idx,
-                max_position_pct,
-                slippage_bps,
-                sec_type,
-                simulator,
-                valuation_bar=bar_idx,
-            )
-        elif strategy.fill_model == "LIMIT":
-            # Reserve capital and queue for next bar
-            limit_price = _resolve_limit_price(strategy, close_val, side)
-            est_notional = abs(limit_price * _estimate_qty(strategy, limit_price, cash, max_position_pct))
-            if est_notional <= cash:
-                pending_limit_orders.append((strategy, symbol, side, bar_idx, limit_price, est_notional))
-                cash -= est_notional
-        else:
-            # NEXT_OPEN: fill at next bar's open
-            if bar_idx + 1 >= num_bars:
-                continue  # Signal at final bar → discard (Req 7.2)
-            next_open = float(aligned_data[symbol]["open"].iloc[bar_idx + 1])
-            fill_price = simulator._apply_slippage(next_open, side == "LONG", slippage_bps)
-            cash, open_positions = _try_fill_entry(
-                strategy,
-                symbol,
-                side,
-                fill_price,
-                score,
-                cash,
-                open_positions,
-                per_strategy_trades,
-                indicator_cache,
-                sym_cache,
-                bar_idx + 1,
-                max_position_pct,
-                slippage_bps,
-                sec_type,
-                simulator,
-                valuation_bar=bar_idx,
-            )
+    def profit(self, strategy_name: str, t: int) -> float:
+        """Everything a strategy has gained or lost by the close of bar *t*."""
+        return self.realized[strategy_name] + sum(
+            self._value(p, t) - p.quantity * p.entry_price - p.entry_commission - p.borrow_cost
+            for p in self.positions.values()
+            if p.strategy_name == strategy_name
+        )
 
-    return cash, open_positions, pending_limit_orders
+    def _value(self, position: OpenPosition, t: int) -> float:
+        mark = float(self.marks[position.symbol][t])
+        if position.side == "LONG":
+            return position.quantity * mark
+        return position.quantity * (2.0 * position.entry_price - mark)
+
+    def _bar(self, symbol: str, t: int) -> dict[str, float]:
+        cache = self.cache[symbol]
+        return {name: float(cache[f"_raw_{name}"][t]) for name in ("open", "high", "low", "close")}
+
+    def _slipped(self, price: float, *, is_buy: bool) -> float:
+        return self.simulator._apply_slippage(price, is_buy, self.slippage_bps)
 
 
-def _process_pending_limits(  # noqa: PLR0913
-    *,
-    bar_idx: int,
-    aligned_data: dict[str, pd.DataFrame],
-    indicator_cache: dict[str, dict[str, NDArray[np.float64]]],
-    open_positions: dict[tuple[str, str, str], OpenPosition],
-    pending_limit_orders: list[tuple[SimulationConfig, str, str, int, float, float]],
-    cash: float,
-    slippage_bps: int,
-    sec_type: str,
-    max_positions: int,
-    max_positions_per_strategy: int | None,
-    max_position_pct: float,
-    per_strategy_trades: dict[str, list[dict[str, float]]],
-    simulator: PortfolioSimulator,
-) -> tuple[float, dict[tuple[str, str, str], OpenPosition], list[tuple[SimulationConfig, str, str, int, float, float]]]:
-    """Process pending LIMIT orders: fill if price in range, else cancel and return capital (Req 7.3)."""
-    remaining: list[tuple[SimulationConfig, str, str, int, float, float]] = []
-    for strategy, symbol, side, signal_bar, limit_price, reserved in pending_limit_orders:
-        if bar_idx <= signal_bar:
-            remaining.append((strategy, symbol, side, signal_bar, limit_price, reserved))
-            continue
-        bar_data = _extract_bar_data(aligned_data, symbol, bar_idx)
-        bar_low = bar_data["low"]
-        bar_high = bar_data["high"]
-        if bar_low <= limit_price <= bar_high:
-            # Fill at limit price
-            if len(open_positions) >= max_positions:
-                cash += reserved
-                continue
-            # Per-strategy position count check (mirrors _process_entries gate)
-            if max_positions_per_strategy is not None:
-                strat_count = sum(1 for p in open_positions.values() if p.strategy_name == strategy.name)
-                if strat_count >= max_positions_per_strategy:
-                    cash += reserved
-                    continue
-            cash += reserved  # Return reservation before fill
-            sym_cache = indicator_cache.get(symbol, {})
-            fill_price = simulator._apply_slippage(limit_price, side == "LONG", slippage_bps)
-            cash, open_positions = _try_fill_entry(
-                strategy,
-                symbol,
-                side,
-                fill_price,
-                0.0,
-                cash,
-                open_positions,
-                per_strategy_trades,
-                indicator_cache,
-                sym_cache,
-                bar_idx,
-                max_position_pct,
-                slippage_bps,
-                sec_type,
-                simulator,
-                valuation_bar=bar_idx,
-            )
-        else:
-            # Cancel — return reserved capital
-            cash += reserved
-    return cash, open_positions, remaining
+def _has_bar(df: pd.DataFrame, index: pd.DatetimeIndex) -> NDArray[np.bool_]:
+    """On which bars of *index* a symbol has prices of its own."""
+    complete = df[["open", "high", "low", "close"]].notna().all(axis=1)
+    return np.asarray(complete.reindex(index, fill_value=False), dtype=np.bool_)
 
 
-def _try_fill_entry(  # noqa: PLR0913
-    strategy: SimulationConfig,
-    symbol: str,
-    side: str,
-    fill_price: float,
-    score: float,
-    cash: float,
-    open_positions: dict[tuple[str, str, str], OpenPosition],
-    per_strategy_trades: dict[str, list[dict[str, float]]],
-    indicator_cache: dict[str, dict[str, NDArray[np.float64]]],
-    sym_cache: dict[str, NDArray[np.float64]],
-    entry_bar: int,
-    max_position_pct: float,
-    slippage_bps: int,  # noqa: ARG001
-    sec_type: str,
-    simulator: PortfolioSimulator,
-    valuation_bar: int | None = None,
-) -> tuple[float, dict[tuple[str, str, str], OpenPosition]]:
-    """Attempt to fill a single entry. Returns updated cash and positions.
-
-    ``valuation_bar`` is the bar index at which to mark open positions to
-    market for the equity estimate used in position sizing.  When ``None``
-    (backward-compat default), falls back to ``entry_bar``.
-    """
-    vbar = valuation_bar if valuation_bar is not None else entry_bar
-
-    # Mark-to-market equity using current close prices (not entry prices).
-    mark_to_market = 0.0
-    for p in open_positions.values():
-        p_cache = indicator_cache.get(p.symbol, {})
-        p_close_arr = p_cache.get("_raw_close")
-        if p_close_arr is not None and 0 <= vbar < len(p_close_arr):
-            p_close = float(p_close_arr[vbar])
-            if not np.isfinite(p_close):
-                p_close = p.entry_price  # fallback for NaN bars
-        else:
-            p_close = p.entry_price  # fallback when data unavailable
-        if p.side == "LONG":
-            mark_to_market += p.quantity * p_close
-        else:
-            mark_to_market += p.quantity * (2.0 * p.entry_price - p_close)
-    equity = cash + mark_to_market
-    qty = simulator._compute_position_size(
-        strategy,
-        symbol,
-        fill_price,
-        equity,
-        indicator_cache,
-        entry_bar,
-        max_position_pct,
-        per_strategy_trades.get(strategy.name, []),
-    )
-    if qty <= 0.0:
-        return cash, open_positions
-
-    entry_commission = simulator._compute_commission(qty, fill_price, sec_type)
-    notional = qty * fill_price + entry_commission
-    if notional > cash:
-        return cash, open_positions
-
-    # Compute stop/target prices
-    atr_val = _get_atr_at_bar(sym_cache, strategy.atr_period, entry_bar)
-    stop = compute_stop_price(side, fill_price, strategy.exit_stop, atr_val)
-    target = compute_target_price(side, fill_price, strategy.exit_limit, atr_val)
-
-    sizing_rule = strategy.quantity.rule_type if strategy.quantity is not None else "all_in"  # type: ignore[union-attr]
-
-    pos = OpenPosition(
-        strategy_name=strategy.name,
-        symbol=symbol,
-        side=side,
-        quantity=qty,
-        entry_price=fill_price,
-        entry_bar=entry_bar,
-        stop_price=stop,
-        target_price=target,
-        ranking_score=score,
-        sizing_rule=sizing_rule,
-        capital_at_entry=cash,
-        fill_model=strategy.fill_model,
-        entry_commission=entry_commission,
-    )
-    open_positions[(strategy.name, symbol, side)] = pos
-    cash -= notional
-    return cash, open_positions
+def _day_bar(bar: dict[str, float]) -> DayBar:
+    """A bar for ``FillRule``, which does not look at the day."""
+    return DayBar(date.min, *(to_execution_decimal(bar[name]) for name in ("open", "high", "low", "close")))
 
 
-def _extract_bar_data(
-    aligned_data: dict[str, pd.DataFrame],
-    symbol: str,
-    bar_idx: int,
-) -> dict[str, float]:
-    """Extract OHLCV bar data as a plain dict for one symbol at one bar."""
-    df = aligned_data[symbol]
-    return {
-        "open": float(df["open"].iloc[bar_idx]),
-        "high": float(df["high"].iloc[bar_idx]),
-        "low": float(df["low"].iloc[bar_idx]),
-        "close": float(df["close"].iloc[bar_idx]),
-        "volume": float(df["volume"].iloc[bar_idx]),
-    }
-
-
-def _build_trade_dict(
-    pos: OpenPosition,
-    exit_bar: int,
-    exit_price: float,
-    exit_type: str,
-    exit_commission: float,
-    slippage_bps: int,
-) -> dict[str, object]:
-    """Build a trade record dict matching SIMULATION_TRADE_DTYPE field order."""
-    if pos.side == "LONG":
-        raw_pnl = (exit_price - pos.entry_price) * pos.quantity
-    else:
-        raw_pnl = (pos.entry_price - exit_price) * pos.quantity
-    total_commission = pos.entry_commission + exit_commission
-    slippage_cost = abs(pos.quantity * pos.entry_price * slippage_bps / 10_000.0) + abs(
-        pos.quantity * exit_price * slippage_bps / 10_000.0
-    )
-    pnl = raw_pnl - total_commission
-    return_pct = (pnl / (pos.quantity * pos.entry_price)) * 100.0 if pos.entry_price > 0 else 0.0
-    return {
-        "strategy_name": pos.strategy_name,
-        "symbol": pos.symbol,
-        "side": pos.side,
-        "entry_bar": pos.entry_bar,
-        "exit_bar": exit_bar,
-        "entry_price": pos.entry_price,
-        "exit_price": exit_price,
-        "quantity": pos.quantity,
-        "pnl": pnl,
-        "return_pct": return_pct,
-        "duration_bars": exit_bar - pos.entry_bar,
-        "ranking_score": pos.ranking_score,
-        "sizing_rule": pos.sizing_rule,
-        "capital_at_entry": pos.capital_at_entry,
-        "fill_model": pos.fill_model,
-        "exit_type": exit_type,
-        "commission": total_commission,
-        "slippage_cost": slippage_cost,
-    }
+def _entry_action(side: str) -> str:
+    return "BUY" if side == "LONG" else "SELL"
 
 
 def _get_atr_at_bar(
@@ -1742,15 +1833,58 @@ def _resolve_limit_price(strategy: SimulationConfig, close: float, side: str) ->
     return close
 
 
-def _estimate_qty(
-    strategy: SimulationConfig,  # noqa: ARG001
-    price: float,
-    equity: float,
-    max_position_pct: float,
-) -> float:
-    """Quick estimate for LIMIT order capital reservation."""
-    max_notional = equity * max_position_pct / 100.0
-    return max_notional / price if price > 0 else 0.0
+def _resolve_stop_price(
+    strategy: SimulationConfig, sym_cache: dict[str, NDArray[np.float64]], t: int, side: str
+) -> float | None:
+    """The level of a stop entry from signal bar *t*, or ``None`` if there is none to be had."""
+    config = strategy.stop_price
+    if config is None:  # ruled out by the validation of a STOP strategy
+        return None
+    sign = 1.0 if side == "LONG" else -1.0
+    close = float(sym_cache["_raw_close"][t])
+    if config.indicator is not None and config.mode == "indicator":
+        level = float(sym_cache[_build_cache_key(config.indicator)][t])
+    elif config.multiplier is not None and config.mode == "atr":
+        atr = _get_atr_at_bar(sym_cache, strategy.atr_period, t)
+        level = close + sign * config.multiplier * atr if atr > 0.0 else math.nan
+    else:
+        level = close + sign * close * (config.offset_pct or 0.0) / 100.0
+    return round(level, _LEVEL_DECIMALS) if math.isfinite(level) and level > 0.0 else None
+
+
+def _stop_entry_bracket(
+    strategy: SimulationConfig, side: str, entry_stop: float, limit: float | None, atr: float
+) -> tuple[float | None, float | None] | None:
+    """Stop-loss and target of a stop entry, or ``None`` if one is missing or on the wrong side.
+
+    Distances are measured from the level. An absolute price stays where it is,
+    so that one on the wrong side is noticed. The stop-loss must be beyond the
+    level, the target beyond the limit, as for a live order.
+    """
+    sign = 1.0 if side == "LONG" else -1.0
+    stop, target = strategy.exit_stop, strategy.exit_limit
+    stop_price = target_price = None
+    if stop is not None:
+        absolute = stop.price if stop.mode == "absolute" else None
+        stop_price = absolute or compute_stop_price(side, entry_stop, stop, atr)
+        if stop_price is None or sign * (entry_stop - stop_price) <= 0.0:
+            return None
+    if target is not None:
+        absolute = target.price if target.mode == "absolute" else None
+        target_price = absolute or compute_target_price(side, entry_stop, target, atr)
+        if target_price is None or sign * (target_price - (entry_stop if limit is None else limit)) <= 0.0:
+            return None
+    return stop_price, target_price
+
+
+def _adverse_after_entry(position: OpenPosition, bar: DayBar) -> bool:
+    """Whether the price can have reached the stop-loss after a triggered entry, going by the direction of the bar."""
+    if position.stop_price is None:
+        return False
+    stop = to_execution_decimal(position.stop_price)
+    if position.side == "LONG":
+        return bar.close < bar.open or bar.close <= stop
+    return bar.close > bar.open or bar.close >= stop
 
 
 def _assert_trade_invariants(rec: Any, idx: int) -> None:
@@ -1763,8 +1897,8 @@ def _assert_trade_invariants(rec: Any, idx: int) -> None:
     if entry_bar < 0:
         msg = f"Trade {idx}: entry_bar={entry_bar} < 0"
         raise SimulationError(msg)
-    if entry_bar >= exit_bar:
-        msg = f"Trade {idx}: entry_bar={entry_bar} >= exit_bar={exit_bar}"
+    if entry_bar > exit_bar:
+        msg = f"Trade {idx}: entry_bar={entry_bar} > exit_bar={exit_bar}"
         raise SimulationError(msg)
     if entry_price <= 0:
         msg = f"Trade {idx}: entry_price={entry_price} <= 0"
@@ -1789,46 +1923,6 @@ def _numpy_scalar_to_python(val: Any) -> object:
 
 
 # ── Module-level helpers for Layer 5 (exit handling) ──────────────────────────
-
-
-def _check_stop_trigger(
-    side: str,
-    stop_price: float,
-    bar_low: float,
-    bar_high: float,
-) -> tuple[bool, float]:
-    """Check whether stop-loss triggers at this bar.
-
-    For LONG: triggers when ``bar_low <= stop_price`` (Req 8.2).
-    For SHORT: triggers when ``bar_high >= stop_price`` (Req 15.3).
-    Fill at stop price, not at gap open (Req 8.8, EC-6).
-    """
-    if side == "LONG":
-        if bar_low <= stop_price:
-            return (True, stop_price)
-    elif side == "SHORT" and bar_high >= stop_price:
-        return (True, stop_price)
-    return (False, 0.0)
-
-
-def _check_target_trigger(
-    side: str,
-    target_price: float,
-    bar_low: float,
-    bar_high: float,
-) -> tuple[bool, float]:
-    """Check whether profit-target triggers at this bar.
-
-    For LONG: triggers when ``bar_high >= target_price`` (Req 8.3).
-    For SHORT: triggers when ``bar_low <= target_price`` (Req 15.3).
-    Fill at target price (Req 8.3).
-    """
-    if side == "LONG":
-        if bar_high >= target_price:
-            return (True, target_price)
-    elif side == "SHORT" and bar_low <= target_price:
-        return (True, target_price)
-    return (False, 0.0)
 
 
 def compute_stop_price(
@@ -1984,6 +2078,13 @@ def _collect_indicator_refs(strat: SimulationConfig) -> list[IndicatorRef]:
     if strat.exit_limit is not None and strat.exit_limit.mode == "atr":
         refs.append(IndicatorRef(indicator="atr", params={"period": strat.atr_period}))
 
+    # The level of a stop entry
+    if strat.stop_price is not None:
+        if strat.stop_price.mode == "atr":
+            refs.append(IndicatorRef(indicator="atr", params={"period": strat.atr_period}))
+        elif strat.stop_price.mode == "indicator" and strat.stop_price.indicator is not None:
+            refs.append(strat.stop_price.indicator)
+
     return refs
 
 
@@ -2036,10 +2137,10 @@ _MIN_VOL_WINDOW: int = 2
 
 
 def _validate_quantity(qty: float) -> float:
-    """Return *qty* if valid, else 0.0 (Req 5.4)."""
-    if not np.isfinite(qty) or qty <= 0.0:
+    """Return *qty* in whole shares, rounded down, or 0.0 if that is not at least one (Req 5.4)."""
+    if not np.isfinite(qty) or qty < 1.0 - 1e-9:
         return 0.0
-    return qty
+    return float(math.floor(qty + 1e-9))
 
 
 def _dispatch_sizing(  # noqa: PLR0913
@@ -2172,33 +2273,6 @@ def _sizing_kelly(
     full_kelly = max(0.0, min(1.0, full_kelly))
 
     return (equity * full_kelly * kelly_fraction) / fill_price
-
-
-def _compute_commission_from_model(
-    model: str,
-    rate: float,
-    minimum: float,
-    maximum_pct: float,
-    quantity: float,
-    price: float,
-) -> float:
-    """Compute commission from a ``TransactionCostConfig``'s fields.
-
-    Supports: ``per_share``, ``per_contract``, ``basis_points``.
-    Enforces minimum floor and maximum_pct cap.
-    """
-    notional = abs(quantity * price)
-    max_commission = notional * maximum_pct / 100.0 if maximum_pct > 0.0 else float("inf")
-
-    if model in ("per_share", "per_contract"):
-        raw = abs(quantity) * rate
-    elif model == "basis_points":
-        raw = notional * rate / 10_000.0
-    else:
-        raw = abs(quantity) * rate  # fallback: treat as per-share
-
-    commission = max(raw, minimum)
-    return min(commission, max_commission)
 
 
 def _build_cache_key(ref: IndicatorRef) -> str:

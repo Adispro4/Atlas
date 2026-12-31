@@ -529,8 +529,8 @@ class TestVectorbtCrossValidation:
         )
 
         # Run both paths
-        eq_vbt, pnls_vbt, _ = adapter._run_vectorbt_simulation(close, entries, exits)
-        eq_np, pnls_np, _ = adapter._run_numpy_fallback(close, entries, exits)
+        eq_vbt, pnls_vbt, _ = adapter._run_vectorbt_simulation(close, entries, exits, open_prices=close)
+        eq_np, pnls_np, _ = adapter._run_numpy_fallback(close, entries, exits, open_prices=close)
 
         # Equity curves should match closely (zero friction = no fee model difference)
         np.testing.assert_allclose(eq_vbt, eq_np, rtol=1e-6)
@@ -563,8 +563,8 @@ class TestVectorbtCrossValidation:
             param_grid,
         )
 
-        eq_vbt, _, _ = adapter._run_vectorbt_simulation(close, entries, exits)
-        eq_np, _, _ = adapter._run_numpy_fallback(close, entries, exits)
+        eq_vbt, _, _ = adapter._run_vectorbt_simulation(close, entries, exits, open_prices=close)
+        eq_np, _, _ = adapter._run_numpy_fallback(close, entries, exits, open_prices=close)
 
         # With only slippage (same model in both), results should be close
         # Minor differences possible due to all-in sizing precision
@@ -589,8 +589,8 @@ class TestVectorbtCrossValidation:
             param_grid,
         )
 
-        eq_vbt, pnls_vbt, _ = adapter._run_vectorbt_simulation(close, entries, exits)
-        eq_np, pnls_np, _ = adapter._run_numpy_fallback(close, entries, exits)
+        eq_vbt, pnls_vbt, _ = adapter._run_vectorbt_simulation(close, entries, exits, open_prices=close)
+        eq_np, pnls_np, _ = adapter._run_numpy_fallback(close, entries, exits, open_prices=close)
 
         # Same number of trades
         assert len(pnls_vbt[0]) == len(pnls_np[0])

@@ -525,6 +525,13 @@ class UniverseBacktestAdapter:
             )
             return None
 
+        if target.entry_stop_prices:
+            msg = (
+                f"Strategy '{strategy.name}' gives entry_stop_prices for {sorted(target.entry_stop_prices)}, and the "
+                "universe adapter cannot simulate stop entries. Use 'research.py strategy-backtest' instead."
+            )
+            raise ValueError(msg)
+
         valid_symbols = set(strategy.universe_symbols)
         filtered: dict[str, float] = {}
         for sym, weight in target.positions.items():

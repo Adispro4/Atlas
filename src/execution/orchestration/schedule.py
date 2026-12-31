@@ -13,7 +13,7 @@ from typing import TYPE_CHECKING
 
 from src.core.errors import IBKRError
 from src.core.markets import US
-from src.core.order_rules import is_due, new_sessions, sessions_held
+from src.core.order_rules import is_due, last_weekly_run, new_sessions, sessions_held
 from src.core.waiting import sleep_or_stop, sleep_until
 
 
@@ -117,6 +117,14 @@ class MorningSchedule:
     def is_due(self, frequency: str, day: date) -> bool:
         """Whether strategies with this frequency run on *day*, which is a trading day."""
         return is_due(frequency, day, weekly_day=self._weekly_day, past_sessions=self._past_sessions)
+
+    def last_weekly_run(self, day: date) -> date | None:
+        """The newest session before *day* on which weekly strategies ran, if the calendar reaches back that far."""
+        return last_weekly_run(day, weekly_day=self._weekly_day, past_sessions=self._past_sessions)
+
+    def sessions_since(self, day: date) -> list[date]:
+        """Completed sessions from *day* on."""
+        return sorted(session for session in self._past_sessions if session >= day)
 
     def new_sessions(self, frequency: str, day: date) -> list[date]:
         """Sessions whose bars strategies with this frequency see for the first time on *day*."""

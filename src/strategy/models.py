@@ -124,13 +124,18 @@ class SignalMetadata(BaseModel):
         Optional entry limit price.  When provided, Gate 8 compares this
         against the current market price (0.5% cap).  When ``None``,
         the execution layer defaults to ``last_price``.
+    entry_stop_price:
+        Optional level that the price must reach first: rise to it for a
+        buy, fall to it for a short sale. ``limit_price`` is then the worst
+        price to accept, and may not be better than the level.
     """
 
     model_config = {"strict": True, "extra": "allow"}
 
     stop_loss_price: float = Field(gt=0)
     take_profit_price: float = Field(gt=0)
-    limit_price: float | None = Field(default=None, gt=0)
+    limit_price: float | None = Field(default=None, gt=0, allow_inf_nan=False)
+    entry_stop_price: float | None = Field(default=None, gt=0, allow_inf_nan=False)
 
 
 class SignalOutput(BaseModel):
@@ -169,6 +174,14 @@ class SignalOutput(BaseModel):
     capital_share: float | None = Field(default=None, gt=0.0, le=1.0)
     metadata: SignalMetadata
 
+    @model_validator(mode="after")
+    def _limit_is_beyond_the_entry_stop(self) -> "SignalOutput":
+        stop, limit = self.metadata.entry_stop_price, self.metadata.limit_price
+        if stop is not None and limit is not None and self.signal * (limit - stop) < 0:
+            msg = f"limit_price {limit} is better than entry_stop_price {stop}, so the entry could not fill there"
+            raise ValueError(msg)
+        return self
+
 
 class PortfolioTarget(BaseModel):
     """Target portfolio output from ``generate_portfolio()``.
@@ -193,6 +206,10 @@ class PortfolioTarget(BaseModel):
     limit_prices:
         Optional entry price for each symbol to buy. A symbol without one
         is bought in the opening auction, near the last close.
+    entry_stop_prices:
+        Optional level for each symbol to buy: it is bought only once the
+        price rises to it during the day. Its limit price is then the
+        highest price to pay, and may not be below the level.
 
     Requirements traced: Req 2.1, 2.2, 2.3, 2.4
     """
@@ -203,14 +220,35 @@ class PortfolioTarget(BaseModel):
     confidence: float = Field(ge=0.0, le=1.0)
     metadata: dict[str, object]
     limit_prices: dict[str, float] = Field(default_factory=dict)
+    entry_stop_prices: dict[str, float] = Field(default_factory=dict)
 
     @model_validator(mode="after")
-    def _validate_limit_prices(self) -> "PortfolioTarget":
-        for symbol, price in self.limit_prices.items():
-            if not (math.isfinite(price) and price > 0):
-                msg = f"limit price for '{symbol}' must be positive and finite, got {price}"
+    def _validate_prices(self) -> "PortfolioTarget":
+        for kind, prices in (("limit", self.limit_prices), ("entry stop", self.entry_stop_prices)):
+            for symbol, price in prices.items():
+                if not (math.isfinite(price) and price > 0):
+                    msg = f"{kind} price for '{symbol}' must be positive and finite, got {price}"
+                    raise ValueError(msg)
+        for symbol, stop in self.entry_stop_prices.items():
+            if symbol not in self.positions:
+                msg = f"entry stop price for '{symbol}', which is not in the target"
+                raise ValueError(msg)
+            if self.limit_prices.get(symbol, stop) < stop:
+                msg = f"limit price for '{symbol}' is below its entry stop price of {stop}"
                 raise ValueError(msg)
         return self
+
+    def with_positions(self, positions: dict[str, float]) -> "PortfolioTarget":
+        """The same target for other weights. Prices of symbols that are left out go too."""
+        return PortfolioTarget(
+            positions=positions,
+            confidence=self.confidence,
+            metadata=self.metadata,
+            limit_prices={symbol: price for symbol, price in self.limit_prices.items() if symbol in positions},
+            entry_stop_prices={
+                symbol: price for symbol, price in self.entry_stop_prices.items() if symbol in positions
+            },
+        )
 
     @model_validator(mode="after")
     def _validate_positions(self) -> "PortfolioTarget":
@@ -257,3 +295,4 @@ class PortfolioTargetDict(TypedDict, total=False):
     confidence: float
     metadata: dict[str, object]
     limit_prices: dict[str, float]
+    entry_stop_prices: dict[str, float]

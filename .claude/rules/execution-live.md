@@ -102,6 +102,7 @@ Without a connection to TWS, steps 2 and 3 are skipped, so nothing is liquidated
 ### Dry Run Mode
 - In `dry_run`, the daily breaker and kill switch thresholds are monitored but not enforced: a breach is logged and stored as a `dry_run_would_trigger` risk event, with no halt and no liquidation.
 - Orders pass the risk gates and are logged, but order-changing gateway calls are blocked.
+- A stop entry waits as `DRY_RUN_WAITING`. The next morning run fills or expires it by that day's bar, with the rule of the backtests (`src/core/entry_fills.py`).
 
 ---
 
@@ -148,6 +149,8 @@ Without a connection to TWS, steps 2 and 3 are skipped, so nothing is liquidated
 ### Price Cap Guard (entries only)
 - Entry limit orders must be within a configurable threshold of current market (ask for BUY, bid for SELL). Default: 0.5% (`config.yaml → risk.price_cap_pct`, range 0.1–5.0%).
 - Orders sent before the open have their own cap: the price may be at most `risk.entry_collar_pct` (default 2%) worse than the last close, and any amount better (`docs/design-notes.md` #30).
+- An entry that waits for a level (`metadata.entry_stop_price`) is checked against that level instead: its limit may be at most `risk.entry_stop_limit_pct` (default 2%) worse. How far the level is from the last close does not matter.
+- `risk.entry_stop_limit_pct: null` switches that check off, and an entry without its own limit then buys at any price beyond its level. Adam chose to allow this. Atlas warns at startup, and for each fill above the reserve (`risk.plain_stop_reserve_pct`).
 - Exempt: stop-loss, take-profit, market orders.
 - Refresh quote immediately before check.
 
@@ -191,10 +194,13 @@ The market of the symbol decides (`src/core/markets.py`).
 |---|---|---|
 | Entry with the strategy's own price (`metadata.limit_price`) | `LMT`, `DAY` | `LMT`, `DAY` |
 | Entry without one: last close plus or minus `risk.entry_collar_pct` | `LMT`, `OPG`: lapses if the auction does not fill it | `LMT`, `DAY`: IBKR offers no `OPG` there |
+| Entry that waits for a level (`metadata.entry_stop_price`) | `STP LMT`, `DAY`; `STP`, `DAY` without any limit | the same |
 | Exit | `MKT`, `OPG` | `MKT`, `DAY`: paper accounts refuse `AUC` |
 
 - `entry_price()` and `_entry_tif()` in `execution.py` decide entries, and nothing else does. Every entry of a `1 day` strategy is good for one day, whatever the lifecycle policy.
 - An exit has no price, so a gap cannot trap the position. The stop and target are cancelled first; they cannot trigger before the open. An exit that has not filled 5 minutes after the open becomes a normal exit.
+- A stop entry that does not trigger ends with the day, is saved as `not_triggered`, and is no failure. It is an entry everywhere: the kill switch and the daily halt cancel it, a shutdown only with `shutdown.leave_orders_on_exchange: false` (the default leaves it working until the close), and it never counts as a stop-loss (that is a `STP` with a `parent_id`).
+- A weekly strategy's stop entry is sent again each morning by asking the strategy again on the bars of the weekly run, until any of it fills, the strategy holds a position, or the next weekly run (`DailyRunner._to_send_again()`).
 - A reversal closes at the open. The new side follows after that fill as a `DAY` limit, still priced from the last close.
 - In the last 5 minutes before the open nothing is sent or cancelled (`too_close_to_the_open`).
 - London entries filled at the open on paper TWS on 31 December 2026. The exit has run against the simulated broker only (`docs/ibkr-market-data.md`).
@@ -295,12 +301,13 @@ Every order passes through in strict order. First failure = immediate reject (no
 | 5 | Static size cap? (per-strategy per-instrument) | TRUNCATE + WARNING |
 | 6 | A second symbol of a `group` that is held or has a working entry? Portfolio concentration: the symbol's positions, working entries and this order against account equity (30%), unknown equity rejects. Then `risk.max_currency_exposure_pct`, if set (off by default) | REJECT |
 | 7 | Capital reservation? (sufficient allocated capital, counting working entries as used) | REJECT |
-| 8 | Price cap? Entry limit within `price_cap_pct` (0.5%) of market. Orders for the open: at most `entry_collar_pct` (2%) worse than the last close, any better price allowed | REJECT |
+| 8 | Price cap? Entry limit within `price_cap_pct` (0.5%) of market. Orders for the open: at most `entry_collar_pct` (2%) worse than the last close, any better price allowed. Stop entries: at most `entry_stop_limit_pct` (2%) worse than their level | REJECT |
 | 9 | Bracket attached? (SL+TP in metadata) | REJECT |
 | 10 | Rate limiter? (token bucket has capacity) | QUEUE (wait, don't reject) |
 
 - Beside Gate 1, an entry is also refused if the exchange rate is older than four days (`exchange_rate_too_old`), or if IBKR's price steps of the symbol are unknown (`price_steps_unknown`).
 - Gates 5 to 7 and the currency limit compare amounts in the base currency. Gate 8 compares prices as quoted.
+- Gates 5 to 7 count a stop entry with the most it can cost: its limit, or its level plus `plain_stop_reserve_pct` without one. A short sale counts with its level.
 - Gate 5 is the ONLY gate that truncates rather than rejects.
 - Gate 10 is the ONLY gate that queues rather than rejects.
 - Log every rejection with gate number, reason, strategy, symbol.

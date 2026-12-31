@@ -48,6 +48,8 @@ risk:
   reconciliation_policy: "halt_and_alert"     # "halt_and_alert" | "auto_adopt"
   price_cap_pct: 0.5                          # Max entry limit deviation from market (0.1-5.0%)
   entry_collar_pct: 2.0                       # Orders before the open: worst entry price relative to the last close (%)
+  entry_stop_limit_pct: 2.0                   # Stop entries: how far beyond their level they may pay (%). null: the strategy's own prices only
+  plain_stop_reserve_pct: 5.0                 # Stop entries without a price limit: set aside for a gap (%)
   liquidation_limit_steps_pct: [1.0, 3.0, 5.0]  # Kill switch: how far through the latest price, widened every 5 s until filled
 
 # Multi-strategy capital allocation
@@ -59,6 +61,8 @@ capital:
 # Backtesting engine parameters
 backtest:
   default_slippage_bps: 2
+  end_of_data_haircut_pct: 0                  # Simulator: discount on the last close when a symbol's data ends
+  short_borrow_pct: 1.0                       # Simulator: cost of borrowing for short positions, % a year
   transaction_cost_model: "tiered"            # "fixed" | "tiered"
   oos_split_ratio: 0.3
   data_split_method: "temporal"               # "temporal" | "k-fold"

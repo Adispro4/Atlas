@@ -336,6 +336,7 @@ def _cmd_sensitivity(args: argparse.Namespace, config: SystemConfig) -> int:
         commission_rate=_eq_costs.rate if _eq_costs is not None else 0.005,
         commission_minimum=_eq_costs.minimum if _eq_costs is not None else 1.0,
         commission_maximum_pct=_eq_costs.maximum_pct if _eq_costs is not None else 0.5,
+        commission_model=_eq_costs.model if _eq_costs is not None else "per_share",
     )
 
     metrics_calculator = MetricsCalculator()
@@ -1046,6 +1047,7 @@ def _run_single_pass_backtest(
         commission_rate=cost_cfg.rate if cost_cfg else 0.005,
         commission_minimum=cost_cfg.minimum if cost_cfg else 1.0,
         commission_maximum_pct=cost_cfg.maximum_pct if cost_cfg else 0.5,
+        commission_model=cost_cfg.model if cost_cfg else "per_share",
     )
 
     try:

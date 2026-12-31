@@ -548,7 +548,7 @@ class AdhocBacktestRunner:
         Raises:
             AdhocBacktestError: If no symbols succeed or critical config error.
         """
-        from src.core.const import BAR_PERIOD_SECONDS, VALID_BAR_SIZES
+        from src.core.const import BAR_SIZE_MINUTES, VALID_BAR_SIZES
         from src.indicators import core as indicator_lib
 
         # Validate bar_size
@@ -584,9 +584,8 @@ class AdhocBacktestRunner:
         strategy_label = generate_strategy_label(config)
         config_hash = compute_config_hash(config)
 
-        # Compute bar duration for metrics
-        bar_seconds = BAR_PERIOD_SECONDS.get(bar_size, 300)
-        bar_duration_minutes = bar_seconds / 60.0
+        # Minutes of trading in a bar: a day is 390, not the 1440 of the calendar.
+        bar_duration_minutes = BAR_SIZE_MINUTES.get(bar_size, 5.0)
 
         # Build adapter with correct cost config for actual sec_type
         self._build_adapter(sec_type)
@@ -680,6 +679,7 @@ class AdhocBacktestRunner:
             commission_rate=commission_rate,
             commission_minimum=commission_minimum,
             commission_maximum_pct=commission_maximum_pct,
+            commission_model=cost_cfg.model if cost_cfg else "per_share",
         )
 
     def _validate_data_availability(
