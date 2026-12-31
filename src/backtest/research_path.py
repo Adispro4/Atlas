@@ -724,7 +724,7 @@ def _promote_step(known: _Known, state: str) -> _Step:
 
 
 def _trading_steps(releases: Sequence[Mapping[str, Any]], level: str | None) -> dict[str, _Step]:
-    """Paper, live and drift, of which only the start of paper trading is known until ``live.py`` measures them."""
+    """Paper, live and drift. What ``live.py`` measured is in its own database, and the trading pages show it."""
     since = next(
         (
             item["since"]
@@ -735,6 +735,10 @@ def _trading_steps(releases: Sequence[Mapping[str, Any]], level: str | None) -> 
     )
     paper = _Step("open", "Paper trading has not started.", criteria=[])
     live = _Step("open", "It is not trading live.", criteria=[])
+    drift = _Step("open", "It begins with paper trading.", criteria=[])
+    if level is not None:
+        text = "After each close, Atlas compares it with its backtest. The Overview asks you if it has fallen too far."
+        drift = _Step("done", text, criteria=[])
     if level == "paper":
         paper.text = f"Released for paper trading since {str(since)[:10]}."
     elif level == "live":
@@ -743,7 +747,7 @@ def _trading_steps(releases: Sequence[Mapping[str, Any]], level: str | None) -> 
     return {
         "paper": paper,
         "promote_live": live,
-        "drift": _Step("open", "The check for drift is not built yet.", criteria=[]),
+        "drift": drift,
     }
 
 

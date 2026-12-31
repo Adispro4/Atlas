@@ -18,7 +18,7 @@ import pickle
 import sys
 import threading
 import time
-from datetime import datetime
+from datetime import date, datetime
 from functools import partial
 from pathlib import Path
 from typing import Any
@@ -98,6 +98,8 @@ def _serve(broker: SimBroker, folder: Path, clock: time_machine.Coordinates) -> 
             if asked["call"] == "set_clock":
                 result = clock.move_to(datetime.fromisoformat(asked["kwargs"]["to"]))
             else:
+                if asked["call"] == "add_history":
+                    asked["kwargs"]["last"] = date.fromisoformat(asked["kwargs"]["last"])
                 what = getattr(broker, asked["call"])
                 result = what(**asked["kwargs"]) if callable(what) else what
             request.with_suffix(".new").write_text(str(result), encoding="utf-8")
