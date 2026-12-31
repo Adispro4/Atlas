@@ -36,6 +36,7 @@ from src.core.rebalance import DeltaOrder as _DeltaOrder
 from src.core.rebalance import RebalanceOrders as _DeltaComputationEngine
 from src.core.waiting import sleep_or_stop, sleep_until
 from src.execution.orchestration import schedule as schedule_module
+from src.execution.orchestration.stopped import stopped_message, with_error
 from src.execution.state.state import RUNNING_STATES
 from src.strategy.base import BaseStrategy
 from src.strategy.universe_rules import AtrBracket as _BracketConfig
@@ -106,6 +107,8 @@ class _ActiveUniverseStrategy:
     bracket_policy: str  # resolved: "exempt" or "atr_bracket"
     bracket_config: _BracketConfig | None
     consecutive_failures: int = 0
+    error: str | None = None
+    """What went wrong last."""
 
 
 @dataclass(frozen=True)
@@ -860,6 +863,9 @@ class UniverseRebalanceScheduler:
         self._portfolio_risk_policy = portfolio_risk_policy
         self._signal_ranker = signal_ranker
         self._active_universe_strategies: dict[str, _ActiveUniverseStrategy] = {}
+        self._ready = False
+        """Whether strategies can be started and stopped one by one."""
+        self._alerts: set[asyncio.Task[None]] = set()
 
     # ── Public entry point ───────────────────────────────────────────────
 
@@ -876,6 +882,7 @@ class UniverseRebalanceScheduler:
                 if self._market is US or await self._finder.confirm(name, self._symbols_of(name), *stop):
                     self._activate_strategy(name)
             self._name_absent()
+            self._ready = True
             if not self._active_universe_strategies:
                 logger.log(
                     logging.WARNING if strategies else logging.INFO,
@@ -883,9 +890,10 @@ class UniverseRebalanceScheduler:
                     self._market.city,
                     extra=_DOMAIN,
                 )
-                while await sleep_or_stop(self._POLL_INTERVAL, *stop):
-                    pass
-                return
+                # One that was stopped after errors may be started again.
+                while not self._active_universe_strategies:
+                    if not await sleep_or_stop(self._POLL_INTERVAL, *stop):
+                        return
 
             day: date | None = None
             while (day := await self._schedule.next_run(day, self._already_ran, *stop)) is not None:
@@ -893,7 +901,38 @@ class UniverseRebalanceScheduler:
         except asyncio.CancelledError:
             logger.info("Universe scheduler cancelled — exiting", extra=_DOMAIN)
         finally:
+            self._ready = False
             self._active_universe_strategies.clear()
+
+    @property
+    def ready(self) -> bool:
+        """Whether the strategies have been started, so that one of them can be started or stopped alone."""
+        return self._ready
+
+    def serves(self, strategy_name: str) -> bool:
+        """Whether this is where the strategy runs."""
+        universe = self._context.config.execution.universe_strategies
+        return strategy_name in universe and strategy_name in self._releases and self._trades_here(strategy_name)
+
+    def runs(self, strategy_name: str) -> bool:
+        """Whether the strategy is asked on the days when it is due."""
+        return strategy_name in self._active_universe_strategies
+
+    async def start(self, strategy_name: str) -> bool:
+        """Start a strategy that does not run, from its release. Returns whether it runs now."""
+        if self.runs(strategy_name):
+            return True
+        confirmed = self._market is US or await self._finder.confirm(
+            strategy_name, self._symbols_of(strategy_name), self._kill_switch_event
+        )
+        if confirmed and self._ready:
+            self._activate_strategy(strategy_name)
+        return self.runs(strategy_name)
+
+    async def drop(self, strategy_name: str) -> None:
+        """Stop asking a strategy until it is started again. Its state and its orders stay as they are."""
+        if self._active_universe_strategies.pop(strategy_name, None) is not None:
+            self._execution_manager.deregister_strategy(strategy_name)
 
     def _name_absent(self) -> None:
         """Nobody has to wait for strategies of this market that do not run."""
@@ -1197,7 +1236,8 @@ class UniverseRebalanceScheduler:
                 timeout,
                 extra=_DOMAIN,
             )
-            self._record(strategy, "failed", reason=f"took longer than {timeout} s")
+            strategy.error = f"took longer than {timeout} s"
+            self._record(strategy, "failed", reason=strategy.error)
             strategy.consecutive_failures += 1
             return None
         except (TypeError, ValueError, AttributeError, RuntimeError, KeyError, IndexError, ArithmeticError) as exc:
@@ -1209,7 +1249,8 @@ class UniverseRebalanceScheduler:
                 exc,
                 extra=_DOMAIN,
             )
-            self._record(strategy, "failed", reason=f"{type(exc).__name__}: {exc}")
+            strategy.error = f"{type(exc).__name__}: {exc}"
+            self._record(strategy, "failed", reason=strategy.error)
             strategy.consecutive_failures += 1
             return None
 
@@ -1223,7 +1264,8 @@ class UniverseRebalanceScheduler:
                 exc,
                 extra=_DOMAIN,
             )
-            self._record(strategy, "failed", reason=f"invalid portfolio: {exc}")
+            strategy.error = f"invalid portfolio: {exc}"
+            self._record(strategy, "failed", reason=strategy.error)
             strategy.consecutive_failures += 1
             return None
 
@@ -1257,13 +1299,11 @@ class UniverseRebalanceScheduler:
             extra=_DOMAIN,
         )
 
-        # Transition to isolated.
+        reason = with_error("3 consecutive failures", strategy.error)
+
+        # Transition to isolated. The third time makes it disabled.
         with contextlib.suppress(KeyError, StateTransitionError):
-            self._state_persistence.transition_state(
-                strategy.name,
-                "isolated",
-                reason="3 consecutive failures",
-            )
+            self._state_persistence.transition_state(strategy.name, "isolated", reason=reason)
 
         # Deregister from execution manager.
         with contextlib.suppress(KeyError, ValueError):
@@ -1275,23 +1315,14 @@ class UniverseRebalanceScheduler:
         # Alert.
         if self._notifier is not None:
             with contextlib.suppress(OSError, RuntimeError, TypeError, AttributeError):
-                asyncio.get_event_loop().create_task(
-                    self._notifier.send_alert(
-                        "CRITICAL",
-                        "strategy_isolated",
-                        f"Universe strategy {strategy.name} isolated after "
-                        f"{strategy.consecutive_failures} consecutive failures",
-                        strategy.name,
-                    ),
+                message = stopped_message(
+                    strategy.name, reason, self._execution_manager.ledger, self._state_persistence
                 )
-
-        # Check auto-disable (3rd isolation).
-        with contextlib.suppress(KeyError, StateTransitionError):
-            # Count previous isolations from state persistence.
-            current = self._state_persistence.get_state(strategy.name)
-            if current == "isolated":
-                # Track isolation count in a best-effort manner via state transitions.
-                logger.info("Strategy %s isolation recorded", strategy.name, extra=_DOMAIN)
+                alert = asyncio.get_event_loop().create_task(
+                    self._notifier.send_alert("CRITICAL", "strategy_stopped", message, strategy.name)
+                )
+                self._alerts.add(alert)
+                alert.add_done_callback(self._alerts.discard)
 
         return True
 

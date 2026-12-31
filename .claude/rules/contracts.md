@@ -367,7 +367,8 @@ discovered → validated → backtested → promoted → active → paused → d
 | `active` | Yes | Yes | Yes |
 | `paused` | Yes | Yes, saved with the reason why no order was opened | Exits only |
 | `flattened` | No | No | No |
-| `disabled` | No | No | No |
+| `isolated` | No | No | Its stop-loss and target only |
+| `disabled` | No | No | Its stop-loss and target only |
 
 - State persisted in `live_state.sqlite`. Survives restarts.
 - IF a paused strategy fails, THEN it is isolated, like an active one.

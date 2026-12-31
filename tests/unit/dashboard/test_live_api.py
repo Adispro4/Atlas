@@ -1,4 +1,4 @@
-"""Unit tests for src/dashboard/position_routes.py — FastAPI route layer.
+"""Unit tests for src/dashboard/live_api.py — the FastAPI route layer of a trading process.
 
 Tests use ``httpx.AsyncClient`` with ``httpx.ASGITransport`` for ASGI
 testing, wrapped in ``asyncio.run()`` (project convention — no pytest-asyncio).
@@ -8,11 +8,28 @@ from __future__ import annotations
 
 import asyncio
 from dataclasses import dataclass
-from unittest.mock import AsyncMock
+from datetime import UTC, datetime
+from typing import Any
+from unittest.mock import AsyncMock, MagicMock
 
 import httpx
+import pytest
 
-from src.dashboard.position_routes import create_position_app
+from src.core.live_api import (
+    TOKEN_HEADER,
+    CommandRefusedError,
+    ConnectionStatus,
+    HeldPosition,
+    LiveState,
+    NextRun,
+    StrategyStatus,
+    UnknownStrategyError,
+)
+from src.dashboard.live_api import create_live_api
+
+
+_TOKEN = "secret-token"  # noqa: S105 - made up for the test
+_AUTH = {TOKEN_HEADER: _TOKEN}
 
 
 @dataclass(frozen=True)
@@ -47,10 +64,62 @@ def _make_handler(
     return handler
 
 
-async def _post(app, path: str, *, json: dict | None = None) -> httpx.Response:
+def _state() -> LiveState:
+    at = datetime(2026, 12, 29, 14, 0, tzinfo=UTC)
+    return LiveState(
+        mode="paper",
+        pid=123,
+        started_at=at,
+        status="running",
+        connection=ConnectionStatus(connected=False, since=at, problem="no connection to TWS"),
+        halted_today=True,
+        next_runs=[NextRun(city="New York", at=at)],
+        busy_until=at,
+        strategies=[
+            StrategyStatus(
+                name="trend",
+                state="paused",
+                running=True,
+                reason="paused by the operator",
+                since=at,
+                release_id="r1",
+                kind="single",
+                symbols=["AAPL"],
+                no_entries="blocked",
+                times_stopped=2,
+                needs_confirmation=False,
+                positions=[HeldPosition(symbol="AAPL", quantity="100", avg_entry_price="100.5", currency="USD")],
+                working_orders=1,
+            )
+        ],
+    )
+
+
+def _make_control() -> MagicMock:
+    control = MagicMock()
+    control.state.return_value = _state()
+    for command in ("stop", "pause", "resume", "remove"):
+        setattr(control, command, AsyncMock(return_value=f"{command} done"))
+    return control
+
+
+def create_position_app(handler: AsyncMock) -> Any:
+    """The application with a control that is not under test."""
+    return create_live_api(handler, _make_control(), _TOKEN)
+
+
+async def _request(app, method: str, path: str, *, json: object = None, headers: dict | None = None) -> httpx.Response:
     transport = httpx.ASGITransport(app=app)
     async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
-        return await client.post(path, json=json)
+        return await client.request(method, path, json=json, headers=_AUTH if headers is None else headers)
+
+
+async def _post(app, path: str, *, json: dict | None = None) -> httpx.Response:
+    return await _request(app, "POST", path, json=json)
+
+
+def _send(app, method: str, path: str, **kwargs: Any) -> httpx.Response:
+    return asyncio.run(_request(app, method, path, **kwargs))
 
 
 # ── Flatten endpoint tests ───────────────────────────────────────────────
@@ -273,3 +342,104 @@ class TestBoundaryValidation:
             assert resp.status_code == 200
 
         asyncio.run(_run())
+
+
+# ── Token ────────────────────────────────────────────────────────────────
+
+_ROUTES: list[tuple[str, str, object]] = [
+    ("GET", "/api/state", None),
+    ("POST", "/api/stop", None),
+    ("POST", "/api/strategy/trend/pause", None),
+    ("POST", "/api/strategy/trend/resume", {"cause_solved": True}),
+    ("POST", "/api/strategy/trend/remove", None),
+    ("POST", "/api/strategy/trend/flatten/AAPL", None),
+    ("POST", "/api/strategy/trend/reduce/AAPL", {"quantity": 5.0}),
+]
+
+
+@pytest.mark.parametrize(("method", "path", "body"), _ROUTES, ids=[path for _, path, _ in _ROUTES])
+@pytest.mark.parametrize(
+    "headers",
+    [{}, {TOKEN_HEADER: "wrong"}, {TOKEN_HEADER: ""}, {TOKEN_HEADER: _TOKEN + "x"}, {TOKEN_HEADER: _TOKEN[:-1]}],
+    ids=["missing", "wrong", "empty", "longer", "shorter"],
+)
+def test_every_route_refuses_a_request_without_the_token(
+    method: str, path: str, body: object, headers: dict[str, str]
+) -> None:
+    handler, control = _make_handler(), _make_control()
+    response = _send(create_live_api(handler, control, _TOKEN), method, path, json=body, headers=headers)
+    assert response.status_code == 403
+    assert "token" in response.json()["detail"]
+    assert handler.mock_calls == []
+    assert control.mock_calls == []
+
+
+@pytest.mark.parametrize("path", ["/docs", "/redoc", "/openapi.json"])
+def test_the_api_does_not_describe_itself(path: str) -> None:
+    app = create_live_api(_make_handler(), _make_control(), _TOKEN)
+    assert _send(app, "GET", path).status_code == 404
+    assert (app.docs_url, app.redoc_url, app.openapi_url) == (None, None, None)
+
+
+# ── State and commands ───────────────────────────────────────────────────
+
+
+def test_the_state_reads_back_as_it_was() -> None:
+    control = _make_control()
+    response = _send(create_live_api(_make_handler(), control, _TOKEN), "GET", "/api/state")
+    assert response.status_code == 200
+    assert LiveState.model_validate(response.json()) == control.state.return_value
+
+
+@pytest.mark.parametrize(
+    ("command", "path", "arguments"),
+    [
+        ("stop", "/api/stop", ()),
+        ("pause", "/api/strategy/trend/pause", ("trend",)),
+        ("remove", "/api/strategy/trend/remove", ("trend",)),
+    ],
+)
+def test_a_command_reaches_the_control(command: str, path: str, arguments: tuple[str, ...]) -> None:
+    control = _make_control()
+    response = _send(create_live_api(_make_handler(), control, _TOKEN), "POST", path)
+    assert (response.status_code, response.json()) == (200, {"status": "done", "message": f"{command} done"})
+    getattr(control, command).assert_awaited_once_with(*arguments)
+
+
+@pytest.mark.parametrize(
+    ("body", "cause_solved"),
+    [(None, False), ({}, False), ({"cause_solved": False}, False), ({"cause_solved": True}, True)],
+)
+def test_resume_passes_on_whether_the_cause_is_solved(body: dict | None, cause_solved: bool) -> None:
+    control = _make_control()
+    app = create_live_api(_make_handler(), control, _TOKEN)
+    assert _send(app, "POST", "/api/strategy/trend/resume", json=body).status_code == 200
+    control.resume.assert_awaited_once_with("trend", cause_solved=cause_solved)
+
+
+@pytest.mark.parametrize("value", ["yes", "true", 1, None])
+def test_resume_takes_only_a_boolean_as_confirmation(value: object) -> None:
+    control = _make_control()
+    app = create_live_api(_make_handler(), control, _TOKEN)
+    response = _send(app, "POST", "/api/strategy/trend/resume", json={"cause_solved": value})
+    assert response.status_code == 422
+    control.resume.assert_not_called()
+
+
+@pytest.mark.parametrize("command", ["stop", "pause", "resume", "remove"])
+@pytest.mark.parametrize(("error", "code"), [(CommandRefusedError, 409), (UnknownStrategyError, 404)])
+def test_a_refused_command_says_why(command: str, error: type[CommandRefusedError], code: int) -> None:
+    control = _make_control()
+    getattr(control, command).side_effect = error("because of this")
+    path = "/api/stop" if command == "stop" else f"/api/strategy/trend/{command}"
+    response = _send(create_live_api(_make_handler(), control, _TOKEN), "POST", path)
+    assert (response.status_code, response.json()) == (code, {"detail": "because of this"})
+
+
+@pytest.mark.parametrize("command", ["pause", "resume", "remove"])
+@pytest.mark.parametrize("name", ["BAD-NAME", "1st", "_hidden", "a" * 65])
+def test_a_bad_name_does_not_reach_the_control(command: str, name: str) -> None:
+    control = _make_control()
+    response = _send(create_live_api(_make_handler(), control, _TOKEN), "POST", f"/api/strategy/{name}/{command}")
+    assert response.status_code == 400
+    assert control.mock_calls == []

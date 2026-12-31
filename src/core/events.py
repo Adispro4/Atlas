@@ -250,6 +250,8 @@ class FatalDisconnectEvent(BaseGatewayEvent):
     type: str = "tws_fatal_disconnect"
     budget_seconds: float
     attempts: int
+    wrong_account: bool = False
+    """TWS came back, but logged in to an account that this process must not trade."""
 
 
 # ── Contract Events ───────────────────────────────────────────────────────────

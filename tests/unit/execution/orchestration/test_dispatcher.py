@@ -41,6 +41,7 @@ from src.execution.orchestration.dispatcher import (
     _resolve_dispatch_mode,
     _validate_bar,
 )
+from src.execution.orders.execution import VirtualLedger
 from tests.unit.execution.release_doubles import releases_of
 
 
@@ -3307,3 +3308,131 @@ class TestProperty13Tier2StrategyPriority:
             assert entry_c.arrival_order == 2
 
         asyncio.run(_run())
+
+
+# ── Starting and stopping one strategy, on the operator's order ──────────────
+
+
+def _operated_dispatcher(*names: str) -> StrategyDispatcher:
+    """A dispatcher with releases for *names*, in the order of the configuration."""
+    dispatcher = _make_activation_dispatcher(strategies=list(names), weights=dict.fromkeys(names, 0.1))
+    dispatcher._releases = releases_of(*[_MockStrategy(name=name) for name in names])
+    return dispatcher
+
+
+class TestStartAndDrop:
+    """``StrategyRunner`` as the dispatcher provides it."""
+
+    def test_not_ready_before_it_runs(self) -> None:
+        dispatcher = _operated_dispatcher("one")
+        assert dispatcher.ready is False
+        assert asyncio.run(dispatcher.start("one")) is False
+        assert not dispatcher.runs("one")
+
+    def test_serves_what_the_configuration_names(self) -> None:
+        dispatcher = _operated_dispatcher("one")
+        assert dispatcher.serves("one")
+        assert not dispatcher.serves("two")
+
+    def test_ready_only_while_it_runs(self) -> None:
+        dispatcher, _, _, shutdown_event = _make_run_dispatcher()
+
+        async def _run() -> None:
+            async def _fake_activate(tg: object) -> None:
+                assert dispatcher.ready is False, "not before all have started"
+
+            dispatcher._activate_strategies = _fake_activate  # type: ignore[assignment]
+            task = asyncio.create_task(dispatcher.run(shutdown_event))
+            await asyncio.sleep(0.05)
+            assert dispatcher.ready is True
+            shutdown_event.set()
+            await asyncio.wait_for(task, timeout=2.0)
+
+        asyncio.run(_run())
+        assert dispatcher.ready is False
+
+    def test_a_started_one_takes_its_place_and_can_be_dropped(self) -> None:
+        dispatcher = _operated_dispatcher("one", "two", "three")
+
+        async def _run() -> None:
+            async with asyncio.TaskGroup() as tg:
+                dispatcher._tasks = tg
+                running = dispatcher._active_strategies  # the daily runner holds this very dict
+                for name in ("three", "one", "two"):
+                    assert await dispatcher.start(name) is True
+                assert list(running) == ["one", "two", "three"]
+                first = running["two"]
+                assert await dispatcher.start("two") is True
+                assert running["two"] is first, "one that runs is left alone"
+                await dispatcher.drop("two")
+                await dispatcher.drop("two")
+                await dispatcher.drop("nobody")
+                assert list(running) == ["one", "three"]
+                assert first.task is None or first.task.done()
+                for name in ("one", "three"):
+                    await dispatcher.drop(name)
+
+        asyncio.run(_run())
+        dropped = [call.args[0] for call in dispatcher._execution_manager.deregister_strategy.call_args_list]
+        assert dropped == ["two", "one", "three"]
+        dispatcher._state_persistence.transition_state.assert_not_called()
+
+    def test_one_that_may_not_run_does_not_start(self) -> None:
+        dispatcher = _operated_dispatcher("one")
+        dispatcher._state_persistence.activate_strategy.return_value = False
+
+        async def _run() -> None:
+            dispatcher._tasks = _mock_task_group()
+            assert await dispatcher.start("one") is False
+
+        asyncio.run(_run())
+        assert not dispatcher.runs("one")
+
+
+class TestStoppedAfterErrors:
+    """The reason carries the error, and the alert says what is held (dashboard plan R97)."""
+
+    def test_the_error_of_the_strategy_is_kept(self) -> None:
+        dispatcher, mock_em, mock_sp, _, _ = _make_dispatcher()
+        mock_em.deregister_strategy = MagicMock()
+        active = _make_active()
+        active.dispatch_mode = "historical_wake"
+        active.instance.generate_signals.side_effect = RuntimeError("boom")
+
+        asyncio.run(dispatcher._dispatch_bar(active, datetime(2026, 1, 5, 14, 5, tzinfo=UTC), _make_df(), 152.0))
+
+        mock_sp.transition_state.assert_called_once_with(
+            "test_sma", "isolated", reason="unhandled_signal_exception: RuntimeError: boom"
+        )
+
+    @pytest.mark.parametrize(("state", "confirm"), [("isolated", False), ("disabled", True)])
+    def test_the_alert(self, state: str, confirm: bool) -> None:
+        notifier = AsyncMock()
+        dispatcher, mock_sp, mock_em, _ = _make_isolation_dispatcher(notifier=notifier)
+        ledger = VirtualLedger()
+        ledger.on_fill(
+            strategy_name="iso_strat",
+            symbol="AAPL",
+            fill_qty=Decimal(100),
+            fill_price=Decimal(150),
+            perm_id=1,
+            timestamp=datetime.now(UTC),
+        )
+        mock_em.ledger = ledger
+        mock_sp.get_state.return_value = state
+        active = _make_active(name="iso_strat")
+        active.dispatch_mode = "historical_wake"
+        active.error = "KeyError: 'close'"
+
+        asyncio.run(dispatcher._isolate_strategy(active, "unhandled_signal_exception"))
+
+        kwargs = notifier.send_alert.await_args.kwargs
+        assert set(kwargs) == {"severity", "event_type", "message", "strategy_name"}
+        assert (kwargs["severity"], kwargs["event_type"], kwargs["strategy_name"]) == (
+            "HIGH",
+            "strategy_stopped",
+            "iso_strat",
+        )
+        assert "(unhandled_signal_exception: KeyError: 'close')" in kwargs["message"]
+        assert "It still holds 100 AAPL" in kwargs["message"]
+        assert ("confirm that the cause is solved" in kwargs["message"]) is confirm

@@ -60,9 +60,9 @@ class MorningTurns:
         self._absent: set[str] = set()
 
     def only(self, kind: str, running: Container[str], among: Iterable[str] | None = None) -> None:
-        """Say which strategies of a *kind* run. Nobody waits for the others."""
-        names = self._kinds if among is None else among
-        self._absent |= {name for name in names if self._kinds.get(name) == kind and name not in running}
+        """Say which strategies of a *kind* run now. Nobody waits for the others."""
+        names = {name for name in (self._kinds if among is None else among) if self._kinds.get(name) == kind}
+        self._absent = (self._absent - names) | {name for name in names if name not in running}
 
     def finished(self, name: str, day: date) -> None:
         """Say that a strategy sends nothing more before the open of *day*, or is not due then."""

@@ -1365,8 +1365,7 @@ class ExecutionManager:
         """
         if self.is_dry_run or self.is_killed:
             return
-        exempt = {ORPHAN_STRATEGY_NAME, *self._config.execution.universe_strategies}
-        for strategy_name in await self._changer.restore_protection(exempt):
+        for strategy_name in await self._changer.restore_protection(self._without_brackets):
             if self.is_killed or self._state_persistence is None:
                 return
             try:
@@ -1374,6 +1373,42 @@ class ExecutionManager:
                     self._state_persistence.transition_state(strategy_name, "paused", reason="position_without_stop")
             except (KeyError, StateTransitionError):
                 logger.exception("Could not pause %s", strategy_name, extra=_DOMAIN)
+
+    @property
+    def _without_brackets(self) -> set[str]:
+        return {ORPHAN_STRATEGY_NAME, *self._config.execution.universe_strategies}
+
+    async def withdraw_entries(self, strategy_name: str) -> list[str]:
+        """Cancel the working entries of a strategy that the risk gate already lets open nothing.
+
+        Returns the symbols for which IBKR did not confirm it. Stops, targets
+        and orders that close stay as they are.
+        """
+        if self.is_killed:
+            return []
+        needs_protection = strategy_name not in self._without_brackets
+        return await self._changer.withdraw_entries(strategy_name, needs_protection=needs_protection)
+
+    async def withdraw_entries_of_paused(self) -> None:
+        """Repeat what pausing does, for entries that were left working while Atlas could not cancel them.
+
+        A strategy that only the last shutdown paused goes on, and so do its entries.
+        """
+        if self._state_persistence is None:
+            return
+        records = self._state_persistence.strategy_records()
+        for name in sorted({order.strategy_name for order in self.working_orders() if not order.parent_id}):
+            record = records.get(name)
+            if record is None or record.state == "active" or record.goes_on_at_start:
+                continue
+            if left := await self.withdraw_entries(name):
+                logger.critical(
+                    "'%s' is %s, but IBKR did not confirm that its entries in %s are cancelled. Check them in TWS",
+                    name,
+                    record.state,
+                    ", ".join(left),
+                    extra=_DOMAIN,
+                )
 
     # ── What a position change is made of ────────────────────────────────
 

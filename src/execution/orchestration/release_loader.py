@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import contextlib
 import logging
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -161,6 +161,17 @@ def load_releases(config: SystemConfig) -> LoadedReleases:
     values |= {"strategies": single, "universe_strategies": universe}
     resolved = ExecutionConfig.model_validate(execution.model_dump() | values)
     return LoadedReleases(config.model_copy(update={"execution": resolved}), trading, refused)
+
+
+def rebuilt(item: TradingRelease) -> TradingRelease:
+    """The same release with its strategy made anew, for one that failed and starts again.
+
+    Raises ``ReleaseError`` or ``ParameterError``, or whatever the code of the strategy raises.
+    """
+    release = item.release
+    origin = f"release {release.release_id} of {release.name}"
+    strategy = build_strategy(load_strategy_source(release.form.source, origin), release.form.parameters)
+    return replace(item, strategy=strategy)
 
 
 def _check_listings(release: Release, config: SystemConfig, exchanges: dict[str, str]) -> None:

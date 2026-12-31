@@ -14,6 +14,7 @@ from unittest.mock import MagicMock, patch
 
 from src.core.config import SystemConfig
 from src.core.context import LiveContext
+from src.core.errors import WrongAccountError
 from src.core.request_ids import RequestIdDispenser
 from src.gateway.gateway import ConnectionState, IBKRGateway, _SubscriptionRecord
 
@@ -252,3 +253,37 @@ class TestReconnectionStateMachine:
     def test_backoff_sequence_matches_spec(self) -> None:
         """Delays match the specified 1, 2, 4, 8, 15 sequence."""
         assert IBKRGateway._RTH_BACKOFF_DELAYS == (1.0, 2.0, 4.0, 8.0, 15.0)
+
+
+class TestFatalDisconnectSaysWhy:
+    """The operator is told if TWS came back with another account."""
+
+    @staticmethod
+    def _fatal(attempt: Any) -> dict[str, Any]:
+        gw, mock_q = _make_gateway()
+
+        async def _run() -> None:
+            with (
+                patch.object(gw, "_is_in_daily_restart_window", return_value=False),
+                patch.object(gw, "_attempt_reconnect", side_effect=attempt),
+                patch("asyncio.sleep", return_value=None),
+            ):
+                await gw._reconnection_loop()
+
+        asyncio.run(_run())
+        (event,) = [e for e in _get_all_events(mock_q) if e.get("type") == "tws_fatal_disconnect"]
+        assert gw._connection_state == ConnectionState.DISCONNECTED
+        return event
+
+    def test_another_account(self) -> None:
+        async def _wrong(_attempt: int) -> bool:
+            raise WrongAccountError("another account")
+
+        event = self._fatal(_wrong)
+        assert (event["wrong_account"], event["attempts"]) == (True, 1)
+
+    def test_no_answer(self) -> None:
+        async def _nothing(_attempt: int) -> bool:
+            return False
+
+        assert self._fatal(_nothing)["wrong_account"] is False

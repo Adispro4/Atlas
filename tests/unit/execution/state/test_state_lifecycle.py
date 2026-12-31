@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import asyncio
 import sqlite3
+from datetime import UTC, datetime
 from pathlib import Path  # noqa: TC003 — used at runtime: tmp_path / name, sqlite3.connect(str(path))
 from typing import Any
 from unittest.mock import MagicMock
@@ -552,9 +553,121 @@ def test_operator_resumes_a_stopped_strategy(tmp_path: Path, state: str) -> None
     assert newest == (state, "active", "operator_resume")
 
 
-@pytest.mark.parametrize("state", ["active", "disabled"])
+@pytest.mark.parametrize("state", ["active"])
 def test_resume_refuses_other_states(tmp_path: Path, state: str) -> None:
     sp = _strategy_in(tmp_path, state, "drift")
     assert resume_strategy(tmp_path / "live_state.sqlite", tmp_path / "audit.sqlite", "trend") is None
     assert resume_strategy(tmp_path / "live_state.sqlite", tmp_path / "audit.sqlite", "unknown") is None
     assert sp.get_state("trend") == state
+
+
+def test_resume_refuses_a_disabled_strategy_without_confirmation(tmp_path: Path) -> None:
+    sp = _strategy_in(tmp_path, "disabled", "drift")
+    with pytest.raises(StateTransitionError, match="confirm that the cause is solved"):
+        resume_strategy(tmp_path / "live_state.sqlite", tmp_path / "audit.sqlite", "trend")
+    assert resume_strategy(tmp_path / "live_state.sqlite", tmp_path / "audit.sqlite", "unknown") is None
+    assert sp.get_state("trend") == "disabled"
+
+
+# ── Resuming while Atlas runs, and what it knows about each strategy ──────────
+
+
+def _newest_transition(tmp_path: Path) -> tuple[str, str, str]:
+    with sqlite3.connect(tmp_path / "audit.sqlite") as conn:
+        row = conn.execute("SELECT from_state, to_state, reason FROM strategy_transitions ORDER BY id DESC").fetchone()
+    return (row[0], row[1], row[2])
+
+
+def _stopped_three_times(sp: StatePersistence) -> None:
+    for number in range(3):
+        if number:
+            assert sp.resume_strategy("trend")
+        sp.transition_state("trend", "isolated", reason="boom")
+    assert sp.get_state("trend") == "disabled"
+
+
+@pytest.mark.parametrize("state", ["paused", "isolated"])
+def test_the_running_process_resumes_a_stopped_strategy(tmp_path: Path, state: str) -> None:
+    sp = _strategy_in(tmp_path, state, "some_fault")
+    assert sp.resume_strategy("trend") is True
+    assert sp.get_state("trend") == "active"
+    assert _newest_transition(tmp_path) == (state, "active", "operator_resume")
+    assert sp.strategy_records()["trend"].reason == "operator_resume"
+
+
+def test_there_is_nothing_to_resume(tmp_path: Path) -> None:
+    sp = _strategy_in(tmp_path, "active", "")
+    before = sp.strategy_records()
+    assert sp.resume_strategy("trend") is False
+    assert sp.resume_strategy("trend", cause_solved=True) is False
+    assert sp.resume_strategy("unknown") is False
+    assert sp.strategy_records() == before
+
+
+def test_the_third_stop_is_resumed_only_if_the_cause_is_solved(tmp_path: Path) -> None:
+    sp = _strategy_in(tmp_path, "active", "")
+    _stopped_three_times(sp)
+    with pytest.raises(StateTransitionError, match="confirm that the cause is solved"):
+        sp.resume_strategy("trend")
+    assert sp.get_state("trend") == "disabled"
+    assert sp.resume_strategy("trend", cause_solved=True) is True
+    assert sp.get_state("trend") == "active"
+    assert _newest_transition(tmp_path) == ("disabled", "active", "operator_resume")
+    sp.transition_state("trend", "isolated", reason="again")
+    assert sp.get_state("trend") == "disabled", "the count is not forgotten"
+    assert sp.strategy_records()["trend"].times_stopped == 4
+
+
+def test_the_command_line_needs_the_same_confirmation(tmp_path: Path) -> None:
+    sp = _strategy_in(tmp_path, "active", "")
+    _stopped_three_times(sp)
+    state_db, audit = tmp_path / "live_state.sqlite", tmp_path / "audit.sqlite"
+    newest = _newest_transition(tmp_path)
+    with pytest.raises(StateTransitionError, match="confirm that the cause is solved"):
+        resume_strategy(state_db, audit, "trend")
+    assert (sp.get_state("trend"), _newest_transition(tmp_path)) == ("disabled", newest)
+    assert resume_strategy(state_db, audit, "trend", cause_solved=True) == "disabled: max_isolation_count_reached"
+    assert sp.get_state("trend") == "active"
+    assert _newest_transition(tmp_path) == ("disabled", "active", "operator_resume")
+
+
+def test_the_records_of_all_strategies(tmp_path: Path) -> None:
+    before = datetime.now(UTC)
+    sp = _strategy_in(tmp_path, "isolated", "boom")
+    sp.register_strategy("new", "promoted")
+    records = sp.strategy_records()
+    assert set(records) == {"trend", "new"}
+    trend, new = records["trend"], records["new"]
+    assert (trend.state, trend.reason, trend.times_stopped) == ("isolated", "boom", 1)
+    assert (new.state, new.reason, new.times_stopped) == ("promoted", None, 0)
+    assert before <= trend.since <= datetime.now(UTC)
+
+
+@pytest.mark.parametrize(
+    ("state", "reason", "goes_on"),
+    [
+        ("paused", "graceful_shutdown", True),
+        ("paused", "paused by the operator", False),
+        ("paused", "position_without_stop", False),
+        ("isolated", "graceful_shutdown", False),
+        ("active", "", False),
+    ],
+)
+def test_only_a_pause_of_the_shutdown_goes_on_at_the_start(
+    tmp_path: Path, state: str, reason: str, goes_on: bool
+) -> None:
+    sp = _strategy_in(tmp_path, state, reason)
+    assert sp.strategy_records()["trend"].goes_on_at_start is goes_on
+
+
+@pytest.mark.parametrize(("times", "asks"), [(1, False), (3, True)])
+def test_the_start_says_how_to_resume(tmp_path: Path, caplog: pytest.LogCaptureFixture, times: int, asks: bool) -> None:
+    sp = _strategy_in(tmp_path, "active", "")
+    for number in range(times):
+        if number:
+            sp.resume_strategy("trend")
+        sp.transition_state("trend", "isolated", reason="boom")
+    caplog.clear()
+    assert sp.activate_strategy("trend") is False
+    assert "resume --strategy trend" in caplog.text
+    assert ("--cause-solved" in caplog.text) is asks

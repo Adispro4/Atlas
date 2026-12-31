@@ -35,12 +35,10 @@ Repaired for daily and weekly US stock and ETF strategies: `docs/specs/live-path
 
 Left out of that work:
 
-- [ ] **Isolated and disabled strategies.** After an error the strategy is deregistered, so its closing rule stops. The third isolation disables it, and no code can bring it back. Dashboard plan R97.
 - [ ] **Position differences are handled in three ways**: at a start (only the first strategy with the symbol is corrected, trading goes on), after a reconnection (orders only) and every 30 seconds (shared by position, strategies paused). Dashboard plan R91.
 - [ ] **Isolations of universe strategies** are counted in memory only, so a restart sets the count to zero.
 - [ ] **Margin** (IBKR `ExcessLiquidity`, requirement RM-05) was never built. Dashboard plan task 23 shows it. A limit on it is needed before futures and short positions.
 
-- [ ] **The API of `live.py` accepts requests from any website open in the browser**, because it checks neither origin nor a token. Planned: same, R41.
 - [ ] **An older `audit.sqlite` still has the empty table `signal_audit`.** Atlas no longer creates it, and no migration drops it (`src/execution/state/state.py`). T3.
 - [ ] **Missed mornings leave no signal row** if Atlas was not running or had no trading calendar. Rows exist only for runs that began. A page must report a trading day without rows as missed.
 - [ ] **Intraday strategies, deferred by Adam (29 December 2026).** They need a paid IBKR API data subscription, which Adam will arrange. Then: call `reqMarketDataType` in `live.py`, read delayed tick types on paper, route historical-wake replies per request, prefill warm-up bars in tick mode, and run the end-to-end tests for both dispatch modes. Until then they are refused at activation.
@@ -55,7 +53,7 @@ Left out of that work:
 - [ ] **Splits.** Stored daily bars are only extended, so after a split the older bars are on another scale than the new ones. Download the whole history again when the overlap differs.
 - [ ] **Small daily corrections.** A daily universe strategy trades every difference of one share. A minimum trade size per symbol would save commissions.
 - [ ] **Universe ranking** (`ranking.universe_ranking_enabled`, not connected in `live.py`) skips buys that lack capital instead of waiting for the sells.
-- [ ] **Alerts.** Several `send_alert()` calls do not match `NotifierProtocol` (no `event_type`, or an unknown severity), in `shutdown.py`, `drift.py`, `ranking.py`, `risk.py` and `dispatcher.py`. No notifier exists yet. Correct them when it is built.
+- [ ] **Alerts.** Several `send_alert()` calls do not match `NotifierProtocol` (no `event_type`, or an unknown severity), in `shutdown.py` (`_run_pause`), `drift.py`, `ranking.py` and `risk.py`. No notifier exists yet. Correct them when it is built.
 - [ ] **Kill switch without a connection.** If TWS is disconnected at that moment, Atlas cannot liquidate: nothing is cancelled or sold. The stops and targets stay, the log says so, and Atlas exits. It could wait a short time for the connection instead.
 - [ ] **Expiry of `time_bound` entries** marks the order `CANCELLED_EXPIRED` before IBKR confirms the cancel, so a fill in between looks like a fill of a cancelled order. Only intraday entries use it.
 - [ ] **US ETFs cannot be bought on this account.** IBKR refuses SPY with error 201, because it has no Key Information Document for retail clients under MiFID. Expect the same for other US ETFs. Their data downloads normally, and SPY's trading hours still serve as the calendar. The refusal comes only with the first order, so a strategy on a US ETF activates and then never trades. Check for this at activation.

@@ -150,7 +150,7 @@ def test_navigation_order_and_double_pages() -> None:
 
 def test_the_api_of_live_does_not_load_the_dashboard() -> None:
     code = (
-        "import sys; from src.dashboard import create_position_app; "
+        "import sys; from src.dashboard import create_live_api; "
         "loaded = {'jinja2', 'src.dashboard.app', 'src.dashboard.store', 'src.dashboard.settings'} & set(sys.modules); "
         "sys.exit(str(sorted(loaded)) if loaded else 0)"
     )

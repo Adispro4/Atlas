@@ -1764,6 +1764,7 @@ class IBKRGateway(EWrapper, EClient):  # type: ignore[misc]
         budget = float(tolerance * 60) if in_restart_window else self._RTH_BUDGET_SECONDS
         elapsed = 0.0
         attempt = 0
+        wrong_account = False
 
         while elapsed < budget:
             if self._kill_switch_event is not None and self._kill_switch_event.is_set():
@@ -1790,6 +1791,7 @@ class IBKRGateway(EWrapper, EClient):  # type: ignore[misc]
                 if await self._attempt_reconnect(attempt):
                     return
             except WrongAccountError:
+                wrong_account = True
                 break  # already logged, and trying again would not help
         else:
             logger.critical(
@@ -1804,6 +1806,7 @@ class IBKRGateway(EWrapper, EClient):  # type: ignore[misc]
                 "timestamp": self._now_utc(),
                 "budget_seconds": budget,
                 "attempts": attempt,
+                "wrong_account": wrong_account,
             }
         )
         self._connection_state = ConnectionState.DISCONNECTED

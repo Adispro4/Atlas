@@ -16,7 +16,7 @@ import asyncio
 import signal
 from decimal import Decimal
 from typing import Any
-from unittest.mock import MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 from hypothesis import given, settings
@@ -92,7 +92,7 @@ class MockStatePersistence:
         valid = {
             "active": {"paused", "isolated", "disabled", "flattened"},
             "paused": {"active", "disabled"},
-            "isolated": {"active", "disabled", "paused"},
+            "isolated": {"active", "disabled"},
         }
         allowed = valid.get(current, set())
         if to_state not in allowed:
@@ -520,6 +520,66 @@ class TestRunTeardown:
 
 
 # ══════════════════════════════════════════════════════════════════════════════
+# Who stopped trading, and why
+# ══════════════════════════════════════════════════════════════════════════════
+
+
+class TestTriggerAndReason:
+    """initiate(trigger=..., reason=...) reaches the risk event, the alert and the snapshot."""
+
+    def _stopped(self, **how: str) -> tuple[dict[str, Any], dict[str, Any], dict[str, Any]]:
+        sm, sp, _gw = _make_sm()
+        notifier = AsyncMock()
+        sm._notifier = notifier
+
+        async def _run() -> dict[str, Any]:
+            await sm.initiate("full", **how)
+            await sm._phase1_signal_halt()
+            return await sm._build_snapshot(trigger_source=sm._trigger_source or "")
+
+        snapshot = asyncio.run(_run())
+        (event,) = sp._risk_events
+        notifier.send_alert.assert_awaited_once()
+        return event, notifier.send_alert.await_args.kwargs, snapshot["shutdown_metadata"]
+
+    def test_both_are_told(self) -> None:
+        event, alert, metadata = self._stopped(trigger="operator", reason="the operator stopped it")
+        assert event["reason"] == "the operator stopped it"
+        assert (alert["severity"], alert["event_type"]) == ("CRITICAL", "shutdown")
+        assert alert["message"] == (
+            "Trading stops (paper): the operator stopped it. 0 open position(s). Stops and targets stay at IBKR"
+        )
+        assert (metadata["trigger_source"], metadata["reason"]) == ("operator", "the operator stopped it")
+
+    def test_without_them(self) -> None:
+        event, alert, metadata = self._stopped()
+        assert event["reason"] == "Graceful shutdown initiated"
+        assert "trigger=programmatic" in alert["message"]
+        assert (metadata["trigger_source"], metadata["reason"]) == ("programmatic", None)
+
+    def test_a_second_call_does_not_replace_them(self) -> None:
+        sm, _sp, _gw = _make_sm()
+
+        async def _run() -> None:
+            await sm.initiate("full", trigger="connection", reason="TWS was not back")
+            await sm.initiate("full", trigger="operator", reason="the operator stopped it")
+
+        asyncio.run(_run())
+        assert (sm._trigger_source, sm._reason) == ("connection", "TWS was not back")
+
+    def test_resume_forgets_the_reason(self) -> None:
+        sm, _sp, _gw = _make_sm(strategy_states={"s1": "active"})
+
+        async def _run() -> dict[str, Any]:
+            await sm.initiate("pause", trigger="operator", reason="a break")
+            await sm._run_pause()
+            assert await sm.resume()
+            return await sm._build_snapshot(trigger_source="signal")
+
+        assert asyncio.run(_run())["shutdown_metadata"]["reason"] is None
+
+
+# ══════════════════════════════════════════════════════════════════════════════
 # resume() tests
 # ══════════════════════════════════════════════════════════════════════════════
 
@@ -713,14 +773,14 @@ class TestPhase1:
         asyncio.run(sm._phase1_signal_halt())
         assert sp._phase == "crashed"
 
-    def test_isolated_strategies_transitioned(self) -> None:
-        """Full shutdown transitions both active AND isolated to paused."""
+    def test_a_strategy_stopped_after_errors_stays_stopped(self) -> None:
+        """Paused by the shutdown, it would start again without the operator. The state table refuses that too."""
         sm, sp, _gw = _make_sm(
             strategy_states={"s1": "active", "s2": "isolated"},
         )
         asyncio.run(sm._phase1_signal_halt())
         assert sp._states["s1"] == "paused"
-        assert sp._states["s2"] == "paused"
+        assert sp._states["s2"] == "isolated"
 
 
 # ══════════════════════════════════════════════════════════════════════════════

@@ -48,6 +48,7 @@ async def watch_reconnections(
                         await gateway.request_account_updates()  # TWS may have dropped the subscription
                     await reconciler.recheck_orders()
                     await daily_breaker.cancel_entries_if_halted()
+                    await execution_manager.withdraw_entries_of_paused()
                     await execution_manager.restore_protection()
                     break
                 except (IBKRError, TimeoutError, sqlite3.Error):

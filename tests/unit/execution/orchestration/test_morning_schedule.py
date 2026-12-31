@@ -190,3 +190,34 @@ def test_an_unknown_age_does_not_disturb_the_calendar() -> None:
         asyncio.run(schedule.refresh())
         assert schedule.last_session == date(2026, 12, 28)
         assert asyncio.run(schedule.sessions_held(date(2026, 12, 28))) == 1
+
+
+def _new_york(day: int, hour: int, minute: int = 0, *, month: int = 12, year: int = 2026) -> datetime:
+    return datetime(year, month, day, hour, minute, tzinfo=US.zone)
+
+
+@pytest.mark.parametrize(
+    ("now", "run"),
+    [
+        (_new_york(29, 8, 59), _new_york(29, 9)),
+        (_new_york(29, 9), _new_york(30, 9)),  # the run of this moment is not upcoming any more
+        (_new_york(29, 15), _new_york(30, 9)),
+        (_new_york(30, 2).astimezone(UTC), _new_york(30, 9)),
+        (_new_york(29, 21).astimezone(UTC), _new_york(30, 9)),  # already the 30th in UTC
+        (_new_york(25, 12), _new_york(28, 9)),  # Friday afternoon
+        (_new_york(26, 8), _new_york(28, 9)),  # Saturday
+    ],
+)
+def test_the_upcoming_run(now: datetime, run: datetime) -> None:
+    schedule = _schedule(markets={"US": {"run": "09:00", "deadline": "09:25"}})
+    assert schedule.upcoming_run(now) == run
+
+
+def test_the_upcoming_run_skips_a_holiday_once_ibkr_has_said_so() -> None:
+    schedule = _schedule(date(2027, 1, 1), markets={"US": {"run": "09:00", "deadline": "09:25"}})
+    now = _new_york(31, 12)
+    holiday = _new_york(1, 9, month=1, year=2027)
+    with time_machine.travel(now, tick=False):
+        assert schedule.upcoming_run(now) == holiday, "nothing is known yet"
+        asyncio.run(schedule.refresh())
+        assert schedule.upcoming_run(now) == _new_york(4, 9, month=1, year=2027)

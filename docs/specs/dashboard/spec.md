@@ -478,7 +478,7 @@ After each run, after each close, and on request, the dashboard compares what sh
 dashboard.py                      entry point
 src/dashboard/
   app.py                          application, security checks, error pages
-  position_routes.py              exists: API inside live.py, extended with state, pause, resume, stop
+  live_api.py                     API inside live.py (was position_routes.py): state, pause, resume, remove, stop, close
   live_client.py                  calls that API
   store.py                        read-only queries on all databases
   own_db.py                       dashboard.sqlite: jobs, promotions, changes, actions, incidents, references
@@ -499,7 +499,7 @@ src/notifications/telegram.py     sending, cooldown, choice of events
 - **Pages** are HTML from the server with HTMX, as the roadmap decided. Plotly draws research charts, Lightweight Charts prices. All scripts are stored in the project, so pages work offline and load nothing from other sites.
 - **Updates** by asking every 5 seconds instead of a permanent connection (SSE, requirement DB-01). With daily strategies nobody notices, and it survives restarts by itself. DB-01 is changed to say so.
 - **New dependencies:** `jinja2`, `python-multipart` (uploads), and `httpx` moves from the development to the normal ones.
-- **Imports:** `src/dashboard` may not import `src/backtest`, as today. A new rule forbids it `src/gateway` and `src/execution` as well, except for the types that `position_routes.py` uses.
+- **Imports:** `src/dashboard` may not import `src/backtest`, as today. A new rule forbids it `src/gateway` and `src/execution` as well, except for the types that `live_api.py` uses.
 - **Stopping work:** the process is ended. A backtest saves its result in one step at the end, so nothing half-written remains.
 - **Starting trading:** `live.py --config config/config_paper.yaml` as a process of its own. The dashboard recognises it later by its API and heartbeat, not by its process number alone.
 
@@ -639,6 +639,15 @@ It is merged into `SystemConfig` at load, so the code behind it keeps reading `e
 - Limits are shared by strategies on the same symbol, and by all of a market if there is a limit on foreign currencies. Such strategies now wait for those further up in the file, until two minutes before the deadline. Before, universe strategies and late bars could overtake. The backtest went through single-symbol strategies first and now keeps the order of its list.
 - Buys that wait for the money from sells follow after the open, as soon as each strategy's sells have filled. The order of the file does not hold for them.
 
+**As built in task 16:**
+
+- Each start of `live.py` writes a new token to `.live_state.token` beside its state database, readable by the owner only, and removes it at the end. Every request needs it, also `live.py flatten`, `reduce` and `resume`. On Windows the rights of the folder decide who can read it.
+- Pausing withdraws working entries and leaves stops, targets and the closing rule. If TWS does not confirm in time, the answer says for which symbols, and Atlas repeats it at the next connection or start.
+- A strategy stopped after errors is built anew from its release when Adam starts it again, without a restart of `live.py`. From the third time the answer asks for the confirmation that the cause is solved. The process still runs the code it started with, so a corrected strategy is a new release and needs a restart.
+- Fixed on the way: an orderly shutdown changed "stopped after errors" to "paused by the shutdown", so the next start would have started the strategy without Adam.
+- A strategy is removed only when it holds nothing. "Resume" brings it back until the portfolio file no longer names it.
+- The state names the connection to IBKR and since when. After a lost connection the saved stop reason names the run that is missed. The next runs come from the clock, so a holiday later than today can still be among them.
+
 **`strategy_registry.sqlite`:** built strategies with all their versions (`strategy_definitions`), next to the runs and releases made from them. **`dashboard.sqlite`:** `wishes` (R61), `jobs`, `promotions`, `config_changes`, `actions`, `incidents`, `drift_answers`, `reference_runs`. Nothing that trades reads it.
 
 **Clean-up (6.2e):** orders, fills, signals, equity, risk events, promotions and incidents are kept for good. Old logs, stopped jobs and database backups follow a set age. Runs behind a promotion or a reference are never removed.
@@ -697,7 +706,7 @@ It is merged into `SystemConfig` at load, so the code behind it keeps reading `e
 **Stage 2: promotion to paper** (after the strategy backtest, stage 3)
 
 - [x] 15. `[opus]` Portfolio file, its merge into the config, the check at start for changes without a pause, and the order of strategies. R30, R55, R66, R99
-- [ ] 16. `[opus]` API of `live.py`: token, state, connection, pause, resume, remove, stop, start again after errors. R28, R29, R41, R65, R97, R98, R100
+- [x] 16. `[opus]` API of `live.py`: token, state, connection, pause, resume, remove, stop, start again after errors. R28, R29, R41, R65, R97, R98, R100
 - [ ] 16a. `[opus]` Check at each start, after a reconnection and while running, all handled alike: pause after a difference, positions without a strategy, unknown prices, result in the API and on the page. R91
 - [ ] 17. `[opus]` Promote page, recheck, start and stop of paper trading, kill switch button. R15 to R27, R33
 - [ ] 18. `[opus]` Telegram in `live.py` and the 11 calls. R44, R47

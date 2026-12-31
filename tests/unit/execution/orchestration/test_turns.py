@@ -95,3 +95,19 @@ def test_waiting_ends_with_the_turn_or_a_stop(monkeypatch: pytest.MonkeyPatch) -
 
     assert asyncio.run(body("turn")) is True
     assert asyncio.run(body("stop")) is False
+
+
+@pytest.mark.parametrize("among", [None, ["first", "basket", "other", "last"]])
+def test_one_that_runs_again_is_waited_for_again(among: list[str] | None) -> None:
+    turns, schedule = _three(), _schedule()
+    turns.only("single", {"last": object()}, among)
+    assert turns.waits_for("basket", DAY, schedule) == []
+    turns.only("single", {"first": object(), "last": object()}, among)
+    assert turns.waits_for("basket", DAY, schedule) == ["first"]
+
+
+def test_saying_who_runs_of_one_market_keeps_what_another_said() -> None:
+    turns, schedule = _three(), _schedule()
+    turns.only("single", {}, ["first"])
+    turns.only("single", {"other": object()}, ["other"])
+    assert turns.waits_for("basket", DAY, schedule) == [], "first is still absent"

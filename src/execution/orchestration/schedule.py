@@ -151,6 +151,18 @@ class MorningSchedule:
         """Whether there is still time to wait for missing data."""
         return datetime.now(UTC) < self.deadline(self.market.today()) - LAST_RETRY_BEFORE_DEADLINE
 
+    def upcoming_run(self, now: datetime) -> datetime:
+        """When the next morning run is planned. A holiday counts only if IBKR has already said so."""
+        day = now.astimezone(self.market.zone).date()
+        while True:
+            at = self.market.at(day, self._wake)
+            closed = day.weekday() >= _SATURDAY or (
+                self._hours.knows_market(self.market, day) and not self.is_trading_day(day)
+            )
+            if at > now and not closed:
+                return at
+            day += timedelta(days=1)
+
     async def next_run(
         self, after: date | None, already_ran: Callable[[date], bool], *stop: asyncio.Event
     ) -> date | None:

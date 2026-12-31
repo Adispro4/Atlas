@@ -363,7 +363,7 @@ Exception: CLI display functions in `src/cli/` and entry point pre-logging boots
 |----|---------|
 | DB-01 | Real-time positions (SSE push) |
 | DB-02 | Live PnL (per-strategy + aggregate) |
-| DB-03 | Strategy activation/deactivation controls |
+| DB-03 | Strategy activation/deactivation controls. The API of `live.py` needs the token that each start writes beside `live_state.sqlite` |
 | DB-04 | Kill switch button |
 | DB-05 | Order blotter with lifecycle state |
 | DB-06 | System health panel |

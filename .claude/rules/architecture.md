@@ -223,6 +223,7 @@ Decomposed into 5 cohesive subpackages plus 2 cross-cutting root modules. The ro
 | `reconciliation.py` | Boot reconciliation gate — position and order verification (SR-01–SR-05) |
 | `changed_terms.py` | At a start, pauses strategies whose weight or limits changed while they were not paused |
 | `history.py` | Every strategy signal with its outcome, and daily equity and currency exposure in GBP and USD, for later analysis. Never blocks trading |
+| `connection.py` | Whether TWS is connected to IBKR and since when, for the API |
 | `rate_history.py` | At a start, fills in exchange rates of trades that have none, from IBKR's daily rates |
 | `_position_utils.py` | Position helper utilities |
 | `__init__.py` | Subpackage exports |
@@ -235,6 +236,7 @@ Decomposed into 5 cohesive subpackages plus 2 cross-cutting root modules. The ro
 | `dispatcher.py` | Strategy dispatcher & computation budget enforcement (Phase 5.1) |
 | `schedule.py` | Calendar from IBKR and morning run times of one market (daily, weekly, monthly) |
 | `turns.py` | Lets strategies that share a limit send their morning orders in the order of the portfolio file |
+| `stopped.py` | The alert of a strategy stopped after errors: the error, and what it holds |
 | `daily_runner.py` | Morning run of daily and weekly single-symbol strategies, one task for each market |
 | `instruments.py` | Confirms each contract with IBKR, and records its hours and price steps |
 | `broker_requests.py` | One-off IBKR requests: contract details, market rules, daily bars, past sessions, exchange rates |
@@ -263,6 +265,7 @@ Decomposed into 5 cohesive subpackages plus 2 cross-cutting root modules. The ro
 | File | Responsibility |
 |------|---------------|
 | `shutdown.py` | Graceful shutdown logic (SD-01–SD-05) |
+| `operator_control.py` | The operator's commands on a running process: state, pause, resume, remove, stop |
 | `__init__.py` | Public API exports via `__all__` — re-exports all 44 names from subpackages |
 
 - Knows about strategies, signals, and orders. Knows nothing about wire protocols.
@@ -338,7 +341,7 @@ Decomposed into 5 cohesive subpackages plus 2 cross-cutting root modules. The ro
 
 ### `src/dashboard/` (Feature 6.2)
 
-`dashboard.py` runs `app.py` as a process of its own. `security.py` checks every request, `store.py` is the only reader of trading databases (read-only), `actions.py` the only door for changes, and `own_db.py` keeps `data/dashboard.sqlite`. A route module adds its pages to the navigation by `PAGES`. `position_routes.py` is the flatten and reduce API inside `live.py`.
+`dashboard.py` runs `app.py` as a process of its own. `security.py` checks every request, `store.py` is the only reader of trading databases (read-only), `actions.py` the only door for changes, and `own_db.py` keeps `data/dashboard.sqlite`. A route module adds its pages to the navigation by `PAGES`. `live_api.py` is the API inside `live.py`: state, pause, resume, remove, stop, flatten and reduce. It answers only requests with the token of this start (`src/core/live_api.py`), and `OperatorControl` carries them out.
 
 - FastAPI + HTMX, bound exclusively to `127.0.0.1`.
 - No imports from `src/backtest/`.

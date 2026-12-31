@@ -28,6 +28,7 @@ from src.core.const import BAR_PERIOD_SECONDS
 from src.core.errors import ConfigurationError
 from src.core.order_rules import shares_for_capital
 from src.core.precision import to_execution_decimal
+from src.execution.orchestration.stopped import stopped_message, with_error
 from src.execution.state.state import RUNNING_STATES
 from src.strategy.base_universe import BaseUniverseStrategy
 
@@ -524,6 +525,8 @@ class _ActiveStrategy:
     rolling_window: collections.deque[dict[str, Any]] | None = None
     con_id: int = 0
     instrument: Instrument | None = None
+    error: str | None = None
+    """What went wrong in the call after which it is stopped."""
 
 
 # ── Pure helper functions (no dispatcher dependency) ─────────────────────────
@@ -738,6 +741,9 @@ class StrategyDispatcher:
         # Shutdown event — set externally by the run() orchestrator (Layer 9)
         self._shutdown_event: asyncio.Event | None = None
 
+        self._tasks: asyncio.TaskGroup | None = None
+        """Set while strategies can be started and stopped one by one."""
+
         # Monotonically increasing arrival counter for ranking (Feature 9.6)
         self._arrival_counter: int = 0
 
@@ -877,7 +883,8 @@ class StrategyDispatcher:
                 hard_timeout,
                 extra=_STRATEGY_DOMAIN,
             )
-            record("failed", reason=f"took longer than {hard_timeout:.1f} s")
+            active.error = f"took longer than {hard_timeout:.1f} s"
+            record("failed", reason=active.error)
             await self._isolate_strategy(active, "hard_timeout_kill")
             if self._signal_ranker is not None:
                 active_count = sum(1 for a in self._active_strategies.values() if a.timeframe == active.timeframe)
@@ -895,7 +902,8 @@ class StrategyDispatcher:
                 exc_info=True,
                 extra=_STRATEGY_DOMAIN,
             )
-            record("failed", reason=f"{type(exc).__name__}: {exc}")
+            active.error = f"{type(exc).__name__}: {exc}"
+            record("failed", reason=active.error)
             await self._isolate_strategy(active, "unhandled_signal_exception")
             if self._signal_ranker is not None:
                 active_count = sum(1 for a in self._active_strategies.values() if a.timeframe == active.timeframe)
@@ -1319,11 +1327,31 @@ class StrategyDispatcher:
         )
 
     async def _deactivate_strategy(self, active: _ActiveStrategy, reason: str) -> None:
-        """Cleanly deactivate a running strategy.
+        """Cleanly deactivate a running strategy, and transition its DB state."""
+        await self._detach(active)
 
-        Cancels the dispatch task, unsubscribes from FeedManager (Mode A),
-        deregisters from the execution manager, and transitions DB state.
-        """
+        # Transition state
+        try:
+            self._state_persistence.transition_state(active.name, "paused", reason=reason)
+        except Exception:
+            logger.error(
+                "State transition to 'paused' failed for '%s'",
+                active.name,
+                exc_info=True,
+                extra=_STRATEGY_DOMAIN,
+            )
+
+        self._active_strategies.pop(active.name, None)
+
+        logger.info(
+            "Strategy '%s' deactivated: reason='%s'",
+            active.name,
+            reason,
+            extra=_STRATEGY_DOMAIN,
+        )
+
+    async def _detach(self, active: _ActiveStrategy) -> None:
+        """Cancel the dispatch task, unsubscribe from FeedManager (Mode A), and deregister from the execution manager."""
         # Cancel dispatch task
         if active.task is not None:
             active.task.cancel()
@@ -1355,25 +1383,39 @@ class StrategyDispatcher:
         # Deregister from execution manager
         self._execution_manager.deregister_strategy(active.name)
 
-        # Transition state
-        try:
-            self._state_persistence.transition_state(active.name, "paused", reason=reason)
-        except Exception:
-            logger.error(
-                "State transition to 'paused' failed for '%s'",
-                active.name,
-                exc_info=True,
-                extra=_STRATEGY_DOMAIN,
-            )
+    # ── Starting and stopping one strategy, on the operator's order ──────
 
-        self._active_strategies.pop(active.name, None)
+    @property
+    def ready(self) -> bool:
+        """Whether the strategies have been started, so that one of them can be started or stopped alone."""
+        return self._tasks is not None
 
-        logger.info(
-            "Strategy '%s' deactivated: reason='%s'",
-            active.name,
-            reason,
-            extra=_STRATEGY_DOMAIN,
-        )
+    def serves(self, strategy_name: str) -> bool:
+        """Whether this is where the strategy runs."""
+        return strategy_name in self._config.execution.strategies
+
+    def runs(self, strategy_name: str) -> bool:
+        """Whether the strategy is asked on the days when it is due."""
+        return strategy_name in self._active_strategies
+
+    async def start(self, strategy_name: str) -> bool:
+        """Start a strategy that does not run, from its release. Returns whether it runs now."""
+        if self.runs(strategy_name):
+            return True
+        if self._tasks is None:
+            return False
+        await self._activate_single_strategy(strategy_name, self._tasks, set())
+        # Strategies run in the order of the configuration.
+        running = {name: self._active_strategies.pop(name) for name in list(self._active_strategies)}
+        order = {name: place for place, name in enumerate(self._config.execution.strategies)}
+        self._active_strategies |= dict(sorted(running.items(), key=lambda item: order.get(item[0], len(order))))
+        return self.runs(strategy_name)
+
+    async def drop(self, strategy_name: str) -> None:
+        """Stop asking a strategy until it is started again. Its state and its orders stay as they are."""
+        active = self._active_strategies.pop(strategy_name, None)
+        if active is not None:
+            await self._detach(active)
 
     # ── Isolation protocol (Layer 6) ────────────────────────────────────
 
@@ -1396,6 +1438,8 @@ class StrategyDispatcher:
         Finally, remove the strategy from ``_active_strategies``.
         """
         from src.core.errors import StateTransitionError
+
+        reason = with_error(reason, active.error)
 
         # ── Step (a): Transition to "isolated" ───────────────────────
         try:
@@ -1459,7 +1503,11 @@ class StrategyDispatcher:
             try:
                 await self._notifier.send_alert(
                     severity="HIGH",
-                    message=f"Strategy '{active.name}' isolated: {reason}",
+                    event_type="strategy_stopped",
+                    message=stopped_message(
+                        active.name, reason, self._execution_manager.ledger, self._state_persistence
+                    ),
+                    strategy_name=active.name,
                 )
             except Exception:
                 logger.error(
@@ -1893,6 +1941,7 @@ class StrategyDispatcher:
         try:
             async with asyncio.TaskGroup() as tg:
                 await self._activate_strategies(tg)
+                self._tasks = tg
 
                 if self._daily_runner is not None:
                     self._daily_task = tg.create_task(
@@ -1936,6 +1985,7 @@ class StrategyDispatcher:
                         extra=_STRATEGY_DOMAIN,
                     )
 
+                self._tasks = None
                 await self._cancel_tasks()
 
         except* Exception as eg:
@@ -1948,6 +1998,7 @@ class StrategyDispatcher:
                     extra=_STRATEGY_DOMAIN,
                 )
 
+        self._tasks = None
         self._active_strategies.clear()
         logger.info("StrategyDispatcher stopped", extra=_STRATEGY_DOMAIN)
 

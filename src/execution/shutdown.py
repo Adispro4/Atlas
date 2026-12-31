@@ -146,6 +146,7 @@ class ShutdownManager:
         self._is_paused: bool = False
         self._mode: str | None = None
         self._trigger_source: str | None = None
+        self._reason: str | None = None
         self._signal_handlers_registered: bool = False
         self._phase3_executed: bool = False
         self._post_snapshot_fills: int = 0
@@ -323,6 +324,7 @@ class ShutdownManager:
         snapshot["shutdown_metadata"] = {
             "mode": self._mode,
             "trigger_source": trigger_source,
+            "reason": self._reason,
             "timestamp": datetime.now(UTC).isoformat(),
             "uptime_seconds": uptime,
         }
@@ -332,13 +334,17 @@ class ShutdownManager:
 
     # ── Public API ───────────────────────────────────────────────────
 
-    async def initiate(self, mode: str) -> None:
+    async def initiate(self, mode: str, *, trigger: str = "programmatic", reason: str | None = None) -> None:
         """Programmatic shutdown/pause trigger.
 
         Parameters
         ----------
         mode : str
             ``"pause"`` or ``"full"``.
+        trigger : str
+            Who or what asked for it, for the shutdown snapshot.
+        reason : str or None
+            Why, in plain English. It is saved as a risk event and part of the alert.
 
         Raises
         ------
@@ -369,15 +375,18 @@ class ShutdownManager:
 
         # Step 4: Set tracking state
         self._mode = mode
-        self._trigger_source = "programmatic"
+        self._trigger_source = trigger
+        self._reason = reason
         self._shutdown_in_progress = True
 
         # Step 5: Signal the dispatcher and other consumers
         self._shutdown_event.set()
 
         logger.info(
-            "Shutdown initiated: mode=%s, trigger=programmatic",
+            "Shutdown initiated: mode=%s, trigger=%s%s",
             mode,
+            trigger,
+            f", reason: {reason}" if reason else "",
             extra=_DOMAIN,
         )
 
@@ -706,16 +715,15 @@ class ShutdownManager:
             except Exception:
                 logger.warning("Phase 1: failed to persist HWM", exc_info=True, extra=_DOMAIN)
 
-        # (c) Transition strategies: active + isolated → paused
+        # (c) Transition strategies: active → paused. One that was stopped after errors stays so (R97).
         try:
             all_states = self._state_persistence.get_all_states()
         except Exception:
             logger.warning("Phase 1: failed to read strategy states", exc_info=True, extra=_DOMAIN)
             all_states = {}
 
-        target_states = frozenset({"active", "isolated"})
         for name, state in all_states.items():
-            if state in target_states:
+            if state == "active":
                 try:
                     self._state_persistence.transition_state(name, "paused", reason=SHUTDOWN_PAUSE_REASON)
                 except (StateTransitionError, KeyError) as exc:
@@ -741,7 +749,7 @@ class ShutdownManager:
                 strategy_name="*",
                 symbol="*",
                 event_type="graceful_shutdown",
-                reason="Graceful shutdown initiated",
+                reason=self._reason or "Graceful shutdown initiated",
                 severity="INFO",
             )
         except Exception:
@@ -758,10 +766,11 @@ class ShutdownManager:
                 )
                 await self._notifier.send_alert(
                     severity="CRITICAL",
+                    event_type="shutdown",
                     message=(
-                        f"Shutdown initiated ({self._config.ibkr.trading_mode}): "
-                        f"trigger={self._trigger_source}, "
-                        f"{position_count} open position(s)"
+                        f"Trading stops ({self._config.ibkr.trading_mode}): "
+                        f"{self._reason or f'trigger={self._trigger_source}'}. "
+                        f"{position_count} open position(s). Stops and targets stay at IBKR"
                     ),
                 )
             except Exception:
@@ -1003,6 +1012,7 @@ class ShutdownManager:
         self._is_paused = False
         self._mode = None
         self._trigger_source = None
+        self._reason = None
 
         logger.info(
             "System resumed: %d strategies re-activated",

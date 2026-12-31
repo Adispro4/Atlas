@@ -20,7 +20,7 @@ if TYPE_CHECKING:
     from src.core.markets import Market
 
 
-__all__: list[str] = ["hold_run_windows"]
+__all__: list[str] = ["hold_run_windows", "window_end"]
 
 logger = logging.getLogger(__name__)
 _DOMAIN: dict[str, str] = {"domain": "[STRATEGY.EXEC]"}
@@ -58,6 +58,14 @@ async def hold_run_windows(config: SystemConfig, markets: Collection[Market], *s
             day += timedelta(days=1)
     finally:
         lock.release()
+
+
+def window_end(config: SystemConfig, markets: Collection[Market], now: datetime) -> datetime | None:
+    """The end of the run window that *now* is in, or ``None`` between the runs."""
+    today = now.date()
+    if today.weekday() >= _SATURDAY:
+        return None
+    return next((end for start, end in _windows(config, markets, today) if start <= now < end), None)
 
 
 def _take(lock: FileLock) -> None:

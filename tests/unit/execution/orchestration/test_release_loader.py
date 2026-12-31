@@ -16,7 +16,8 @@ from src.core.config import ExecutionConfig, SystemConfig
 from src.core.errors import ConfigurationError
 from src.core.markets import LONDON, US
 from src.core.releases import Release, ReleaseStore, TestedForm, same_group, shared_code_hash, trade_settings
-from src.execution.orchestration.release_loader import load_releases
+from src.execution.orchestration.release_loader import load_releases, rebuilt
+from src.strategy.parameters import ParameterError
 
 
 if TYPE_CHECKING:
@@ -277,3 +278,25 @@ def test_same_group(symbols: list[str], others: list[str], found: tuple[str, str
         {"listings": {"CSPX": {"group": "SP500"}, "VUAG": {"group": "SP500"}, "VUKE": {"group": "FTSE"}}}
     )
     assert same_group(symbols, others, execution) == found
+
+
+@pytest.mark.parametrize("source", [_SINGLE, _UNIVERSE], ids=["single", "universe"])
+def test_a_strategy_is_made_anew_from_its_release(tmp_path: Path, source: str) -> None:
+    values = {"brackets": _BRACKETS} if source is _UNIVERSE else {"parameters": {"length": 9}}
+    _promote(tmp_path, "name", source, **values)
+    item = replace(load_releases(_config(tmp_path, "name")).trading["name"], no_entries="blocked")
+    item.strategy.damaged = True  # type: ignore[attr-defined]
+    new = rebuilt(item)
+    assert new.strategy is not item.strategy
+    assert not hasattr(new.strategy, "damaged")
+    assert new.strategy.parameters == item.strategy.parameters
+    assert new.release is item.release
+    assert new.no_entries == "blocked"
+
+
+def test_a_release_whose_code_no_longer_fits_raises(tmp_path: Path) -> None:
+    _promote(tmp_path, "trend")
+    item = load_releases(_config(tmp_path, "trend")).trading["trend"]
+    form = replace(item.release.form, parameters={"length": "many"})
+    with pytest.raises(ParameterError):
+        rebuilt(replace(item, release=replace(item.release, form=form)))

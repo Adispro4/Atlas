@@ -174,6 +174,43 @@ class PositionChanger:
                     "Shutdown did not wait for %s. Check its stop and target.", task.get_name(), extra=_DOMAIN
                 )
 
+    async def withdraw_entries(self, strategy_name: str, *, needs_protection: bool) -> list[str]:
+        """Cancel everything that would open or add to a position of the strategy.
+
+        Make sure first that the risk gate refuses its new entries. Returns
+        the symbols for which IBKR did not confirm that nothing opens any more.
+        """
+        policy = BracketPolicy.MANDATORY if needs_protection else BracketPolicy.EXEMPT
+        left: list[str] = []
+        for symbol in sorted({order.symbol for order in self._manager.working_orders(strategy_name)}):
+            change = self._as_it_is(strategy_name, symbol, policy)
+            async with self._locks.setdefault(change.key, asyncio.Lock()):
+
+                def sent(change: PositionChange = change) -> bool:
+                    return all(order.status != "PENDING_SUBMIT" for order in self._working_entries(change))
+
+                # IBKR does not know an order yet that is only being sent, and would send it after the cancel.
+                if not await self._manager.wait_for_orders(sent, CANCEL_TIMEOUT_SECONDS):
+                    left.append(symbol)
+                    continue
+                entries = self._working_entries(change)
+                if entries and not await self._cancel_entries(change, entries):
+                    left.append(symbol)
+        return left
+
+    def _as_it_is(self, strategy_name: str, symbol: str, policy: BracketPolicy) -> PositionChange:
+        """The position as it is, as the wanted one."""
+        position = self._manager.ledger.get_position(strategy_name, symbol)
+        return PositionChange(
+            strategy_name=strategy_name,
+            contract=self._manager.contract(symbol),
+            target=position.quantity,
+            last_price=position.avg_entry_price,
+            bar_close_time=datetime.now(UTC),
+            timeframe="1 day",
+            bracket_policy=policy,
+        )
+
     async def restore_protection(self, exempt: Collection[str]) -> set[str]:
         """Check that every position has stops and targets for exactly its size, and repair those that do not.
 
@@ -187,16 +224,7 @@ class PositionChanger:
         for strategy_name, symbol in sorted(held | ordered):
             if strategy_name in exempt:
                 continue
-            position = ledger.get_position(strategy_name, symbol)
-            change = PositionChange(
-                strategy_name=strategy_name,
-                contract=self._manager.contract(symbol),
-                target=position.quantity,
-                last_price=position.avg_entry_price,
-                bar_close_time=datetime.now(UTC),
-                timeframe="1 day",
-                bracket_policy=BracketPolicy.MANDATORY,
-            )
+            change = self._as_it_is(strategy_name, symbol, BracketPolicy.MANDATORY)
             async with self._locks.setdefault(change.key, asyncio.Lock()):
                 if change.key not in self._exits and not await self._repair(change):
                     unprotected.add(strategy_name)

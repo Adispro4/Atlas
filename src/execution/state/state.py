@@ -62,9 +62,12 @@ __all__: list[str] = [
     "CURRENT_AUDIT_SCHEMA_VERSION",
     "CURRENT_SCHEMA_VERSION",
     "RUNNING_STATES",
+    "SHUTDOWN_PAUSE_REASON",
     "VALID_TRANSITIONS",
     "DailySession",
     "StatePersistence",
+    "StrategyRecord",
+    "resume_strategy",
 ]
 
 _DOMAIN: dict[str, str] = {"domain": "[ORDER.MGMT]"}
@@ -86,7 +89,10 @@ VALID_TRANSITIONS: dict[str, set[str]] = {
     "flattened": {"disabled"},
     "disabled": set(),
 }
-"""Allowed (from_state → to_state) pairs for strategy lifecycle transitions."""
+"""Allowed (from_state → to_state) pairs for strategy lifecycle transitions.
+
+Only the operator starts a disabled strategy again, see ``resume_strategy()``.
+"""
 
 _STATES_BEFORE_ACTIVE: tuple[str, ...] = ("discovered", "validated", "backtested", "promoted")
 
@@ -508,33 +514,65 @@ class DailySession:
     halt_date: date | None
 
 
-def resume_strategy(state_db: Path, audit_db: Path, strategy_name: str) -> str | None:
-    """Make a paused or isolated strategy active again, on the operator's order.
+@dataclass(frozen=True)
+class StrategyRecord:
+    """What ``strategy_state`` holds about one strategy."""
 
-    Returns the reason why it had stopped, or ``None`` if it is not paused
-    or isolated. Works on the database file, whether or not Atlas is running.
+    state: str
+    reason: str | None
+    since: datetime
+    times_stopped: int
+    """How often it was stopped after errors."""
+
+    @property
+    def goes_on_at_start(self) -> bool:
+        """Whether only the last normal shutdown paused it."""
+        return self.state == "paused" and self.reason == SHUTDOWN_PAUSE_REASON
+
+
+def resume_strategy(state_db: Path, audit_db: Path, strategy_name: str, *, cause_solved: bool = False) -> str | None:
+    """Let a strategy that is paused or was stopped after errors trade again, on the operator's order.
+
+    For the command line while Atlas does not run. Returns why it had
+    stopped, or ``None`` if there is nothing to resume. Raises
+    ``StateTransitionError`` as ``StatePersistence.resume_strategy()`` does.
     """
-    now = datetime.now(UTC).isoformat()
     with closing(sqlite3.connect(state_db)) as conn, conn:
-        row = conn.execute(
-            "SELECT current_state, transition_reason FROM strategy_state "
-            "WHERE strategy_name = ? AND current_state IN ('paused', 'isolated')",
-            (strategy_name,),
-        ).fetchone()
-        if row is None:
-            return None
-        conn.execute(
-            "UPDATE strategy_state SET current_state = 'active', previous_state = current_state, "
-            "transition_reason = ?, last_transition_at = ? WHERE strategy_name = ?",
-            (_RESUME_REASON, now, strategy_name),
-        )
+        resumed = _resume(conn, strategy_name, cause_solved=cause_solved)
+    if resumed is None:
+        return None
+    state, reason, now = resumed
     with closing(sqlite3.connect(audit_db)) as conn, conn:
         conn.execute(
             "INSERT INTO strategy_transitions (strategy_name, from_state, to_state, reason, timestamp) "
             "VALUES (?, ?, 'active', ?, ?)",
-            (strategy_name, row[0], _RESUME_REASON, now),
+            (strategy_name, state, _RESUME_REASON, now),
         )
-    return f"{row[0]}: {row[1] or 'no reason recorded'}"
+    return f"{state}: {reason or 'no reason recorded'}"
+
+
+def _resume(conn: sqlite3.Connection, strategy_name: str, *, cause_solved: bool) -> tuple[str, str | None, str] | None:
+    """Make the strategy active. Returns the state and reason until now, and the time of the change."""
+    row = conn.execute(
+        "SELECT current_state, transition_reason FROM strategy_state "
+        "WHERE strategy_name = ? AND current_state IN ('paused', 'isolated', 'disabled')",
+        (strategy_name,),
+    ).fetchone()
+    if row is None:
+        return None
+    if row[0] == "disabled" and not cause_solved:
+        msg = (
+            f"'{strategy_name}' was stopped after errors {_MAX_ISOLATION_COUNT} times or more. "
+            "It starts again only if you confirm that the cause is solved"
+        )
+        raise StateTransitionError(msg)
+    now = datetime.now(UTC).isoformat()
+    conn.execute(
+        "UPDATE strategy_state SET current_state = 'active', previous_state = current_state, "
+        "transition_reason = ?, last_transition_at = ? WHERE strategy_name = ?",
+        (_RESUME_REASON, now, strategy_name),
+    )
+    return str(row[0]), row[1], now
 
 
 class StatePersistence:
@@ -2255,10 +2293,12 @@ class StatePersistence:
             self.transition_state(strategy_name, "active", reason="activation")
             return True
         logger.critical(
-            "Strategy '%s' does not run: it is %s. After checking why, use: python live.py resume --strategy %s",
+            "Strategy '%s' does not run: it is %s (%s). After checking why, use: python live.py resume --strategy %s%s",
             strategy_name,
             state,
+            reason,
             strategy_name,
+            " --cause-solved" if state == "disabled" else "",
             extra=_STRATEGY_DOMAIN,
         )
         return False
@@ -2289,6 +2329,33 @@ class StatePersistence:
         conn.commit()
         self._write_audit_transition(strategy_name, state, state, reason, now)
         return True
+
+    def resume_strategy(self, strategy_name: str, *, cause_solved: bool = False) -> bool:
+        """Let a strategy that is paused or was stopped after errors be active again, on the operator's order.
+
+        Returns ``False`` if it is neither. From the third stop after errors
+        on, raises ``StateTransitionError`` unless the operator says that the
+        cause is solved.
+        """
+        conn = self._check_conn()
+        resumed = _resume(conn, strategy_name, cause_solved=cause_solved)
+        conn.commit()
+        if resumed is None:
+            return False
+        state, _reason, now = resumed
+        self._write_audit_transition(strategy_name, state, "active", _RESUME_REASON, now)
+        return True
+
+    def strategy_records(self) -> dict[str, StrategyRecord]:
+        """State, reason and time of the last change of every strategy that ever started."""
+        rows = self._check_conn().execute(
+            "SELECT strategy_name, current_state, transition_reason, last_transition_at, isolation_count "
+            "FROM strategy_state"
+        )
+        return {
+            name: StrategyRecord(state, reason, datetime.fromisoformat(since), stopped)
+            for name, state, reason, since, stopped in rows
+        }
 
     def load_terms(self, strategy_name: str) -> dict[str, Any] | None:
         """The weight and limits with which the strategy last started, or ``None`` if it never has."""

@@ -25,6 +25,7 @@ import asyncio
 import logging
 import re
 import sys
+from datetime import UTC, datetime
 from decimal import Decimal
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -49,6 +50,12 @@ _KILL_SWITCH_EXIT_TIMEOUT_SECONDS = 45.0
 """Longest wait for the kill switch to finish liquidating before disconnecting."""
 
 _ACCOUNT_CURRENCY_TIMEOUT_SECONDS = 60.0
+
+_COMMAND_TIMEOUT_SECONDS = 40.0
+"""Longest wait of a command for the running process, which may itself wait for IBKR."""
+
+_API_CLOSE_TIMEOUT_SECONDS = 3
+"""Longest wait at the end for requests that are being answered."""
 
 
 def _build_parser() -> argparse.ArgumentParser:
@@ -85,8 +92,13 @@ def _build_parser() -> argparse.ArgumentParser:
     reduce_parser.add_argument("--config", type=str, default=None, dest="config_override", help="Config path override")
 
     # resume subcommand
-    resume_parser = subparsers.add_parser("resume", help="Let a paused or isolated strategy trade again")
+    resume_parser = subparsers.add_parser("resume", help="Let a strategy trade that is paused or stopped after errors")
     resume_parser.add_argument("--strategy", type=str, required=True, help="Strategy name")
+    resume_parser.add_argument(
+        "--cause-solved",
+        action="store_true",
+        help="Confirm that the cause is solved, which a strategy needs that was stopped after errors three times",
+    )
     resume_parser.add_argument("--config", type=str, default=None, dest="config_override", help="Config path override")
 
     return parser
@@ -105,33 +117,74 @@ def _check_kill_switch(config: SystemConfig) -> None:
         sys.exit(1)
 
 
-def _resume_strategy(config: SystemConfig, strategy_name: str) -> int:
-    """Let a strategy that Atlas stopped trade again. Returns the exit code."""
+def _resume_strategy(config: SystemConfig, strategy_name: str, *, cause_solved: bool = False) -> int:
+    """Let a strategy that Atlas stopped trade again. Returns the exit code.
+
+    A running process does it itself, because only that can start the strategy at once.
+    """
+    from src.core.errors import StateTransitionError
+    from src.core.file_lock import is_locked
+    from src.core.run_window import trading_lock
     from src.execution.state.state import resume_strategy
+
+    if is_locked(trading_lock(config.ibkr.trading_mode).path):
+        path = f"/api/strategy/{strategy_name}/resume"
+        answer = asyncio.run(_ask_live(config, path, {"cause_solved": cause_solved}))
+        if answer is None:
+            return 1
+        print(answer["message"])
+        return 0
 
     state_db = Path(config.storage.live_state_db)
     if not state_db.exists():
         print(f"Error: no state database at {state_db}", file=sys.stderr)
         return 1
-    stopped_because = resume_strategy(state_db, Path(config.storage.audit_db), strategy_name)
-    if stopped_because is None:
-        print(f"Error: '{strategy_name}' is not paused or isolated", file=sys.stderr)
+    try:
+        stopped_because = resume_strategy(
+            state_db, Path(config.storage.audit_db), strategy_name, cause_solved=cause_solved
+        )
+    except StateTransitionError as exc:
+        print(f"Error: {exc}: --cause-solved", file=sys.stderr)
         return 1
-    print(f"'{strategy_name}' may trade again (it was {stopped_because}). Restart live.py so that it runs.")
+    if stopped_because is None:
+        print(f"Error: '{strategy_name}' is not paused or stopped after errors", file=sys.stderr)
+        return 1
+    print(f"'{strategy_name}' may trade again (it was {stopped_because}). It runs when live.py starts.")
     return 0
 
 
-async def _run_cli_command(config: SystemConfig, command: str, args: argparse.Namespace) -> int:  # noqa: PLR0911 — CLI dispatch with early returns
+async def _ask_live(config: SystemConfig, path: str, body: dict[str, Any] | None = None) -> dict[str, Any] | None:
+    """Send a command to the running trading process. Returns its answer, or ``None`` with the error printed."""
+    import httpx
+
+    from src.core.live_api import TOKEN_HEADER, read_token
+
+    token = read_token(Path(config.storage.live_state_db))
+    if token is None:
+        print("Error: no token of a running live.py. Is it running, and has it finished starting?", file=sys.stderr)
+        return None
+    # No proxy from the environment: this goes to this computer only.
+    async with httpx.AsyncClient(timeout=_COMMAND_TIMEOUT_SECONDS, trust_env=False) as client:
+        try:
+            response = await client.post(
+                f"http://127.0.0.1:{config.monitoring.api_port}{path}", json=body, headers={TOKEN_HEADER: token}
+            )
+            answer = response.json()
+        except (httpx.HTTPError, ValueError) as exc:
+            print(f"Error: live.py did not answer ({exc or type(exc).__name__}). Is it running?", file=sys.stderr)
+            return None
+    if response.is_error:
+        print(f"Error: {answer.get('detail', response.text)}", file=sys.stderr)
+        return None
+    return dict(answer)
+
+
+async def _run_cli_command(config: SystemConfig, command: str, args: argparse.Namespace) -> int:
     """Send a position command to the running live.py API server.
 
     Returns exit code: 0 on success, 1 on failure.
     """
     import math
-
-    import httpx
-
-    port = config.monitoring.api_port
-    base_url = f"http://127.0.0.1:{port}"
 
     # Validate symbol format before sending
     if not re.fullmatch(r"[A-Z0-9._\-]{1,20}", args.symbol):
@@ -150,28 +203,9 @@ async def _run_cli_command(config: SystemConfig, command: str, args: argparse.Na
         print(f"Error: quantity must be positive and finite, got {args.quantity}", file=sys.stderr)
         return 1
 
-    _HTTP_ERROR_THRESHOLD = 400  # noqa: N806
-
-    async with httpx.AsyncClient(timeout=30.0) as client:
-        try:
-            if command == "flatten":
-                url = f"{base_url}/api/strategy/{args.strategy}/flatten/{args.symbol}"
-                resp = await client.post(url)
-            elif command == "reduce":
-                url = f"{base_url}/api/strategy/{args.strategy}/reduce/{args.symbol}"
-                resp = await client.post(url, json={"quantity": args.quantity})
-            else:
-                return 1
-        except httpx.ConnectError:
-            print(
-                "Error: cannot connect to live.py API server — is the live system running?",
-                file=sys.stderr,
-            )
-            return 1
-
-    data = resp.json()
-    if resp.status_code >= _HTTP_ERROR_THRESHOLD:
-        print(f"Error: {data.get('detail', resp.text)}", file=sys.stderr)
+    body = {"quantity": args.quantity} if command == "reduce" else None
+    data = await _ask_live(config, f"/api/strategy/{args.strategy}/{command}/{args.symbol}", body)
+    if data is None:
         return 1
 
     if data["status"] == "submitted":
@@ -236,6 +270,7 @@ async def _run_gateway(config: SystemConfig, config_path: Path) -> None:  # noqa
     from src.execution.orders.trading_hours import TradingHours
     from src.execution.shutdown import ShutdownManager
     from src.execution.state.changed_terms import pause_after_changes
+    from src.execution.state.connection import ConnectionWatch
     from src.execution.state.history import EquityRecorder, TradingTerms, report_failure
     from src.execution.state.rate_history import complete_trades
     from src.execution.state.reconciliation import BootReconciler, ReconciliationResult
@@ -295,6 +330,8 @@ async def _run_gateway(config: SystemConfig, config_path: Path) -> None:  # noqa
         # starts before reconciliation and ends after teardown.
         connection_events: asyncio.Queue[dict[str, Any]] = asyncio.Queue()
         gateway.register_consumer("connection_watch", connection_events, frozenset({"tws_fatal_disconnect"}))
+        connection = ConnectionWatch(gateway)
+        connection_task = asyncio.create_task(connection.run(), name="connection_status")
         broker_events_task = asyncio.create_task(gateway.run_dispatcher(), name="gateway_dispatcher")
 
         # ── Feature 4.3/8.2: ParquetStore + FeedManager ─────────
@@ -428,6 +465,7 @@ async def _run_gateway(config: SystemConfig, config_path: Path) -> None:  # noqa
             finder = InstrumentFinder(config.execution, requests, trading_hours, price_rules)
             await finder.look_up(symbol for symbol in sorted(ledger.open_symbols()) if not price_rules.knows(symbol))
             await execution_manager.restore_protection()
+            await execution_manager.withdraw_entries_of_paused()
 
             # Orders outside trading hours are refused, so the hours must be known from the start.
             markets = _markets_in_use(config, releases, ledger)
@@ -497,7 +535,9 @@ async def _run_gateway(config: SystemConfig, config_path: Path) -> None:  # noqa
             # ── Feature 9.2: Position management — command handler + monitor + API ──
             import uvicorn
 
-            from src.dashboard.position_routes import create_position_app
+            from src.core.live_api import create_token, remove_token
+            from src.dashboard.live_api import create_live_api
+            from src.execution.operator_control import OperatorControl
             from src.execution.positions.position_commands import PositionCommandHandler
             from src.execution.positions.position_monitor import PositionMonitor
 
@@ -528,15 +568,6 @@ async def _run_gateway(config: SystemConfig, config_path: Path) -> None:  # noqa
                     notifier=context.notifier,
                     apply_broker_events=order_events.drain,
                 )
-
-            position_app = create_position_app(command_handler)
-            api_config = uvicorn.Config(
-                position_app,
-                host="127.0.0.1",
-                port=config.monitoring.api_port,
-                log_level="warning",
-            )
-            api_server = uvicorn.Server(api_config)
 
             # ── Feature 8.2: Universe Rebalance Scheduler + EOD Refresh ──
             turns = MorningTurns(releases.trading, config)
@@ -631,6 +662,28 @@ async def _run_gateway(config: SystemConfig, config_path: Path) -> None:  # noqa
                 config_path=config_path,
             )
 
+            # ── API for the dashboard and the commands (dashboard plan R41) ──
+            control = OperatorControl(
+                config=config,
+                releases=releases,
+                runners=[dispatcher, *universe_schedulers],
+                state=state_persistence,
+                execution_manager=execution_manager,
+                shutdown_manager=shutdown_manager,
+                daily_breaker=daily_breaker,
+                connection=connection,
+                schedules=schedules.values(),
+            )
+            api_server = uvicorn.Server(
+                uvicorn.Config(
+                    create_live_api(command_handler, control, create_token(db_path)),
+                    host="127.0.0.1",
+                    port=config.monitoring.api_port,
+                    log_level="warning",
+                    timeout_graceful_shutdown=_API_CLOSE_TIMEOUT_SECONDS,
+                )
+            )
+
             # Register signal handlers (replaces the old sys.exit(0) handler)
             shutdown_manager.register_signal_handlers(asyncio.get_running_loop())
 
@@ -719,13 +772,15 @@ async def _run_gateway(config: SystemConfig, config_path: Path) -> None:  # noqa
                         if done & {shutdown_w, kill_w}:
                             return
                         broker_lost = True
-                        reason = "connection to TWS could not be restored" if fatal_w in done else "event loop stopped"
+                        reason = _why_broker_lost(fatal_w.result() if fatal_w in done else None)
                         logger.critical(
                             "Broker events lost: %s. Shutting down; stops and targets stay at the broker.",
                             reason,
                             extra=_DOMAIN,
                         )
-                        await shutdown_manager.initiate("full")
+                        if missed := control.next_run_in_words(datetime.now(UTC)):
+                            reason += f". Unless Atlas is started again before, it misses the run {missed}"
+                        await shutdown_manager.initiate("full", trigger="connection", reason=reason)
 
                     reconnection_task = tg.create_task(
                         watch_reconnections(
@@ -749,6 +804,8 @@ async def _run_gateway(config: SystemConfig, config_path: Path) -> None:  # noqa
                         extra=_DOMAIN,
                     )
 
+            remove_token(db_path)
+
             # The kill switch liquidates and then exits the process itself.
             # Stay connected until it has, or its orders would never be sent.
             if kill_switch_event.is_set():
@@ -760,11 +817,14 @@ async def _run_gateway(config: SystemConfig, config_path: Path) -> None:  # noqa
                 exit_code = 1
 
             broker_events_task.cancel()
+            connection_task.cancel()
             await order_events.drain()
             order_events_task.cancel()
             prices_task.cancel()
             equity_history_task.cancel()
-            await asyncio.wait({broker_events_task, order_events_task, prices_task, equity_history_task})
+            await asyncio.wait(
+                {broker_events_task, connection_task, order_events_task, prices_task, equity_history_task}
+            )
             if kill_switch_monitor.equity_known.is_set():
                 last_record = asyncio.create_task(equity_recorder.record())
                 last_record.add_done_callback(report_failure)
@@ -789,6 +849,17 @@ def _markets_in_use(config: SystemConfig, releases: LoadedReleases, ledger: Virt
     }
     used = held | {market.name for market in releases.markets}
     return [market for name, market in MARKETS.items() if name in used] or [US]
+
+
+def _why_broker_lost(event: dict[str, Any] | None) -> str:
+    """Why orders and fills can no longer arrive, for the operator."""
+    if event is None:
+        return "the part of Atlas that receives broker events failed. The log has the details"
+    if event.get("wrong_account"):
+        return "TWS came back with another account than this process may trade"
+    seconds = event["budget_seconds"]
+    waited = f"{seconds / 60:.0f} minutes" if seconds >= 120 else f"{seconds:.0f} seconds"  # noqa: PLR2004
+    return f"TWS was not back after {waited}"
 
 
 def _in_views(amount: Decimal, currency: str, pound_in_dollars: Decimal) -> dict[str, Decimal]:
@@ -837,7 +908,7 @@ def main() -> None:
         sys.exit(asyncio.run(_run_cli_command(config, args.command, args)))
 
     if args.command == "resume":
-        sys.exit(_resume_strategy(config, args.strategy))
+        sys.exit(_resume_strategy(config, args.strategy, cause_solved=args.cause_solved))
 
     # Check kill switch lockfile for gateway mode (Req 13.3)
     _check_kill_switch(config)

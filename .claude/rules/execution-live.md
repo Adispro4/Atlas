@@ -50,12 +50,17 @@ paths:
 4. Run determinism check on refreshed data.
 5. Pass → `active`. Fail → `disabled` (operator required).
 
+Not built: Atlas never starts a stopped strategy by itself. The operator does, with `python live.py resume --strategy NAME` or from the dashboard. If `live.py` runs, the strategy is built anew from its release and acts at its next run.
+
 ### Rules
 - NEVER halt entire process for single strategy failure. Surgical isolation only.
 - Other strategies continue unaffected.
 - 3rd isolation in same session → auto-transition to `disabled`.
 - Isolated strategy positions remain tracked in virtual ledger + risk-monitored.
-- A restart activates only new strategies, strategies that a normal shutdown paused, and strategies that a crash left active. Any other paused strategy only closes, and an isolated one stays stopped, until the operator runs `python live.py resume --strategy NAME`. A disabled one never comes back.
+- A restart activates only new strategies, strategies that a normal shutdown paused, and strategies that a crash left active. Any other paused strategy only closes, and an isolated one stays stopped, until the operator resumes it. A disabled one also needs the confirmation that the cause is solved (`--cause-solved`).
+- A shutdown pauses active strategies only. One that is isolated or disabled stays so.
+- The operator's pause withdraws working entries under the lock of each symbol, and waits until an order just being sent has been sent. What could not be withdrawn is withdrawn at the next connection or start.
+- A strategy is removed only when it holds nothing and has no working orders.
 
 ---
 

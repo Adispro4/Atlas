@@ -10,11 +10,14 @@ from __future__ import annotations
 import asyncio
 from decimal import Decimal
 from typing import Any
-from unittest.mock import MagicMock
+from unittest.mock import AsyncMock, MagicMock
 from zoneinfo import ZoneInfo
 
+import pytest
+
 from src.core.errors import ConfigurationError
-from src.core.markets import US
+from src.core.markets import LONDON, US
+from src.execution.orders.execution import VirtualLedger
 from src.execution.universe.universe_scheduler import (
     UniverseRebalanceScheduler,
     _ActiveUniverseStrategy,
@@ -278,3 +281,135 @@ class TestMorningRun:
         due = {"a": True, "b": False, "c": True, "d": True}
         order, _record = self._run(states, due, {"c": (True, None), "d": (True, None)})
         assert order == ["c", "d"]
+
+
+# ── Starting and stopping one strategy, on the operator's order ──────────────
+
+
+def _operated(**kwargs: Any) -> UniverseRebalanceScheduler:
+    sched = _make_scheduler(config=_make_config(universe_strategies=["test_strat"]), **kwargs)
+    sched._releases = releases_of(_make_mock_class("test_strat")())
+    return sched
+
+
+class TestStartAndDrop:
+    """``StrategyRunner`` as the scheduler provides it."""
+
+    def test_serves_its_own_releases_only(self) -> None:
+        sched = _operated()
+        assert sched.serves("test_strat")
+        assert not sched.serves("other")
+        sched._market = LONDON
+        assert not sched.serves("test_strat"), "it trades in New York"
+        sched._market = US
+        sched._releases = {}
+        assert not sched.serves("test_strat")
+
+    def test_start_and_drop(self) -> None:
+        sched = _operated()
+        sched._ready = True
+
+        async def _run() -> None:
+            assert await sched.start("test_strat") is True
+            assert sched.runs("test_strat")
+            assert await sched.start("test_strat") is True
+            await sched.drop("test_strat")
+            await sched.drop("test_strat")
+
+        asyncio.run(_run())
+        assert not sched.runs("test_strat")
+        sched._execution_manager.register_strategy.assert_called_once()
+        sched._execution_manager.deregister_strategy.assert_called_once_with("test_strat")
+        sched._state_persistence.transition_state.assert_not_called()
+
+    def test_nothing_starts_before_the_scheduler_is_ready(self) -> None:
+        sched = _operated()
+        assert sched.ready is False
+        assert asyncio.run(sched.start("test_strat")) is False
+        sched._execution_manager.register_strategy.assert_not_called()
+
+    def test_one_that_may_not_run_does_not_start(self) -> None:
+        sched = _operated(state_for_strategy="disabled")
+        sched._ready = True
+        assert asyncio.run(sched.start("test_strat")) is False
+
+    @pytest.mark.parametrize("confirmed", [True, False])
+    def test_outside_new_york_the_contract_is_confirmed_first(self, confirmed: bool) -> None:
+        sched = _operated()
+        sched._ready = True
+        sched._market = LONDON
+        sched._finder.confirm = AsyncMock(return_value=confirmed)
+        assert asyncio.run(sched.start("test_strat")) is confirmed
+        sched._finder.confirm.assert_awaited_once()
+
+    def test_an_idle_scheduler_runs_a_strategy_that_is_started_later(self) -> None:
+        sched = _operated(state_for_strategy="isolated")
+        sched._POLL_INTERVAL = 0.01
+        sched._schedule.next_run = AsyncMock(side_effect=[DAY, None])
+        sched._run_morning = AsyncMock()  # type: ignore[method-assign]
+        shutdown = asyncio.Event()
+
+        async def _run() -> None:
+            task = asyncio.create_task(sched.run(shutdown))
+            await asyncio.sleep(0.05)
+            assert sched.ready
+            assert not task.done()
+            sched._schedule.next_run.assert_not_called()
+            sched._state_persistence.activate_strategy.return_value = True
+            assert await sched.start("test_strat")
+            await asyncio.wait_for(task, 2)
+
+        asyncio.run(_run())
+        sched._run_morning.assert_awaited_once_with(DAY, shutdown)
+        assert sched.ready is False
+
+    def test_an_idle_scheduler_ends_with_a_shutdown(self) -> None:
+        sched = _operated(state_for_strategy="isolated")
+        sched._POLL_INTERVAL = 0.01
+        shutdown = asyncio.Event()
+
+        async def _run() -> None:
+            task = asyncio.create_task(sched.run(shutdown))
+            await asyncio.sleep(0.05)
+            shutdown.set()
+            await asyncio.wait_for(task, 2)
+
+        asyncio.run(_run())
+        assert sched.ready is False
+        sched._schedule.next_run.assert_not_called()
+
+
+class TestStoppedAfterErrors:
+    """The reason carries the last error, and the alert says so (dashboard plan R97)."""
+
+    def test_reason_and_alert(self) -> None:
+        sched = _operated()
+        sched._notifier = AsyncMock()
+        sched._execution_manager.ledger = VirtualLedger()
+        sched._state_persistence.get_state.return_value = "isolated"
+        strategy = _ActiveUniverseStrategy(
+            instance=MagicMock(),
+            name="test_strat",
+            universe_symbols=["AAPL"],
+            rebalance_frequency="daily",
+            min_warmup_bars=5,
+            bracket_policy="exempt",
+            bracket_config=None,
+        )
+        strategy.instance.generate_portfolio.side_effect = ValueError("no prices")
+        sched._active_universe_strategies[strategy.name] = strategy
+        sched._context.config.backtest.universe_computation_timeout_sec = 5
+
+        async def _run() -> None:
+            for _ in range(3):
+                assert await sched._generate_portfolio(strategy, {}) is None
+            assert sched._check_isolation(strategy)
+            await asyncio.gather(*sched._alerts)
+
+        asyncio.run(_run())
+        reason = "3 consecutive failures: ValueError: no prices"
+        sched._state_persistence.transition_state.assert_called_once_with("test_strat", "isolated", reason=reason)
+        (severity, event, message, name), _ = sched._notifier.send_alert.await_args
+        assert (severity, event, name) == ("CRITICAL", "strategy_stopped", "test_strat")
+        assert reason in message
+        assert not sched.runs("test_strat")

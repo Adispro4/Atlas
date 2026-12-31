@@ -17,6 +17,7 @@ from typing import TYPE_CHECKING, Any
 
 import pytest
 
+from src.core.live_api import TOKEN_HEADER, read_token
 from src.core.precision import to_execution_decimal
 from tests.e2e.harness import Atlas, Workspace
 from tests.e2e.paper_account import PaperAccount
@@ -193,7 +194,10 @@ def test_flatten_through_the_api(tws: PaperTws) -> None:
         await tws.ready(atlas)
         await tws.want(atlas, 1)
         port = tws.config["monitoring"]["api_port"]
-        request = urllib.request.Request(f"http://127.0.0.1:{port}/api/strategy/trend/flatten/AAPL", method="POST")
+        token = read_token(tws.folder / "data/live_state.sqlite")
+        assert token
+        url = f"http://127.0.0.1:{port}/api/strategy/trend/flatten/AAPL"
+        request = urllib.request.Request(url, method="POST", headers={TOKEN_HEADER: token})  # noqa: S310
         await asyncio.to_thread(lambda: urllib.request.urlopen(request, timeout=30).read())  # noqa: S310
         await atlas.until(lambda: atlas.held("trend", "AAPL") == 0, "the exit", timeout=_FILL_SECONDS)
         await atlas.settle(3)

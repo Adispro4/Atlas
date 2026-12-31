@@ -265,8 +265,9 @@ type = "forbidden"
 source_modules = ["src.dashboard"]
 forbidden_modules = ["src.gateway", "src.execution"]
 ignore_imports = [
-    # The API inside live.py, typed against the handler that live.py gives it.
-    "src.dashboard.position_routes -> src.execution.positions.position_commands",
+    # The API inside live.py, typed against the objects that live.py gives it.
+    "src.dashboard.live_api -> src.execution.operator_control",
+    "src.dashboard.live_api -> src.execution.positions.position_commands",
 ]
 
 [[tool.importlinter.contracts]]
