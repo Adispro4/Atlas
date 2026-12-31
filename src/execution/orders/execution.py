@@ -2902,6 +2902,8 @@ class ExecutionManager:
         self, order: AuditedOrder, made_at: datetime, prices: tuple[Decimal, Decimal, Decimal] | None
     ) -> None:
         """Fill or end a stop entry of a dry run by the open, high and low of its day, ``None`` if there was no trading."""
+        if order.order_id not in {waiting.order_id for waiting in self.working_orders(order.strategy_name)}:
+            return  # settled while its bar was on the way
         fill = None
         if prices is not None:
             opens, high, low = prices

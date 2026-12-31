@@ -525,3 +525,45 @@ def test_dry_run_waits_for_the_bar_of_the_day(
     else:
         assert trades == [(pytest.approx(price),)]
         assert _entries(harness, "dry_audit") == [("STP LMT", "DRY_RUN_FILLED", None)]
+
+
+def test_dry_run_of_a_universe_settles_before_it_rebalances(harness: Harness) -> None:
+    """The second morning sees the shares that the entry of the first day bought, and buys them once."""
+    harness.config["ibkr"]["trading_mode"] = "dry_run"
+    harness.config["storage"] |= {"live_state_db": "./data/dry_state.sqlite", "audit_db": "./data/dry_audit.sqlite"}
+    harness.config["risk"] |= {
+        "per_strategy_max_contracts": 5_000,
+        "per_strategy_max_notional": 100_000,
+        "max_position_size": 100_000,
+        "concentration_limit_pct": 100.0,
+    }
+    days: list[date] = []
+
+    def plan(data: Any) -> dict[str, Any]:
+        days.append(data["AAA"].index[-1].date())
+        weights, levels = {"AAA": 0.5}, {"AAA": 105.0}
+        return {"positions": weights, "confidence": 1.0, "metadata": {}, "entry_stop_prices": levels}
+
+    harness.add_universe_strategy("momentum", ["AAA"], plan)
+    harness.broker.add_history("AAA", [100.0] * 60, MONDAY)
+
+    async def script(atlas: Atlas) -> None:
+        await atlas.started()
+        await atlas.until(lambda: days, "the first run")
+        await atlas.settle()
+        assert atlas.held("momentum", "AAA") == 0
+        harness.set_time("2026-12-29T16:30:00")
+        harness.broker.add_history("AAA", [100.0] * 59 + [106.0], TUESDAY)
+        harness.broker.set_bar("AAA", TUESDAY, 101.0, 107.0, 100.0, 106.0)
+        harness.set_time("2026-12-30T09:00:00")
+        await atlas.until(lambda: len(days) == 2, "the second run")
+        await atlas.settle()
+        await atlas.stop()
+
+    assert harness.run(script) == 0
+    assert harness.rows("dry_state", "SELECT side, quantity FROM strategy_trades") == [("BUY", 466.0)]
+    # The capital has grown by 457 dollars, half of which and what the limit had set aside buy 7 shares more.
+    assert harness.rows("dry_audit", "SELECT quantity, status FROM order_audit ORDER BY id") == [
+        (466.0, "DRY_RUN_FILLED"),
+        (7.0, "DRY_RUN_WAITING"),
+    ]

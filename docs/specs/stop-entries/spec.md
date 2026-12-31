@@ -104,7 +104,7 @@ S6 was a documented simplification (EC-6 of the simulator spec), the others are 
 | `submit_entry()` | `_construct_bracket_order()`, `_construct_single_order()`, `_submit()` | parent `STP LMT`, `auxPrice`, `lmtPrice` | changed |
 | `order_audit` | `_pending_exposure()`, `TheoreticalMonitor` | `order_type`, `aux_price`, `limit_price` | existing columns, no migration |
 | `DailyRunner._to_send_again()` | `ExecutionManager.is_unfilled_stop_entry()` | whether a weekly entry is sent again | new, called before every morning run |
-| `DailyRunner._settle_dry_run_entries()` | `ExecutionManager.settle_dry_run_entry()` | the bar of the day on which the entry waited | new, dry run only |
+| `settle_dry_run_entries()`, called by `DailyRunner` and `UniverseRebalanceScheduler` | `ExecutionManager.settle_dry_run_entry()` | the bar of the day on which the entry waited | new, dry run only |
 | `research.py strategy-backtest` | `StrategyBacktester` | the same signals, limits, resends and fills as live | changed |
 | `read_traded_past()` | `StrategyBacktester` | `TradedPast.stop_entries`: which weekly entries still waited | new field |
 | `trade_settings()` | releases | both settings belong to the tested form, so a release has to be checked again when they change, and once after this change | changed |

@@ -36,6 +36,7 @@ from src.core.rebalance import DeltaOrder as _DeltaOrder
 from src.core.rebalance import RebalanceOrders as _DeltaComputationEngine
 from src.core.waiting import sleep_or_stop, sleep_until
 from src.execution.orchestration import schedule as schedule_module
+from src.execution.orchestration.dry_run_entries import settle_dry_run_entries
 from src.execution.state.state import RUNNING_STATES
 from src.strategy.base import BaseStrategy
 from src.strategy.universe_rules import AtrBracket as _BracketConfig
@@ -916,6 +917,7 @@ class UniverseRebalanceScheduler:
 
     async def _run_morning(self, day: date, shutdown_event: asyncio.Event) -> None:
         """Rebalance every strategy that is due, then send the buys that had to wait for sells."""
+        await settle_dry_run_entries(self._execution_manager, self._requests, self._schedule, day)
         waiting: list[tuple[str, _WaitingBuys | None]] = []
         for strategy in self._due(day):
             if self._kill_switch_event.is_set() or shutdown_event.is_set():

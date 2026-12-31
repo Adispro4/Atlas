@@ -19,9 +19,9 @@ from typing import TYPE_CHECKING
 from src.core.bar_checks import describe, usable_bars
 from src.core.const import EXTRA_BARS
 from src.core.errors import IBKRError
-from src.core.precision import to_execution_decimal
 from src.core.waiting import sleep_or_stop
 from src.execution.orchestration import schedule as schedule_module
+from src.execution.orchestration.dry_run_entries import settle_dry_run_entries
 from src.strategy.models import PositionView
 
 
@@ -123,7 +123,7 @@ class DailyRunner:
 
         day: date | None = None
         while (day := await schedule.next_run(day, already_ran, *stop)) is not None:
-            await self._settle_dry_run_entries(schedule, day)
+            await settle_dry_run_entries(self._execution, self._requests, schedule, day)
             again = self._to_send_again(schedule, strategies, day)
             await self._run_morning(schedule, day, [*due(day), *again], dispatch, *stop)
 
@@ -144,33 +144,6 @@ class DailyRunner:
             and not self._ledger.get_position(strategy.name, strategy.instrument.symbol).quantity
             and self._execution.is_unfilled_stop_entry(strategy.name, strategy.instrument.symbol, since)
         ]
-
-    async def _settle_dry_run_entries(self, schedule: MorningSchedule, day: date) -> None:
-        """Decide by the bars of past days which stop entries of a dry run filled."""
-        import pandas as pd
-
-        for order, made_at in self._execution.waiting_dry_run_entries():
-            contract = self._execution.contract(order.symbol)
-            made_on = made_at.astimezone(schedule.market.zone).date()
-            if self._execution.market_of(order.symbol) is not schedule.market or made_on >= day:
-                continue
-            try:
-                sessions = len(schedule.sessions_since(made_on))
-                bars = await self._requests.daily_bars(contract.to_ibapi_contract(), sessions + EXTRA_BARS)
-            except (IBKRError, TimeoutError) as exc:
-                logger.warning("No daily bars of %s to settle its entry: %s", order.symbol, exc, extra=_DOMAIN)
-                continue
-            of_day = usable_bars(pd.DataFrame([bar for bar in bars if bar["timestamp"].date() == made_on]))
-            if of_day.empty and made_on in schedule.sessions_since(made_on):
-                logger.warning("IBKR has no usable bar of %s for %s yet", order.symbol, made_on, extra=_DOMAIN)
-                continue
-            prices = None
-            if not of_day.empty:
-                opens, high, low = (
-                    to_execution_decimal(float(of_day[name].iloc[0])) for name in ("open", "high", "low")
-                )
-                prices = opens, high, low
-            self._execution.settle_dry_run_entry(order, made_at, prices)
 
     async def _run_morning(
         self,
