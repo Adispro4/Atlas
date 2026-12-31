@@ -44,9 +44,32 @@ def _now() -> time:
     return datetime.now(_ET).time()
 
 
-async def _enter(tws: PaperTws, atlas: Atlas, symbol: str, distance: float, limit: float | None = None) -> None:
-    """Send a buy of one share whose level is *distance* from the newest price, both as a share of it."""
-    price = await asyncio.to_thread(tws.account.price, symbol)
+async def _price_now(tws: PaperTws, atlas: Atlas, symbol: str) -> float:
+    """What one share costs now, from buying and selling one. Prices without a subscription are 15 minutes old."""
+    old = await asyncio.to_thread(tws.account.price, symbol)
+    limits = {"price": round(old * 1.019, 2), "stop": round(old * 0.85, 2), "goal": round(old * 1.25, 2)}
+    result = await atlas.want(1, symbol, last=old, **limits)
+    assert result.status == "submitted", result.rejection_reason
+    await atlas.until(lambda: atlas.held("trend", symbol) == 1, f"one {symbol} to be bought", timeout=60)
+    await atlas.settle(3)
+    assert atlas.execution_manager is not None
+    price = float(atlas.execution_manager.ledger.get_position("trend", symbol).avg_entry_price)
+    await tws.want(atlas, 0, symbol)
+    return price
+
+
+async def _enter(
+    tws: PaperTws,
+    atlas: Atlas,
+    symbol: str,
+    distance: float,
+    limit: float | None = None,
+    *,
+    price: float | None = None,
+) -> None:
+    """Send a buy of one share whose level is *distance* from *price* or the newest known one, as a share of it."""
+    if price is None:
+        price = await asyncio.to_thread(tws.account.price, symbol)
     result = await atlas.want(
         1,
         symbol,
@@ -115,17 +138,17 @@ def test_in_the_session_with_a_limit(tws: PaperTws) -> None:
     async def script(atlas: Atlas) -> None:
         await tws.ready(atlas)
         await _enter(tws, atlas, "AAPL", 0.10)
-        await _enter(tws, atlas, "MSFT", -0.005, limit=0.01)
+        await _enter(tws, atlas, "MSFT", -0.005, limit=0.01, price=await _price_now(tws, atlas, "MSFT"))
         await atlas.until(lambda: atlas.held("trend", "MSFT") == 1, "the entry below the market", timeout=60)
         await atlas.settle(3)
         await tws.check_protection(atlas, 1, "MSFT")
         for symbol in near:
-            await _enter(tws, atlas, symbol, 0.0005, limit=0.015)
+            await _enter(tws, atlas, symbol, 0.0003, limit=0.015, price=await _price_now(tws, atlas, symbol))
         await atlas.settle(5)
         print("just above the market:", {symbol: await _orders(tws, symbol) for symbol in near})
         await atlas.until(
             lambda: any(atlas.held("trend", symbol) for symbol in near),
-            f"one of {near} to rise by 0.05%",
+            f"one of {near} to rise by 0.03%",
             timeout=_TRIGGER_SECONDS,
         )
         await atlas.settle(3)
@@ -136,7 +159,7 @@ def test_in_the_session_with_a_limit(tws: PaperTws) -> None:
         await atlas.stop()
 
     try:
-        assert tws.run(script, timeout=_TRIGGER_SECONDS + 240) == 0
+        assert tws.run(script, timeout=_TRIGGER_SECONDS + 420) == 0
     finally:
         _report(tws)
     assert "AAPL" not in {order.symbol for order in tws.account.open_orders()}, "the end cancels the waiting entry"
@@ -149,7 +172,7 @@ def test_in_the_session_without_a_limit(tws: PaperTws) -> None:
     async def script(atlas: Atlas) -> None:
         await tws.ready(atlas)
         await _enter(tws, atlas, "AAPL", 0.10)
-        await _enter(tws, atlas, "MSFT", -0.005)
+        await _enter(tws, atlas, "MSFT", -0.005, price=await _price_now(tws, atlas, "MSFT"))
         await atlas.until(lambda: atlas.held("trend", "MSFT") == 1, "the entry below the market", timeout=60)
         await atlas.settle(3)
         await tws.check_protection(atlas, 1, "MSFT")
@@ -157,6 +180,6 @@ def test_in_the_session_without_a_limit(tws: PaperTws) -> None:
         await atlas.stop()
 
     try:
-        assert tws.run_live(script) == 0
+        assert tws.run(script, timeout=300) == 0
     finally:
         _report(tws)
