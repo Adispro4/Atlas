@@ -103,6 +103,16 @@ def build_contract_identity(contract_dict: dict[str, Any]) -> tuple[str, str, st
     )
 
 
+def _is_position(event: dict[str, Any]) -> bool:
+    """Whether *event* reports a position that Atlas could hold.
+
+    TWS lists converted money among the positions as well: 10,000 GBP sold for
+    dollars is a position of -10,000 in GBP with the type ``CASH``. That is
+    cash, which ``PriceBook`` knows, and no position of a strategy.
+    """
+    return event.get("type") == "position" and validate_position_event(event) and event["contract"]["secType"] != "CASH"
+
+
 def newest_positions(events: Iterable[dict[str, Any]]) -> dict[tuple[str, str, str, str], Decimal]:
     """Positions by contract identity, from position events in the order they arrived.
 
@@ -111,7 +121,7 @@ def newest_positions(events: Iterable[dict[str, Any]]) -> dict[tuple[str, str, s
     """
     newest: dict[tuple[str, str, str], dict[str, Any]] = {}
     for event in events:
-        if event.get("type") == "position" and validate_position_event(event):
+        if _is_position(event):
             symbol, sec_type, _exchange, currency = build_contract_identity(event["contract"])
             # The exchange is left out because it can differ between reports.
             newest[(symbol, sec_type, currency)] = event
@@ -124,7 +134,7 @@ def broker_costs(events: Iterable[dict[str, Any]]) -> dict[str, dict[str, Decima
     """What one share of each position cost on average, by symbol and currency."""
     costs: dict[str, dict[str, Decimal]] = {}
     for event in events:
-        if event.get("type") == "position" and validate_position_event(event):
+        if _is_position(event):
             contract = event["contract"]
             costs.setdefault(contract["symbol"], {})[contract["currency"]] = to_execution_decimal(event["avg_cost"])
     return costs

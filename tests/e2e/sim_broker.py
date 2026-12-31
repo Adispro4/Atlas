@@ -179,6 +179,8 @@ class SimBroker:
     past_pound_in_dollars: dict[date, float] = field(default_factory=dict)
     """The rate at the end of past days, where it was not the one of now."""
     position_currencies: dict[str, str] = field(default_factory=dict)
+    converted: dict[str, float] = field(default_factory=dict)
+    """Currencies that were converted into dollars. TWS lists them among the positions, as the pair with the dollar."""
     """Positions held on a listing in another currency than the USD one that Atlas finds."""
 
     def __post_init__(self) -> None:
@@ -340,6 +342,9 @@ class SimBroker:
                 continue
             contract = self._held_contract(symbol)
             self._send(client, "position", ACCOUNT, contract, Decimal(str(pos.quantity)), pos.avg_cost)
+        if changed is None:
+            for currency, amount in self.converted.items():
+                self._send(client, "position", ACCOUNT, self._pair(currency), Decimal(str(amount)), 1.3)
 
     def _req_all_open_orders(self, client: Any) -> None:
         with self._lock:
@@ -510,6 +515,11 @@ class SimBroker:
     def _held_contract(self, symbol: str) -> Contract:
         contract = self.contract(symbol)
         contract.currency = self.position_currencies.get(symbol, contract.currency)
+        return contract
+
+    def _pair(self, currency: str) -> Contract:
+        contract = Contract()
+        contract.symbol, contract.secType, contract.currency = currency, "CASH", "USD"
         return contract
 
     def _send_portfolio(self, client: Any) -> None:

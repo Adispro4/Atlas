@@ -5,7 +5,7 @@ from __future__ import annotations
 from decimal import Decimal
 from typing import Any
 
-from src.execution.state._position_utils import newest_positions
+from src.execution.state._position_utils import broker_costs, newest_positions
 
 
 def _report(symbol: str, quantity: float, exchange: str = "NASDAQ") -> dict[str, Any]:
@@ -29,3 +29,11 @@ def test_newest_report_wins_even_from_another_exchange() -> None:
 def test_invalid_reports_are_left_out() -> None:
     broken = {**_report("AAPL", 1), "position": "one"}
     assert newest_positions([_report("AAPL", 2), broken]) == {("AAPL", "STK", "NASDAQ", "USD"): Decimal(2)}
+
+
+def test_converted_money_is_no_position() -> None:
+    converted = _report("GBP", -10_000)
+    converted["contract"]["secType"] = "CASH"
+    events = [converted, _report("AAPL", 1)]
+    assert newest_positions(events) == {("AAPL", "STK", "NASDAQ", "USD"): Decimal(1)}
+    assert broker_costs(events) == {"AAPL": {"USD": Decimal(100)}}
