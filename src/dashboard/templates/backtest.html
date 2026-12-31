@@ -99,6 +99,8 @@
               hx-include="closest form" hx-swap="none">Work out with doubled costs</button>
     </form>
     <p id="error-step" class="field-error" role="alert"></p>
+    {% elif doubled.deleted %}
+    <p class="muted">The strategy was deleted.</p>
     {% else %}
     <p class="muted">For a strategy that is not built from components, use <span class="path">research.py step costs</span>.</p>
     {% endif %}

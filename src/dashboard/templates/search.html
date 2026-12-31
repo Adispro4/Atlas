@@ -33,8 +33,8 @@
       {% for number in numbers %}
       <fieldset class="number-row" data-path="{{ number.path }}">
         <legend>
-          <strong>{{ number.title }}</strong>{% if number.where %} <span class="muted">{{ number.where }}</span>{% endif %}
-          <span class="muted">now {{ "{:g}".format(number.value) }}</span>
+          <strong>{{ number.title }}</strong>
+          <span class="muted">{{ places[number.path] }} (now {{ "{:g}".format(number.value) }})</span>
         </legend>
         <div class="number-fields">
           <label class="check"><input type="checkbox" class="tick" name="try-{{ number.path }}" value="yes" aria-describedby="error-range-{{ loop.index }}"> try</label>
@@ -47,7 +47,7 @@
             <select name="tie-{{ number.path }}">
               <option value="">nothing</option>
               {% for other in numbers if other.path != number.path %}
-              <option value="{{ other.path }}">{{ other.where ~ ", " if other.where else "" }}{{ other.title }}</option>
+              <option value="{{ other.path }}">{{ places[other.path] ~ ", " if places[other.path] else "" }}{{ other.title }}</option>
               {% endfor %}
             </select>
           </label>

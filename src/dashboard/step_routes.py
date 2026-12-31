@@ -30,6 +30,7 @@ from src.dashboard.step_words import (
     UNTIL,
     built_versions,
     database_of,
+    number_places,
     result_line,
     state_of,
     symbol_of,
@@ -215,6 +216,7 @@ def search_form(request: Request, name: str, version: str = "") -> HTMLResponse:
         version=shown.version,
         versions=[item.version for item in versions],
         numbers=numbers,
+        places=number_places(numbers),
         providers=_providers(dashboard, shown),
         start="" if start is None else start.isoformat(),
         today=datetime.now(UTC).date().isoformat(),
@@ -264,7 +266,7 @@ def _values(path: str, fields: Mapping[str, str], number: NumberField) -> tuple[
     if high < low:
         msg = '"to" must not be smaller than "from"'
         raise ValueError(msg)
-    if (high - low) / step >= MOST_COMBINATIONS:
+    if high - low >= step * MOST_COMBINATIONS:  # a quotient could overflow
         msg = f"this makes more than {MOST_COMBINATIONS:,} values"
         raise ValueError(msg)
     count = int((high - low) // step) + 1

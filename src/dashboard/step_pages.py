@@ -63,6 +63,11 @@ def _fit(value: float) -> str:
     return f"{value:,g}"
 
 
+def _capital(text: str) -> str:
+    """*text* with a capital first letter, and the rest as it is."""
+    return text[:1].upper() + text[1:]
+
+
 # ── The search ───────────────────────────────────────────────────────────
 
 
@@ -288,7 +293,7 @@ def _walk_forward(step: ResearchStep) -> dict[str, Any]:
                 "total_return": share_words(window["total_return"]),
                 "max_drawdown": share_words(window["max_drawdown"]),
                 "trades": window["trades"],
-                "flags": "; ".join(window["flags"]),
+                "flags": _capital("; ".join(window["flags"])),
             }
         )
         before = numbers
@@ -356,7 +361,7 @@ def _stress(step: ResearchStep) -> dict[str, Any]:
                 "required": "Yes" if one["required"] else "No",
                 "tested": tested,
                 "state": state,
-                "text": one.get("text") or "",
+                "text": _capital(one.get("text") or ""),
                 "figures": [
                     share_words(one["total_return"]),
                     share_words(one.get("holding_return")),

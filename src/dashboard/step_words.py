@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import logging
 import sqlite3
+from collections import Counter
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -29,6 +30,7 @@ if TYPE_CHECKING:
     from src.core.research_store import ResearchStep
     from src.dashboard.jobs import Job, JobQueue
     from src.dashboard.rendering import Dashboard
+    from src.strategy.ranges import NumberField
 
 
 __all__: list[str] = [
@@ -42,6 +44,7 @@ __all__: list[str] = [
     "database_of",
     "doubled_costs",
     "number_labels",
+    "number_places",
     "result_line",
     "state_of",
     "symbol_of",
@@ -144,13 +147,28 @@ def symbol_of(parameters: Mapping[str, Any], symbol: str) -> str:
     return str(symbols[0]) if isinstance(symbols, list | tuple) and symbols else symbol
 
 
+def number_places(numbers: Sequence[NumberField]) -> dict[str, str]:
+    """Where each number is, by path, without the value that the searched version has there.
+
+    ``where`` ends in the component around the number with its value, as in ``Long, Stop-loss: 5%``.
+    That value reads wrongly beside other values, so it is left out, unless two numbers
+    with the same title could then not be told apart.
+    """
+    short = {item.path: item.where.split(": ", 1)[0] for item in numbers}
+    shared = Counter((short[item.path], item.title) for item in numbers)
+    return {
+        item.path: short[item.path] if shared[short[item.path], item.title] == 1 else item.where for item in numbers
+    }
+
+
 def number_labels(parameters: Mapping[str, Any]) -> dict[str, str]:
     """The numbers of a definition in words, by path. Empty for a strategy written as code."""
     try:
         numbers = numbers_of(dict(parameters))
     except ValueError:
         return {}
-    return {item.path: f"{item.where}, {item.title}" if item.where else item.title for item in numbers}
+    places = number_places(numbers)
+    return {item.path: f"{places[item.path]}, {item.title}" if places[item.path] else item.title for item in numbers}
 
 
 # ── Jobs and states ──────────────────────────────────────────────────────
@@ -288,6 +306,7 @@ def check_of_run(dashboard: Dashboard, run_id: str, strategies: Sequence[str]) -
 def doubled_costs(dashboard: Dashboard, queue: JobQueue, run_id: str, name: str, version: object) -> dict[str, Any]:
     """What the card "With doubled costs" of a run of one strategy shows (R87)."""
     card: dict[str, Any] = {"name": name, "version": None, "rows": [], "url": None, "job": None, "warning": False}
+    card["deleted"] = False
     try:
         steps = ResearchStore(database_of(dashboard)).steps(name)
         stored = None
@@ -320,4 +339,6 @@ def doubled_costs(dashboard: Dashboard, queue: JobQueue, run_id: str, name: str,
     card["job"] = None if waiting is None else waiting.id
     if stored is not None:
         card["version"] = version
+    else:
+        card["deleted"] = isinstance(version, int)
     return card
