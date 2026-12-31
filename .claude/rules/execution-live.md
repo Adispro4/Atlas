@@ -208,13 +208,13 @@ The market of the symbol decides (`src/core/markets.py`).
 |---|---|---|
 | Entry with the strategy's own price (`metadata.limit_price`) | `LMT`, `DAY` | `LMT`, `DAY` |
 | Entry without one: last close plus or minus `risk.entry_collar_pct` | `LMT`, `OPG`: lapses if the auction does not fill it | `LMT`, `DAY`: IBKR offers no `OPG` there |
-| Exit | `MKT`, `OPG` | `MTL`, `AUC` |
+| Exit | `MKT`, `OPG` | `MKT`, `DAY`: paper accounts refuse `AUC` |
 
 - `entry_price()` and `_entry_tif()` in `execution.py` decide entries, and nothing else does. Every entry of a `1 day` strategy is good for one day, whatever the lifecycle policy.
 - An exit has no price, so a gap cannot trap the position. The stop and target are cancelled first; they cannot trigger before the open. An exit that has not filled 5 minutes after the open becomes a normal exit.
 - A reversal closes at the open. The new side follows after that fill as a `DAY` limit, still priced from the last close.
 - In the last 5 minutes before the open nothing is sent or cancelled (`too_close_to_the_open`).
-- The London order types have run against the simulated broker only. The paper test (task 10 of `docs/specs/london-etfs/spec.md`) is still open.
+- London entries filled at the open on paper TWS on 31 December 2026. The exit has run against the simulated broker only (`docs/ibkr-market-data.md`).
 
 ### Emergency Liquidation — Tiered Slippage Collar
 1. **Aggressive limit** for stocks: 1% through the latest price, or through the average entry price if no price is known. IBKR refuses `MKT PRT` for stocks (error 387, tested on paper TWS).

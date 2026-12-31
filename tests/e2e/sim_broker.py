@@ -58,7 +58,6 @@ _ZONES = {"US": "US/Eastern", "LONDON": "MET"}
 """The time zone in which IBKR gives the hours. MET is one hour ahead of London."""
 _HOURS = {"US": ("0930", "1600", "1300"), "LONDON": ("0900", "1750", "1330")}
 """Open, close and the close of a half day, as IBKR sends them."""
-_AUCTION = {"US": "OPG", "LONDON": "AUC"}
 _US_STEPS = [(0.0, 0.0001), (1.0, 0.01)]
 _LONDON_STEPS = {"VUAG": [(0.0, 0.01), (100.0, 0.02)], "VUSA": [(0.0, 0.0025)]}
 _OTHER_LONDON_STEPS = [(0.0, 0.01)]
@@ -106,7 +105,7 @@ class SimOrder:
     @property
     def is_opening(self) -> bool:
         """Waits for an opening auction."""
-        return self.order.tif in _AUCTION.values()
+        return bool(self.order.tif == "OPG")
 
 
 @dataclass
@@ -142,8 +141,8 @@ class Faults:
     ignore_history: bool = False
     auction_cancels: bool = False
     auction_ignores: bool = False
-    auction_fills: float | None = None
-    """The most shares of an ``AUC`` order that the London auction fills. The rest becomes a limit order."""
+    market_order_fills: float | None = None
+    """The most shares of a market order that fill. The rest waits, as on paper TWS on 31 December 2026."""
     no_market_rule: set[str] = field(default_factory=set)
     """Symbols whose price steps IBKR does not send."""
     no_account_values: bool = False
@@ -577,8 +576,10 @@ class SimBroker:
         market = self.market_of(symbol)
         if market == "LONDON" and not self._found(contract):
             return 200, "No security definition has been found for the request"
-        if order.tif in _AUCTION.values() and order.tif != _AUCTION[market]:
-            return 201, f"Order rejected - reason:{order.tif} orders are not accepted by this exchange"
+        if order.tif == "OPG" and market != "US":
+            return 201, "Order rejected - reason:OPG orders are not accepted by this exchange"
+        if order.tif == "AUC":
+            return 202, "Order Canceled - reason:No auction exchange available and not able to simulate"
         price = {"LMT": order.lmtPrice, "STP": order.auxPrice}.get(order.orderType)
         if price is not None and not self.is_price_step(symbol, price):
             return 110, "The price does not conform to the minimum price variation for this contract."
@@ -668,7 +669,7 @@ class SimBroker:
         with self._lock:
             self.prices.update(prices)
             self.send_marks()  # so that an order sent after a cancel below uses the new price
-            unfilled = self._auction(market)
+            self._auction(market)
             self._set_open(market, True)
             for order in self.orders.values():
                 if order.working and not self._is_dormant(order) and order.status == "PreSubmitted":
@@ -677,16 +678,10 @@ class SimBroker:
             for symbol in list(self.prices):
                 if self._trading(symbol):
                     self._match(symbol)
-            for order in unfilled:  # it waits for another price as a limit order at the opening one
-                order.order.orderType, order.order.tif = "LMT", "DAY"
-                order.order.lmtPrice = self.prices[order.symbol]
-                order.status = "Submitted"
-                self._report(order)
             self.send_marks()
 
-    def _auction(self, market: str) -> list[SimOrder]:
-        """Fill or cancel what waits for the opening of *market*. Returns the ``AUC`` orders with an unfilled rest."""
-        unfilled: list[SimOrder] = []
+    def _auction(self, market: str) -> None:
+        """Fill or cancel what is only for the opening of *market*."""
         waiting = [o for o in self.orders.values() if o.working and o.is_opening and self.market_of(o.symbol) == market]
         for order in waiting:
             if self.faults.auction_ignores:
@@ -695,18 +690,10 @@ class SimBroker:
                 self._cancel(order)
                 continue
             price = self.prices[order.symbol]
-            if order.order.orderType == "MTL":
-                most = self.faults.auction_fills
-                shares = order.remaining if most is None else min(most, order.remaining)
-                if shares:
-                    self._fill(order, shares, price)
-                if order.working:
-                    unfilled.append(order)
-            elif order.order.orderType == "MKT" or self._limit_ok(order, price):
+            if order.order.orderType == "MKT" or self._limit_ok(order, price):
                 self._fill(order, order.remaining, price)
             else:
                 self._cancel(order)
-        return unfilled
 
     def trade(self, symbol: str, price: float) -> None:
         """Move *symbol* to *price*, filling whatever that triggers."""
@@ -743,15 +730,18 @@ class SimBroker:
             if order.symbol != symbol or not order.working or self._is_dormant(order):
                 continue
             kind = order.order.orderType
+            shares = order.remaining
             if kind == "STP":
                 stop = float(order.order.auxPrice)
                 triggered = price >= stop if order.sign > 0 else price <= stop
             elif kind == "LMT":
                 triggered = self._limit_ok(order, price)
             else:
-                triggered = True
+                if self.faults.market_order_fills is not None:
+                    shares = min(shares, self.faults.market_order_fills - order.filled)
+                triggered = shares > 0
             if triggered:
-                self._fill(order, order.remaining, price)
+                self._fill(order, shares, price)
 
     def _fill(self, order: SimOrder, shares: float, price: float) -> SimFill:
         assert 0 < shares <= order.remaining, f"cannot fill {shares} of {order.remaining}"

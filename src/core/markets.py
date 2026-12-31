@@ -34,7 +34,7 @@ class Market:
     latest_deadline: time
     """Exchanges stop taking orders for the opening auction shortly after this."""
     opening_exit: tuple[str, str]
-    """Order type and time in force of an exit without a price in the opening auction."""
+    """Order type and time in force of an exit without a price, sent before the open."""
     has_opening_limits: bool
     """Whether a limit order can be for the opening auction only."""
     calendar: EquityContract
@@ -77,7 +77,7 @@ LONDON = Market(
     closes=time(16, 30),
     bar_final=time(16, 45),
     latest_deadline=time(7, 49),
-    opening_exit=("MTL", "AUC"),  # what the auction does not fill becomes a limit order at its price
+    opening_exit=("MKT", "DAY"),  # IBKR has no opening-only orders there, and paper accounts refuse at-auction ones
     has_opening_limits=False,
     calendar=EquityContract(symbol="CSPX", primary_exchange="LSEETF"),
     exchange_calendar="XLON",

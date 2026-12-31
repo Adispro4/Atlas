@@ -297,26 +297,23 @@ def test_the_market_rule_gives_the_steps(london: SimBroker) -> None:
     assert [(step.lowEdge, step.increment) for step in increments] == [(0.0, 0.01), (100.0, 0.02)]
 
 
-@pytest.mark.parametrize(("symbol", "tif"), [("VUAG", "OPG"), ("AAPL", "AUC")])
-def test_each_exchange_has_its_own_auction_order(london: SimBroker, symbol: str, tif: str) -> None:
+@pytest.mark.parametrize(("tif", "code"), [("OPG", 201), ("AUC", 202)])
+def test_london_takes_no_orders_for_the_auction_only(london: SimBroker, tif: str, code: int) -> None:
     client = Client().start()
-    client.placeOrder(1, london.contract(symbol), _order("SELL", 10, "MTL", tif=tif))
+    client.placeOrder(1, london.contract("VUAG"), _order("SELL", 10, "MKT", tif=tif))
     client.finish()
-    assert [args[2] for args in client.named("error")] == [201]
+    assert [args[2] for args in client.named("error")] == [code]
 
 
 @pytest.mark.parametrize("most", [None, 4])
-def test_the_london_auction_fills_and_the_rest_becomes_a_limit(london: SimBroker, most: float | None) -> None:
+def test_a_day_order_waits_for_the_open_of_its_own_market(london: SimBroker, most: float | None) -> None:
     client = Client().start()
-    client.placeOrder(1, london.contract("VUAG"), _order("BUY", 10, "MTL", tif="AUC"))
+    client.placeOrder(1, london.contract("VUAG"), _order("BUY", 10, "MKT", tif="DAY"))
     client.placeOrder(2, london.contract("AAPL"), _order("BUY", 10, "MKT", tif="OPG"))
-    london.faults.auction_fills = most
+    london.faults.market_order_fills = most
     london.open_market("LONDON", VUAG=112.0, AAPL=100.0)
     assert (london.position("VUAG"), london.position("AAPL")) == (most or 10, 0)
     assert not london.market_open, "New York is still closed"
-    if most:
-        order = london.orders[1].order
-        assert (order.orderType, order.lmtPrice, order.tif) == ("LMT", 112.0, "DAY")
     london.close_market()
     assert london.orders[1].working == bool(most)
     london.close_market("LONDON")

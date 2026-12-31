@@ -49,7 +49,7 @@ IDEALPRO as `MIDPOINT` bars, free of charge and without the 15 minutes of delay.
 |--------|----------|-----------------|----------|-----------------------------------|
 | CSPX | SMART | LSEETF | USD | 4.00 USD |
 | VUAG | SMART | LSEETF | GBP | 3.00 GBP |
-| VUSA | SMART | LSEETF | GBP | |
+| VUSA | SMART | LSEETF | GBP | 3.00 GBP by the price list |
 
 - SMART finds CSPX only with the listing exchange. VUSA is also listed in Amsterdam in EUR.
 - Daily bars need no subscription. Two years of them were downloaded for each fund.
@@ -71,11 +71,38 @@ IDEALPRO as `MIDPOINT` bars, free of charge and without the 15 minutes of delay.
   the rule of `SMART` with `reqMarketRule`.
 - Steps at the prices of 29 December 2026: CSPX 0.01, VUAG 0.02, VUSA 0.0025.
 
-### Still waiting for the paper test
+### Paper test at the London open, 31 December 2026
 
-- Whether the account may buy these funds. The commissions above are quotes, not fills.
-- Order type at the open: whether a `DAY` limit sent before 08:00 takes part in the auction, and how `MTL` with `AUC`
-  fills. Atlas uses these two today (`src/core/markets.py`).
+- The account may buy CSPX and VUAG. Each order cost what the table above says.
+- `DAY` limit orders sent at 07:42 filled at 08:00:15 (VUAG, 111.80) and 08:00:24 (CSPX, 790.70), both at the first
+  traded price of the day.
+- `MTL` with `AUC` was refused with code 202, "No auction exchange available and not able to simulate". Paper accounts
+  [do not support auction orders](https://www.interactivebrokers.co.uk/support/faq/content/limitations-paper-trading-account-35807733),
+  so this says nothing about a live account.
+- **Paper TWS fills London orders badly without live data.** Sells of CSPX 1% to 5% below the market did not fill in 37
+  minutes, and a market order took 14 and a half, while buyers were bidding all the time. A VUAG sell filled after 26 seconds,
+  after two others had waited a minute each. IBKR names a missing live subscription as one reason for
+  [delays on paper](https://www.interactivebrokers.co.uk/support/faq/content/there-delays-paper-trading-execution-730713281).
+- For a sell 5% below the market IBKR sent code 2161: it first caps such a limit about 2% from the market.
+
+### Trading activity
+
+60 sessions to 30 December 2026. Spreads are the median of five days around Christmas.
+
+| | CSPX | VUAG | VUSA |
+|---|---|---|---|
+| Median value traded in a day | 43.7 million USD | 5.4 million GBP | 1.5 million GBP |
+| Spread | 0.013% | 0.036% | 0.027% |
+| Price history from | January 2017 | May 2019 | May 2012 |
+
+CSPX is the substitute for SPY (Adam, 31 December 2026), because of its volume and its spread. It trades in dollars, so
+an account that holds only pounds borrows them from IBKR and pays interest until the money is converted. VUAG trades in
+pounds, and its lower price allows more exact sizes.
+
+### Still open
+
+- A market order for the day sent before 08:00 (`Market.opening_exit` in `src/core/markets.py`).
+- Both this and the sells wait for a live LSE subscription, which Adam deferred (`docs/backlog.md`).
 - `python -m tools.london_open check --log check.jsonl` asks TWS what each order would cost and places none.
   `run --log run.jsonl` trades on a paper account, and starts between 07:00 and 07:47 in London.
 

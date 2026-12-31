@@ -33,7 +33,9 @@ Checked read-only on paper TWS on 29 December 2026, without a paid subscription.
 - CSPX is found through SMART only when the listing exchange is given. VUSA is also listed in Amsterdam in EUR.
 - The daily close can differ by route: on 23 December CSPX closed at 792.54 through SMART and 792.88 on LSEETF.
 
-**Not known until tested (tasks 10 and 12):** whether the account may buy the funds, whether a day order sent before 08:00 takes part in the opening auction, how `AUC` fills, and the commission.
+**Tested on 31 December (task 10):** the account may buy the funds, day orders sent before 08:00 fill at the first price of the day, `AUC` is refused on paper, and the commission is as assumed. Details are in `docs/ibkr-market-data.md`.
+
+**Choice of the fund:** Adam confirmed CSPX as the substitute for SPY after seeing volume, spread and currency of all three (31 December).
 
 ## 3. What in Atlas assumes the US
 
@@ -71,7 +73,7 @@ All read in the code.
 
 - R8. Prices SHALL be rounded to the step of IBKR's market rule at that price. IF the rule is unknown, THEN no entry SHALL be sent. Exits, stops and targets SHALL use a power of ten of at least 1/2,000 of the price, which fits every step of a liquid London fund.
 - R9. A London entry before the open SHALL be a limit order for the day, with the same price rules as in the US: the strategy's price, else 2% from the last close. Stops and targets are attached as today.
-- R10. A London exit before the open SHALL trade at the open, with the order type that task 10 shows to fill. An exit that is not filled is retried as today.
+- R10. A London exit before the open SHALL trade at the open, as a market order for the day. (Decided on 31 December: paper accounts refuse at-auction orders, and a strategy must trade on paper with the orders that it uses live.) An exit that is not filled is retried as today.
 - R11. The kill switch, flatten, reduce and restoring stops SHALL work for London positions, with hours, step and contract of the listing.
 
 **Currency**
@@ -188,12 +190,12 @@ risk:
 - [x] 8. `[opus]` Markets: hours, calendars, run times, one runner per market. Day of the loss limit. R4 to R7, R16. L2, L3, L8, L9
 - [x] 8b. `[opus]` Groups at promotion, at start and in the gate. R28, R29. E13
 - [x] 9. `[opus]` Simulated broker with a London market, E1 to E7 and E13, in `tests/e2e/test_london.py`. Releases of London symbols load since then
-- [ ] 10. `[opus]` Paper test of orders at the London open, then R9 and R10 with the order type that fills. L6. P1, P2
+- [x] 10. `[opus]` Paper test of orders at the London open, then R9 and R10 with the order type that fills. L6. P1, P2. Entries filled at the open. Sells did not fill reliably on paper, so the exit order is tested against the simulated broker only
 
 **Research and the end**
 
 - [x] 11. `[sonnet]` Research downloads of London funds, costs per market, split and USD view in backtests. R17, R18, R25, R26. L10, L11. London trading days in the backtest come with task 8
-- [ ] 12. `[opus]` P3, P4, full offline suite, rules, `docs/ibkr-market-data.md`, roadmap, review
+- [ ] 12. `[opus]` Full offline suite, rules, `docs/ibkr-market-data.md`, roadmap, review. P3 and P4 need sells that fill, so they wait for the LSE subscription that Adam deferred on 31 December (`docs/backlog.md`)
 
 Nothing here goes on `claude/fix-live-path` before its paper tests have passed.
 

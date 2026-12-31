@@ -19,7 +19,7 @@ Also required by the rules but not built: named pipe or socket kill switch trigg
 The live path repair (`docs/specs/live-path-wiring/spec.md`) is done. Adam approved the plans for steps 1 to 4 on 29 and 30 December 2026. Each is on its own branch until it is built.
 
 1. Strategy backtest: research runs the rules that trade, and only released strategies may trade. Built on `claude/strategy-backtest`.
-2. London-listed ETFs, currencies, and GBP as the base currency (`docs/specs/london-etfs/spec.md`). Built on `claude/london-build`, **not finished**. It waits for the paper test of orders at the London open on 31 December 2026 (task 10, which settles R9 and R10), the paper tests with VUAG and of the kill switch (P3 and P4), and the review (task 12).
+2. London-listed ETFs, currencies, and GBP as the base currency (`docs/specs/london-etfs/spec.md`). Built on `claude/london-build`, **not finished**. It waits for the review (task 12). Entries at the London open were tested on paper on 31 December 2026. Exits and the kill switch in London (P3 and P4) wait for a live LSE subscription, which Adam deferred (`docs/backlog.md`).
 3. 9.10 stop entries for breakout strategies, and the simulator faults. Branch `claude/stop-entries`.
 4. 6.2 dashboard. Branch `claude/dashboard`, which contains step 2. Its research part is built and has not run on Windows yet.
 5. 6.1 notifications. Built on `claude/dashboard` with the dashboard (tasks 18 and 19 of its spec).
