@@ -20,6 +20,7 @@ if TYPE_CHECKING:
     from collections.abc import Mapping
     from decimal import Decimal
 
+    from src.core.drift import DriftAnswer
     from src.dashboard.settings import Account
 
 
@@ -63,6 +64,11 @@ class LiveClient:
 
     def remove(self, name: str) -> str:
         return self._command(f"/api/strategy/{_part(name)}/remove")
+
+    def answer_drift(self, name: str, prompt_id: int, answer: DriftAnswer, note: str = "") -> str:
+        """What the operator decided after a prompt of the drift check."""
+        body = {"prompt_id": prompt_id, "answer": answer, "note": note}
+        return self._command(f"/api/strategy/{_part(name)}/drift-answer", body)
 
     def enter_price(self, trade_id: int, price: Decimal) -> str:
         """Set the price of a trade that IBKR did not report."""

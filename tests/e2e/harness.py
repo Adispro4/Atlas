@@ -33,7 +33,7 @@ from src.core.releases import (
     shared_code_hash,
     trade_settings,
 )
-from src.execution.orchestration import broker_requests, schedule
+from src.execution.orchestration import broker_requests, drift_check, schedule
 from src.execution.orders.execution import ExecutionManager
 from src.execution.orders.risk import DailyCircuitBreaker
 from src.execution.positions import position_monitor
@@ -52,6 +52,7 @@ if TYPE_CHECKING:
     import time_machine
 
     from src.core.config import SystemConfig
+    from src.core.drift import Expected
     from src.execution.orders.execution import OrderResult
     from src.gateway.gateway import IBKRGateway
     from src.strategy.models import PositionView
@@ -266,6 +267,8 @@ class Workspace:
         self._tested: dict[str, _Tested] = {}
         self.closing_rules: dict[str, Callable[[Any, PositionView], str | None]] = {}
         self.atlas = Atlas()
+        self.expected: Expected | None = None
+        """What the drift check of every new release compares with."""
         self.notifier: Any = None
         """Is told what the operator would be told."""
         shipped = yaml.safe_load((repo_root / REPO_CONFIG).read_text(encoding="utf-8"))
@@ -330,8 +333,9 @@ class Workspace:
         if self.portfolio_apart:
             weights = config["capital"].pop("strategy_weights")
             names = config["execution"].pop("strategies")
+            rules = config["drift"].pop("strategies", {})
             portfolio = {
-                "strategies": {name: {"weight": weights[name]} for name in names},
+                "strategies": {name: {"weight": weights[name], **rules.get(name, {})} for name in names},
                 "risk": {limit: config["risk"].pop(limit) for limit in LIMITS if limit in config["risk"]},
             }
             config["storage"]["portfolio_file"] = str(self.folder / "portfolio.yaml")
@@ -348,7 +352,7 @@ class Workspace:
             try:
                 store.get_id(name)
             except ReleaseError:
-                store.add(_release(name, tested, config))
+                store.add(replace(_release(name, tested, config), expected=self.expected))
         return store
 
     def change_code(self, name: str, old: str, new: str, **form_values: Any) -> None:
@@ -448,6 +452,7 @@ def hurry(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(waiting, "MAX_NAP_SECONDS", 0.05)
     monkeypatch.setattr(broker_requests, "HISTORY_PACING_SECONDS", 0.0)
     monkeypatch.setattr(schedule, "RETRY_SECONDS", 0.2)
+    monkeypatch.setattr(drift_check, "RETRY_SECONDS", 0.2)
 
     # Nothing arrives late from the simulated broker, so do not wait for it.
     monkeypatch.setitem(BootReconciler.__init__.__kwdefaults__, "position_grace_period_sec", 0.1)

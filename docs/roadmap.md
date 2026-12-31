@@ -9,7 +9,7 @@ What is built, what comes next, and what each feature depends on. Update this fi
 | 1 Foundation, 2 Data, 3 Backtesting | Built, except 3.4b position sizing evaluation (deferred, see `position-sizing-evaluation.md`) |
 | 4 Gateway and execution, 5 Live strategies, 8 Universe strategies | Built. Daily and weekly strategies on US stocks and ETFs work end to end, against a simulated broker (`tests/e2e`) and on paper TWS, opening auction and universe rebalance included. London-listed funds work against the simulated broker only (step 2 below). Intraday strategies are deferred |
 | 9 Pre-dashboard enhancements | Built |
-| 6 Operator interface | **In work** on `claude/dashboard` (`docs/specs/dashboard/spec.md`). The research part is built (tasks 1 to 14): `dashboard.py` builds, tests and compares strategies up to promotion by command. Promotion pages, trading pages and alerts follow |
+| 6 Operator interface | **In work** on `claude/dashboard` (`docs/specs/dashboard/spec.md`). The research part is built (tasks 1 to 14): `dashboard.py` builds, tests and compares strategies up to promotion by command. Promotion to paper, start and stop, alerts and the drift check are built too (tasks 15 to 19a). Next: end to end on paper TWS, then the trading pages |
 | 7 AI generation | Not started, optional |
 
 Also required by the rules but not built: named pipe or socket kill switch trigger (KS-03, only the lockfile exists), margin monitoring (RM-05), and per-instrument limits (`risk.strategy_limits`).
@@ -78,7 +78,7 @@ A feature is specified only after its dependencies are built, unless Adam decide
 |-------|-------------|------------------|------------|
 | 5.1 | **Strategy Dispatcher & Computation Budget** | Engine dispatch hooks (`on_bar`), `ComputationBudgetEnforcer`, strategy isolation | 1.2, 4.3, 4.4 |
 | 5.2 | **Capital Allocation & Weight Binding** | `src/execution/orchestration/capital.py`, weight validation, available capital calculation | 4.4, 4.5 |
-| 5.3 | **Live Drift Monitor** | `src/execution/orchestration/drift.py`, dual-window evaluation, σ escalation, Registry DB baseline retrieval | 4.5, 3.3 |
+| 5.3 | **Live Drift Monitor** | Replaced by the drift check of the dashboard plan (task 19a): `src/execution/orchestration/drift_check.py`, `src/core/drift.py`. The first version was never connected | 4.5, 3.3 |
 | 5.4 | **Kill Switch & Circuit Breakers** | Kill switch (pipe + lockfile), daily drawdown breaker, gap scenario handling | 4.1, 4.4, 4.5 |
 | 5.5 | **Graceful Shutdown** | `src/execution/shutdown.py`, pause/full modes, state snapshot | 4.5, 5.4 |
 

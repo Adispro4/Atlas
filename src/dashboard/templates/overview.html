@@ -2,7 +2,7 @@
 {% block title %}Overview{% endblock %}
 {% block content %}
 <h1>Overview</h1>
-<div id="overview" class="cards" hx-get="/parts/overview" hx-trigger="every 5s" hx-swap="innerHTML">
+<div id="overview" class="cards" hx-get="/parts/overview" hx-trigger="every 5s, trading-changed from:body" hx-swap="innerHTML">
   {% include "parts/overview.html" %}
 </div>
 {% endblock %}

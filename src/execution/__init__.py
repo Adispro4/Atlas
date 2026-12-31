@@ -21,14 +21,6 @@ from src.execution.orchestration.dispatcher import (
     ComputationBudgetEnforcer,
     StrategyDispatcher,
 )
-from src.execution.orchestration.drift import (
-    DriftAggregate,
-    DriftEvaluation,
-    DriftMonitor,
-    DriftStrategyState,
-    MetricDeviation,
-    SlippageStats,
-)
 
 # ── orders subpackage ────────────────────────────────────────────────────
 from src.execution.orders.execution import (
@@ -102,17 +94,12 @@ __all__: list[str] = [
     "ComputationBudgetEnforcer",
     "DailyCircuitBreaker",
     "DrawdownMonitor",
-    "DriftAggregate",
-    "DriftEvaluation",
-    "DriftMonitor",
-    "DriftStrategyState",
     "EODRefreshTask",
     "ExecutionManager",
     "GateResult",
     "KillSwitchMonitor",
     "KillSwitchTrigger",
     "LockfileTrigger",
-    "MetricDeviation",
     "OrderResult",
     "PortfolioRiskPolicy",
     "PortfolioValidationResult",
@@ -126,7 +113,6 @@ __all__: list[str] = [
     "RiskGate",
     "ShutdownManager",
     "SignalRanker",
-    "SlippageStats",
     "StatePersistence",
     "StrategyDispatcher",
     "TickBasedEquityProvider",

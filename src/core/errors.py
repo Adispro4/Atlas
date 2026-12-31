@@ -18,7 +18,6 @@ __all__: list[str] = [
     "ConfigurationError",
     "CorrelationError",
     "DataNotAvailableError",
-    "DriftError",
     "ErrorPolicy",
     "EvaluationError",
     "IBKRConnectionError",
@@ -244,19 +243,6 @@ class DataNotAvailableError(Exception):
                 parts.append(f"    available: {entry['available_start']} to {entry['available_end']}")
             parts.append(f"    fix: {entry['download_command']}")
         return "\n".join(parts)
-
-
-class DriftError(Exception):
-    """Raised for drift monitor operational errors.
-
-    Not used for sigma threshold breaches (those are escalation actions, not
-    errors).  Used for: registry DB read failures, metric computation
-    errors, configuration resolution failures.
-    """
-
-    def __init__(self, message: str) -> None:
-        self.message: str = message
-        super().__init__(message)
 
 
 class AdhocBacktestError(Exception):

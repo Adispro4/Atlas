@@ -6,6 +6,8 @@
 
 # Names of releases, made with "research.py promote" from a backtest that was good enough, such as
 #   trend_ko: {weight: 0.10}     # share of the equity that it works with, all together at most 1
+# With "drift_action: automatic" beside the weight, Atlas halves new positions and then pauses the strategy if it
+# falls further than its backtest makes likely. Without it, Atlas only asks. "pause_at_fall_pct: 12" pauses it at 12%.
 # If a limit has room for only some of the orders of a morning, the strategies further up get it first.
 strategies: {}
 

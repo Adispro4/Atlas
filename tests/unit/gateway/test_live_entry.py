@@ -435,12 +435,10 @@ class TestPhase45WiringSmoke:
         from src.data.live.feed_manager import FeedManager
         from src.execution.orchestration.capital import CapitalAllocator
         from src.execution.orchestration.dispatcher import StrategyDispatcher
-        from src.execution.orchestration.drift import DriftMonitor
         from src.execution.orders.risk import RiskGate
 
         assert callable(CapitalAllocator)
         assert callable(StrategyDispatcher)
-        assert callable(DriftMonitor)
         assert callable(RiskGate)
         assert callable(ParquetStore)
         assert callable(FeedManager)

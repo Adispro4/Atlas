@@ -21,6 +21,7 @@ if TYPE_CHECKING:
 _CONFIGS = Path(__file__).resolve().parents[2] / "config"
 
 STATE_TABLES = {
+    "drift_sessions",
     "exchange_rates",
     "order_id_state",
     "outside_executions",
@@ -42,8 +43,12 @@ AUDIT_TABLES = {
     "strategy_signals",
     "strategy_transitions",
 }
+_DIFFERS = "only for a strategy that differs from its backtest, see test_drift_check.py"
 NOT_FILLED_YET = {
-    "drift_evaluations": "the drift check is built with the dashboard (R73)",
+    "drift_orders": _DIFFERS,
+    "drift_prompts": _DIFFERS,
+    "position_sizes": _DIFFERS,
+    "size_changes": _DIFFERS,
     "signal_rankings": "the ranking of entries is not used in trading",
 }
 

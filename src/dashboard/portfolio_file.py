@@ -14,7 +14,7 @@ import sqlite3
 import time
 from contextlib import contextmanager
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Literal
 
 import yaml  # type: ignore[import-untyped]
 
@@ -53,6 +53,8 @@ _HEADER = """\
 
 # Names of releases, made with "research.py promote" from a backtest that was good enough, such as
 #   trend_ko: {{weight: 0.10}}     # share of the equity that it works with, all together at most 1
+# With "drift_action: automatic" beside the weight, Atlas halves new positions and then pauses the strategy if it
+# falls further than its backtest makes likely. Without it, Atlas only asks. "pause_at_fall_pct: 12" pauses it at 12%.
 # If a limit has room for only some of the orders of a morning, the strategies further up get it first.
 """
 _RISK_HEADER = "\n# Amounts are in risk.base_currency of the config file\n"
@@ -95,18 +97,37 @@ class PortfolioFile:
         path = self._known_path()
         return PortfolioView(read_portfolio(path), _stamp(path))
 
-    def add(self, name: str, weight: float, stamp: str, who: str) -> str:
-        """Put release *name* at the end of the list. It trades from the next start on."""
+    def add(
+        self,
+        name: str,
+        weight: float,
+        stamp: str,
+        who: str,
+        *,
+        drift_action: str = "alert",
+        pause_at_fall_pct: float | None = None,
+    ) -> str:
+        """Put release *name* at the end of the list. It trades from the next start on.
+
+        *drift_action* and *pause_at_fall_pct* say what follows if it falls further than its backtest makes likely.
+        """
+        entry = _entry(weight, drift_action, pause_at_fall_pct)
 
         def change(before: Portfolio) -> Portfolio:
             if name in before.strategies:
                 msg = f"{name} is in the portfolio already."
                 raise ActionRefused(msg)
             self._check_release(name)
-            return before.model_copy(update={"strategies": {**before.strategies, name: _entry(weight)}})
+            return before.model_copy(update={"strategies": {**before.strategies, name: entry}})
 
-        self._write(change, stamp, who, f"{name} was added with a weight of {weight:.4g}")
-        return f"{name} is in the portfolio with a weight of {weight:.2%}. It trades from the next start of Atlas."
+        rule, follows = _drift_words(entry)
+        # As in the file, the record names only what is not the default.
+        recorded = f", drift check: {rule}" if rule else ""
+        self._write(change, stamp, who, f"{name} was added with a weight of {weight:.4g}{recorded}")
+        return (
+            f"{name} is in the portfolio with a weight of {weight:.2%}. It trades from the next start of Atlas. "
+            f"{follows}"
+        )
 
     def drop(self, name: str, stamp: str, who: str) -> str:
         """Take *name* out, which must hold nothing and have no order at IBKR."""
@@ -185,7 +206,7 @@ class PortfolioFile:
 
 def to_text(portfolio: Portfolio, mode: str) -> str:
     """The whole file, with its explanations."""
-    strategies = {name: entry.model_dump() for name, entry in portfolio.strategies.items()}
+    strategies = {name: entry.model_dump(exclude_defaults=True) for name, entry in portfolio.strategies.items()}
     lines = [_HEADER.format(mode=mode), _yaml({"strategies": strategies}), _RISK_HEADER, "risk:"]
     lines[-1] += "\n" if portfolio.risk else " {}\n"
     for name, value in portfolio.risk.items():
@@ -199,11 +220,42 @@ def _yaml(values: dict[str, Any]) -> str:
     return str(yaml.safe_dump(values, sort_keys=False, allow_unicode=True))
 
 
-def _entry(weight: float) -> PortfolioEntry:
+def _entry(weight: float, drift_action: str, pause_at_fall_pct: float | None) -> PortfolioEntry:
     if not 0 < weight <= 1:
         msg = "The weight must be more than 0% and at most 100%."
         raise ActionRefused(msg)
-    return PortfolioEntry(weight=weight)
+    action: Literal["alert", "automatic"]
+    if drift_action == "alert":
+        action = "alert"
+    elif drift_action == "automatic":
+        action = "automatic"
+    else:
+        msg = "Choose whether Atlas only tells you, or also acts by itself."
+        raise ActionRefused(msg)
+    if pause_at_fall_pct is not None:
+        if not 0 < pause_at_fall_pct < 100:  # noqa: PLR2004 - percent
+            msg = "The fall at which it pauses must be more than 0% and less than 100%."
+            raise ActionRefused(msg)
+        if action != "automatic":
+            msg = (
+                "A fall at which it pauses counts only if Atlas acts by itself. Choose that, or leave the field empty."
+            )
+            raise ActionRefused(msg)
+    return PortfolioEntry(weight=weight, drift_action=action, pause_at_fall_pct=pause_at_fall_pct)
+
+
+def _drift_words(entry: PortfolioEntry) -> tuple[str, str]:
+    """What follows for *entry*, for the record of the change (empty for the default) and as a sentence."""
+    if entry.drift_action == "alert":
+        return "", "If it falls further than its backtest makes likely, Atlas only tells you."
+    sentence = (
+        "If it falls further than its backtest makes likely, Atlas acts by itself: new positions get half their "
+        "size at the first limit, and it is paused at the second"
+    )
+    if entry.pause_at_fall_pct is None:
+        return "acts by itself", f"{sentence}."
+    fall = f"{entry.pause_at_fall_pct:g}%"
+    return f"acts by itself, pauses at {fall}", f"{sentence}, or already at a fall of {fall}."
 
 
 def _stamp(path: Path) -> str:

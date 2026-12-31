@@ -17,6 +17,7 @@ from enum import StrEnum
 from typing import TYPE_CHECKING, Any
 
 from src.core.const import WORKING_ORDER_STATUSES
+from src.core.drift import DRIFT_PAUSE
 from src.core.file_lock import is_locked
 
 
@@ -30,6 +31,8 @@ if TYPE_CHECKING:
 __all__: list[str] = [
     "AccountSnapshot",
     "AccountState",
+    "DriftPrompt",
+    "DriftStored",
     "EquityRecord",
     "FileFacts",
     "Holdings",
@@ -42,6 +45,7 @@ __all__: list[str] = [
     "backtest_run_status",
     "file_facts",
     "read_account",
+    "read_drift",
     "read_holdings",
 ]
 
@@ -156,6 +160,31 @@ class Holdings:
     halted_on: date | None
     """The day on which the daily loss limit was reached last."""
     problems: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class DriftPrompt:
+    """A prompt of the drift check that waits for an answer."""
+
+    prompt_id: int
+    strategy_name: str
+    session_date: date
+    level: int
+    reason: str
+    done: str | None
+    """What Atlas did by itself."""
+    paused_by_check: bool
+    """The drift check has paused the strategy, so keeping it means trading it again."""
+
+
+@dataclass(frozen=True)
+class DriftStored:
+    """What the drift check saved in the database of an account."""
+
+    prompts: tuple[DriftPrompt, ...]
+    halved: frozenset[str]
+    """Strategies whose new positions get less than their full size."""
+    problem: str | None
 
 
 @dataclass(frozen=True)
@@ -306,6 +335,48 @@ def read_holdings(account: Account) -> Holdings:
         halted_on=session[0][1] if session else None,
         problems=tuple(dict.fromkeys(problems)),
     )
+
+
+def read_drift(account: Account) -> DriftStored:
+    """Open prompts, the more urgent first, and who has half size.
+
+    A database from before the drift check has neither, which is no problem.
+    """
+    path = account.state_db
+    try:
+        prompts = tuple(
+            DriftPrompt(
+                prompt_id=int(str(number)),
+                strategy_name=str(name),
+                session_date=date.fromisoformat(str(day)),
+                level=int(str(level)),
+                reason=str(reason),
+                done=None if done is None else str(done),
+                paused_by_check=state == "paused" and str(why or "").startswith(DRIFT_PAUSE),
+            )
+            for number, name, day, level, reason, done, state, why in _all_rows(
+                path,
+                "drift_prompts",
+                "SELECT p.id, p.strategy_name, p.session_date, p.level, p.reason, p.done, s.current_state, "
+                "s.transition_reason FROM drift_prompts p LEFT JOIN strategy_state s "
+                "ON s.strategy_name = p.strategy_name WHERE p.answer IS NULL ORDER BY p.level DESC, p.id",
+                (),
+            )
+        )
+        halved = frozenset(
+            str(name)
+            for name, factor in _all_rows(
+                path,
+                "size_changes",
+                "SELECT strategy_name, factor FROM size_changes "
+                "WHERE id IN (SELECT MAX(id) FROM size_changes GROUP BY strategy_name)",
+                (),
+            )
+            if float(str(factor)) < 1
+        )
+    except (sqlite3.Error, OSError, ValueError, TypeError) as exc:
+        return DriftStored((), frozenset(), _problem(path, exc))
+    return DriftStored(prompts, halved, None)
 
 
 def backtest_run_status(stored: str, job: str | None) -> str:

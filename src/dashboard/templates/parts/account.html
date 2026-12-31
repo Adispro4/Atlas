@@ -108,6 +108,8 @@
     </div>
     {% if entry.reason and entry.state != "active" %}<p class="muted">{{ entry.reason }}{% if entry.since %}, {{ entry.since | local_time }}{% endif %}</p>{% endif %}
     {% if entry.times_stopped %}<p class="muted">Stopped after errors: {{ entry.times_stopped }} so far.</p>{% endif %}
+    {% if entry.drift_rule %}<p class="muted">{{ entry.drift_rule }}</p>{% endif %}
+    {% if entry.half_size %}<p>New positions have half their size.</p>{% endif %}
     {% for note in entry.notes %}<p>{{ note }}</p>{% endfor %}
     {% if entry.no_entries %}{% call ui.notice() %}<p>It opens no positions: {{ entry.no_entries }}</p>{% endcall %}{% endif %}
     {% if entry.release %}

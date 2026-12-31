@@ -256,11 +256,8 @@ def system_config(tmp_path: Path) -> SystemConfig:
             "budget_violation_disable_threshold": 3,
         },
         "drift": {
-            "rolling_window_days": 30,
-            "evaluation_frequency": "end_of_session",
-            "sigma_warn": 1.5,
-            "sigma_pause": 2.0,
-            "sigma_flatten": 3.0,
+            "look_share": 0.2,
+            "act_share": 0.01,
         },
         "logging": {
             "level": "INFO",

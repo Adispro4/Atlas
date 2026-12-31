@@ -33,6 +33,7 @@ from src.backtest.step_base import (
     stored_bars,
     tested_runs,
     unseen_days,
+    unseen_days_of_check,
 )
 from src.backtest.strategy_runs import RunEvent, holding_curve, stored_rates
 from src.backtest.tries import Tries, Try, run_try
@@ -541,7 +542,7 @@ def correlation(
     def work(store: ResearchStore, step_id: str, candidate: Candidate, source: _Source) -> dict[str, Any] | None:
         assert source.check is not None
         assert source.check.result is not None
-        mine = _unseen_returns(config, store, source.check)
+        mine = unseen_days_of_check(config, store, source.check).by_day
         score = source.check.result["score"]
         family = set(store.family(candidate.name))
         newest: list[ResearchStep] = []
@@ -568,7 +569,7 @@ def correlation(
             assert other.result is not None
             compared = compare_returns(
                 mine,
-                _unseen_returns(config, store, other),
+                unseen_days_of_check(config, store, other).by_day,
                 same_markets=_markets(config, source.run_id, candidate.name)
                 == _markets(config, other.run_id, other.strategy),
             )
@@ -595,14 +596,6 @@ def correlation(
         return {"score": score, "others": others}
 
     return _step("correlation", request, config, implementations, on_event, stop_requested, work, refuse=refuse)
-
-
-def _unseen_returns(config: SystemConfig, store: ResearchStore, check: ResearchStep) -> dict[date, float]:
-    assert check.source_step is not None
-    assert check.run_id is not None
-    assert check.result is not None
-    run = read_run(config, check.run_id, check.strategy)
-    return unseen_days(store, check.source_step, run, date.fromisoformat(check.result["unseen_from"])).by_day
 
 
 def _markets(config: SystemConfig, run_id: str, strategy: str) -> set[str]:

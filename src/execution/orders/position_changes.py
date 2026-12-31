@@ -11,7 +11,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import math
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from typing import TYPE_CHECKING, Any
@@ -118,10 +118,17 @@ class PositionChanger:
             if not await self._manager.wait_until_symbol_unlocked(*change.key):
                 return OrderResult(status="rejected", rejection_reason="symbol_locked_during_external_close_adjustment")
 
+            wanted = change.target
+            if change.exit_reason != "operator":  # who names the real size
+                scaled = self._manager.sizes.scaled(*change.key, self._held(change), wanted)
+                change = replace(change, target=scaled.target)
+                self._manager.sizes.remember(*change.key, scaled)
             cleared = await self._clear_working_entries(change)
             if cleared is not None:
                 return cleared
             held = self._held(change)
+            if held == change.target == _ZERO and wanted != _ZERO:
+                return _rejected(change, "half_size_is_less_than_one_share")
             if change.target == held:
                 logger.debug("No delta: strategy=%s symbol=%s qty=%s", *change.key, held, extra=_DOMAIN)
                 return OrderResult(status="no_delta")

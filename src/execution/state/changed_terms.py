@@ -66,6 +66,8 @@ async def pause_after_changes(
 
 
 def _terms(config: SystemConfig, name: str) -> dict[str, Any]:
-    return {"weight": config.capital.strategy_weights.get(name)} | {
-        limit: getattr(config.risk, limit) for limit in LIMITS
-    }
+    return (
+        {"weight": config.capital.strategy_weights.get(name)}
+        | config.drift.rule(name).model_dump()
+        | {limit: getattr(config.risk, limit) for limit in LIMITS}
+    )

@@ -7,7 +7,9 @@ check of ``live.py`` takes its limits from the same calculation.
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass
+from statistics import NormalDist
 from typing import TYPE_CHECKING
 
 import numpy as np
@@ -19,12 +21,13 @@ if TYPE_CHECKING:
     from numpy.typing import NDArray
 
 
-__all__: list[str] = ["BLOCK_DAYS", "LEAST_DAYS", "LikelyYear", "likely_year"]
+__all__: list[str] = ["BLOCK_DAYS", "LEAST_DAYS", "LikelyYear", "likely_year", "probability_above_zero"]
 
 BLOCK_DAYS = 20
 """About a month, which keeps a usual trade of a daily strategy in one piece."""
 LEAST_DAYS = 60
 """With fewer days, the drawn years would repeat a handful of blocks."""
+_LEAST_DAYS_OF_SCORE = 20
 _SESSIONS = 252
 _DRAWS = 10_000
 _DRAWS_AT_ONCE = 1_000
@@ -85,3 +88,24 @@ def likely_year(daily_returns: Sequence[float]) -> LikelyYear | None:
         falls.append(np.max(1 - curves / highest, axis=1))
         returns.append(curves[:, -1] - 1)
     return LikelyYear(returns=np.sort(np.concatenate(returns)), falls=np.sort(np.concatenate(falls)))
+
+
+def probability_above_zero(returns: NDArray[np.float64]) -> float | None:
+    """The probabilistic Sharpe ratio against 0: how sure it is that these daily returns come from a real gain.
+
+    By Bailey and López de Prado (2012): skew to the left and large single days
+    lower it. ``None`` with fewer than 20 days, or if they do not vary.
+    """
+    if len(returns) < _LEAST_DAYS_OF_SCORE or not np.isfinite(returns).all():
+        return None
+    deviations = returns - returns.mean()
+    spread = math.sqrt(float((deviations**2).mean()))
+    if spread < 1e-12:  # noqa: PLR2004 - it never traded, or every day was alike
+        return None
+    skew = float((deviations**3).mean()) / spread**3
+    kurtosis = float((deviations**4).mean()) / spread**4
+    sharpe = float(returns.mean()) / float(returns.std(ddof=1))
+    variance = 1 - skew * sharpe + (kurtosis - 1) / 4 * sharpe**2
+    if variance <= 0:
+        return None
+    return NormalDist().cdf(sharpe * math.sqrt(len(returns) - 1) / math.sqrt(variance))

@@ -1826,27 +1826,17 @@ class TestImportIsolation:
     def test_import_isolation_no_live_imports(self) -> None:
         """Importing correlation.py loads no src.live or src.notifications (NFR-5.1).
 
-        Note: ``src.dashboard.*`` modules may be present in ``sys.modules``
-        when other test files (e.g. ``test_position_routes.py``) are collected
-        in the same session.  This is a test-ordering artifact, not a real
-        import boundary violation — ``src.backtest.correlation`` does not
-        import ``src.dashboard``.  The ``lint-imports`` contract
-        ``backtest must not import gateway or execution`` (and the separate
-        ``dashboard must not import backtest``) enforces the architectural
-        boundary independently of this runtime check.
+        Looked at in a process of its own, because other tests of a session load these modules.
         """
+        import subprocess
         import sys
 
-        # Remove any cached modules to get clean state
-        corr_module = sys.modules.get("src.backtest.correlation")
-        assert corr_module is not None  # Already imported
-
-        # Check that no live/notifications modules are loaded as a side effect.
-        # Dashboard modules are excluded because they may be loaded by other
-        # tests in the same session (test-ordering artifact).
-        for mod_name in list(sys.modules.keys()):
-            if mod_name.startswith(("src.live.", "src.notifications.")):
-                pytest.fail(f"Unexpected module loaded: {mod_name}")
+        code = (
+            "import sys, src.backtest.correlation\n"
+            "print([name for name in sys.modules if name.startswith(('src.live', 'src.notifications'))])"
+        )
+        done = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=True)  # noqa: S603
+        assert done.stdout.splitlines()[-1] == "[]"
 
     def test_import_isolation_no_plotly_at_module_level(self) -> None:
         """Importing correlation.py loads no plotly at module level (NFR-5.3)."""

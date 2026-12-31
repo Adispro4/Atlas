@@ -9,17 +9,20 @@ it opens without asking anybody.
 
 from __future__ import annotations
 
+import logging
 import math
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from decimal import Decimal, InvalidOperation
 from functools import partial
 from typing import TYPE_CHECKING, Annotated
+from urllib.parse import quote
 
 from fastapi import APIRouter, Form, Request
 from starlette.exceptions import HTTPException
 from starlette.responses import JSONResponse, Response
 
 from src.core.const import NAME_MAX_LENGTH, NAME_PATTERN, ORPHAN_STRATEGY_NAME, SYMBOL_PATTERN
+from src.core.definitions import DefinitionStore
 from src.core.errors import ConfigurationError
 from src.core.releases import ReleaseStore
 from src.dashboard import formatting
@@ -34,7 +37,8 @@ from src.dashboard.account_view import (
 )
 from src.dashboard.actions import ActionRefused, request_info
 from src.dashboard.settings import check_account
-from src.dashboard.store import read_holdings
+from src.dashboard.step_words import READ_ERRORS, database_of
+from src.dashboard.store import read_drift, read_holdings
 
 
 if TYPE_CHECKING:
@@ -42,6 +46,7 @@ if TYPE_CHECKING:
 
     from starlette.responses import HTMLResponse
 
+    from src.core.drift import DriftAnswer
     from src.core.live_api import LiveState, StrategyStatus
     from src.dashboard.navigation import Page
     from src.dashboard.portfolio_file import PortfolioFile
@@ -56,7 +61,13 @@ PAGES: tuple[Page, ...] = ()
 
 router = APIRouter()
 
+logger = logging.getLogger(__name__)
+_DOMAIN: dict[str, str] = {"domain": "[SYSTEM.CORE]"}
+
 _STATUS = {"done": 200, "refused": 400, "failed": 500}
+_DRIFT_COMMANDS = ("drift-keep", "drift-pause", "drift-change")
+_MAX_NOTE = 2000
+"""As long as ``live.py`` takes a note."""
 
 
 def _dashboard(request: Request, mode: str) -> Dashboard:
@@ -134,6 +145,11 @@ class _Ask:
     """The most that can be closed, if the dialog asks for a number of shares."""
     tick: bool = False
     """The operator must confirm that the cause of the errors is solved."""
+    drift: bool = False
+    """The dialog asks what follows if the strategy falls further than its backtest makes likely."""
+    note: str | None = None
+    """The label of a note field, if the dialog has one."""
+    note_needed: bool = False
 
 
 def _problem(text: str) -> ActionRefused:
@@ -180,6 +196,43 @@ def _price(text: str) -> Decimal:
         msg = "The price cannot be below zero."
         raise _problem(msg)
     return price
+
+
+def _pause_fall(text: str) -> float | None:
+    """The optional fall in percent. ``None`` if the field was left empty."""
+    text = text.strip()
+    if not text:
+        return None
+    value = _decimal(text.removesuffix("%"), "The fall at which it pauses")
+    if not 0 < value < 100:  # noqa: PLR2004 - percent
+        msg = "The fall at which it pauses must be more than 0% and less than 100%."
+        raise _problem(msg)
+    return float(value)
+
+
+def _prompt_number(text: str) -> int:
+    if not (text.isascii() and text.isdigit() and len(text) < 16):  # noqa: PLR2004 - fits SQLite
+        msg = "That is not the number of a question."
+        raise _problem(msg)
+    return int(text)
+
+
+def _answer_of(text: str) -> DriftAnswer:
+    if text == "keep":
+        return "keep"
+    if text == "pause":
+        return "pause"
+    if text == "change":
+        return "change"
+    msg = "That is not an answer."
+    raise _problem(msg)
+
+
+def _note(text: str) -> str:
+    if len(text) > _MAX_NOTE:
+        msg = f"The note is too long. Use at most {_MAX_NOTE} characters."
+        raise _problem(msg)
+    return text
 
 
 def _quantity(text: str) -> float:
@@ -345,6 +398,48 @@ def _ask(dashboard: Dashboard, mode: str, command: str, fields: dict[str, str]) 
     raise HTTPException(404)
 
 
+def _ask_drift(dashboard: Dashboard, mode: str, command: str, fields: dict[str, str]) -> _Ask:
+    """The dialog that answers a prompt of the drift check."""
+    process = dashboard.trading[mode]
+    answer = _answer_of(command.removeprefix("drift-"))
+    real = ["This is the LIVE account. It trades real money."] if mode == "live" else []
+    name = _name(fields.get("name", ""))
+    number_of = _prompt_number(fields.get("prompt_id", ""))
+    found = read_drift(process.account)
+    prompt = next((p for p in found.prompts if p.prompt_id == number_of and p.strategy_name == name), None)
+    if prompt is None:
+        msg = f"This question about {name} is no longer open. Load the page again."
+        raise _problem(found.problem or msg)
+    _live(process)
+    values = {"name": name, "prompt_id": str(number_of), "answer": answer}
+    note, needed = "Note (optional)", False
+    if answer == "keep" and prompt.paused_by_check:
+        title, button = f"Trade {name} again", "Trade again"
+        lines = [f"{name} may open positions again at its next run. It is measured anew from then on."]
+        note, needed = "Why does it keep trading?", True
+    elif answer == "keep":
+        title, button = f"Keep {name} trading", "Keep trading"
+        lines = [f"{name} goes on as it is. Atlas asks again only if it gets worse, or once it has recovered."]
+        note, needed = "Why does it keep trading?", True
+    elif answer == "pause":
+        title, button = f"Pause {name}", "Pause"
+        lines = [
+            f"{name} opens nothing more. Its orders that would open a position are cancelled.",
+            "What it holds stays. Its stop-loss, target and closing rule go on.",
+        ]
+    else:
+        title, button = f"Change {name}", "Change"
+        lines = [
+            "Your answer is saved, and this page then links to the builder with a copy of the strategy.",
+            f"{name} stays paused."
+            if prompt.paused_by_check
+            else f"{name} goes on trading as it is until you pause it or start the new release.",
+        ]
+    url = f"/trading/{mode}/drift-answer"
+    target = f"result-drift-{mode}"
+    return _Ask(title, [*real, *lines], button, url, values, target, note=note, note_needed=needed)
+
+
 def _ask_add(dashboard: Dashboard, mode: str, fields: dict[str, str], ask: Callable[..., _Ask]) -> _Ask:
     process = dashboard.trading[mode]
     name = _name(fields.get("name", ""))
@@ -364,15 +459,16 @@ def _ask_add(dashboard: Dashboard, mode: str, fields: dict[str, str], ask: Calla
         else "It trades after the next restart. Press Apply afterwards.",
     ]
     values = {"name": name, "weight": fields.get("weight", ""), "stamp": fields.get("stamp", "")}
-    return ask(f"Add {name}", lines, "Add", values, "result-releases")
+    return replace(ask(f"Add {name}", lines, "Add", values, "result-releases"), drift=True)
 
 
 @router.get("/trading/{mode}/confirm/{command}")
 def confirm(request: Request, mode: str, command: str) -> HTMLResponse:
     """The dialog before a command."""
     dashboard = _dashboard(request, mode)
+    asking = _ask_drift if command in _DRIFT_COMMANDS else _ask
     try:
-        asked = _ask(dashboard, mode, command, dict(request.query_params))
+        asked = asking(dashboard, mode, command, dict(request.query_params))
     except ActionRefused as exc:
         return dashboard.render("parts/account_confirm.html", ask=None, title="Not possible", lines=[str(exc)])
     return dashboard.render("parts/account_confirm.html", ask=asked, title=asked.title, lines=asked.lines)
@@ -398,13 +494,20 @@ def _answer(
     function: Callable[[], str],
     *,
     confirmed: str,
+    link: Callable[[], tuple[str | None, str]] | None = None,
 ) -> Response:
-    """Run the action and say beside the button how it went."""
+    """Run the action and say beside the button how it went. *link* gives what to open after it succeeded."""
     outcome = dashboard.actions.run(
         request_info(request), action, target, details, function, confirmed=confirmed == "yes"
     )
+    address, words = link() if link is not None and outcome.status == "done" else (None, "")
     response = dashboard.render(
-        "parts/account_result.html", _STATUS[outcome.status], status=outcome.status, message=outcome.result
+        "parts/account_result.html",
+        _STATUS[outcome.status],
+        status=outcome.status,
+        message=outcome.result,
+        link=address,
+        link_words=words,
     )
     response.headers["HX-Trigger"] = "trading-changed"
     return response
@@ -523,14 +626,27 @@ def add(
     name: Annotated[str, Form()] = "",
     weight: Annotated[str, Form()] = "",
     stamp: Annotated[str, Form()] = "",
+    drift_action: Annotated[str, Form()] = "alert",
+    pause_at_fall_pct: Annotated[str, Form()] = "",
     confirmed: Annotated[str, Form()] = "",
 ) -> Response:
     dashboard = _dashboard(request, mode)
 
     def run(who: str) -> str:
-        return _file(dashboard, mode).add(_name(name), _weight(weight), stamp, who)
+        return _file(dashboard, mode).add(
+            _name(name),
+            _weight(weight),
+            stamp,
+            who,
+            drift_action=drift_action,
+            pause_at_fall_pct=_pause_fall(pause_at_fall_pct),
+        )
 
-    details: dict[str, object] = {"weight": weight}
+    details: dict[str, object] = {
+        "weight": weight,
+        "drift_action": drift_action,
+        "pause_at_fall_pct": pause_at_fall_pct,
+    }
     return _answer(
         request,
         dashboard,
@@ -540,6 +656,55 @@ def add(
         partial(run, request_info(request).who),
         confirmed=confirmed,
     )
+
+
+@router.post("/trading/{mode}/drift-answer")
+def answer_drift(
+    request: Request,
+    mode: str,
+    name: Annotated[str, Form()] = "",
+    prompt_id: Annotated[str, Form()] = "",
+    answer: Annotated[str, Form()] = "",
+    note: Annotated[str, Form()] = "",
+    confirmed: Annotated[str, Form()] = "",
+) -> Response:
+    """Pass the operator's decision on to ``live.py``, which saves it and acts on it."""
+    dashboard = _dashboard(request, mode)
+
+    def run() -> str:
+        client = dashboard.trading[mode].client
+        return client.answer_drift(_name(name), _prompt_number(prompt_id), _answer_of(answer), _note(note))
+
+    link = partial(_copy_link, dashboard, mode, name) if answer == "change" else None
+    details: dict[str, object] = {"prompt_id": prompt_id, "answer": answer, "note": note[:_MAX_NOTE]}
+    return _answer(
+        request,
+        dashboard,
+        "trading.drift_answer",
+        f"{mode} {name}",
+        details,
+        run,
+        confirmed=confirmed,
+        link=link,
+    )
+
+
+def _copy_link(dashboard: Dashboard, mode: str, name: str) -> tuple[str | None, str]:
+    """The builder with a copy of the strategy behind the release *name*, or why there is none."""
+    release, why = release_of(ReleaseStore(dashboard.trading[mode].account.releases_db), name)
+    if release is None:
+        return None, f"No copy can be opened. {why}"
+    try:
+        built = DefinitionStore(database_of(dashboard)).get(release.strategy)
+    except READ_ERRORS as exc:
+        logger.warning("The strategy %s cannot be read: %s", release.strategy, exc, extra=_DOMAIN)
+        return None, "No copy can be opened, because the research database cannot be read."
+    if built is None:
+        return None, (
+            f"{release.strategy} has no version in the builder, for example because it is written as code. "
+            "Change its file, then test and promote it again."
+        )
+    return f"/strategies/new?copy={quote(release.strategy, safe='')}", f"Open a copy of {release.strategy}"
 
 
 @router.post("/trading/{mode}/take-out")

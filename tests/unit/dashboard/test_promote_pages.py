@@ -67,6 +67,7 @@ def preview(**values: Any) -> dict[str, Any]:
         "replaces": None,
         "holds": None,
         "in_portfolio": {"listed": False, "weight": None},
+        "drift": None,
     } | values
 
 

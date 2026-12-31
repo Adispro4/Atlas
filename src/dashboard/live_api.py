@@ -18,6 +18,7 @@ from pydantic import BaseModel, Field
 
 from src.core.const import NAME_MAX_LENGTH, NAME_PATTERN
 from src.core.const import SYMBOL_PATTERN as _SYMBOL_PATTERN
+from src.core.drift import DriftAnswer
 from src.core.live_api import TOKEN_HEADER, CommandAnswer, CommandRefusedError, LiveState, UnknownStrategyError
 
 
@@ -62,6 +63,14 @@ class PriceRequestBody(BaseModel):
     """JSON body for the price endpoint."""
 
     price: Decimal = Field(ge=0, description="The price from the IBKR statement. Zero for shares from a split")
+
+
+class DriftAnswerBody(BaseModel):
+    """JSON body for the answer to a prompt of the drift check."""
+
+    prompt_id: int
+    answer: DriftAnswer
+    note: str = Field(default="", max_length=2000)
 
 
 class PositionCommandResponse(BaseModel):
@@ -120,6 +129,12 @@ def create_live_api(command_handler: PositionCommandHandler, control: OperatorCo
         """Stop running a strategy that holds nothing."""
         _check_name(name)
         return CommandAnswer(message=await control.remove(name))
+
+    @app.post("/api/strategy/{name}/drift-answer")
+    async def answer_drift(name: str, body: DriftAnswerBody) -> CommandAnswer:
+        """Save and carry out what the operator decided after a prompt of the drift check."""
+        _check_name(name)
+        return CommandAnswer(message=await control.answer_drift(name, body.prompt_id, body.answer, body.note))
 
     @app.post("/api/trades/{trade_id}/price")
     async def enter_price(trade_id: int, body: PriceRequestBody) -> CommandAnswer:

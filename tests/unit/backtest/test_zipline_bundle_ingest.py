@@ -2639,9 +2639,18 @@ class TestImportIsolation:
                     )
 
     def test_import_isolation_no_src_notifications_modules(self) -> None:
-        """No src.notifications modules imported transitively."""
-        notif_modules = [key for key in sys.modules if key.startswith("src.notifications")]
-        assert notif_modules == [], f"src.notifications modules should not be loaded: {notif_modules}"
+        """No src.notifications modules imported transitively.
+
+        Looked at in a process of its own, because other tests of a session load these modules.
+        """
+        import subprocess
+
+        code = (
+            "import sys, src.backtest.zipline_bundle_ingest\n"
+            "print([name for name in sys.modules if name.startswith('src.notifications')])"
+        )
+        done = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=True)  # noqa: S603
+        assert done.stdout.splitlines()[-1] == "[]"
 
     def test_import_isolation_no_zipline_modules(self) -> None:
         """Reimporting the module must not introduce new zipline modules.

@@ -38,6 +38,7 @@ from src.core.errors import PrecisionError, StateTransitionError
 from src.core.events import ErrorEvent, ExecDetailsEvent, OrderStatusEvent
 from src.core.order_rules import US_STEPS, brackets_fit, derived_entry_price, to_tick, whole_shares
 from src.core.precision import to_execution_decimal
+from src.execution.orders.sizes import PositionSizes
 
 
 if TYPE_CHECKING:
@@ -432,14 +433,30 @@ class VirtualLedger:
                 continue
             rate = self._rates_now(symbol)[view]
             price = position.avg_entry_price + position.unrealized_pnl / position.quantity
-            sign = 1 if position.quantity > _ZERO else -1
-            for lot in self._fill_lots[strategy_name][symbol]:
-                unrealized += split_profit(sign * lot.remaining, lot.price, price, lot.rates[view], rate)
+            unrealized += self._open_profit(position, price, view)
             value = position.quantity * price * rate
             market_value += value
             exposure += abs(value)
             count += 1
         return Valuation(realized, unrealized, market_value, exposure, count)
+
+    def open_profit(self, strategy_name: str, view: str, prices: Mapping[str, Decimal]) -> dict[str, Decimal]:
+        """What each open position of a strategy has won or lost in *view* at *prices* and today's rates.
+
+        Raises ``KeyError`` if the price of one is missing.
+        """
+        return {
+            symbol: self._open_profit(position, prices[symbol], view).total
+            for symbol, position in self._positions.get(strategy_name, {}).items()
+            if position.quantity != _ZERO
+        }
+
+    def _open_profit(self, position: VirtualPosition, price: Decimal, view: str) -> Profit:
+        sign, rate = 1 if position.quantity > _ZERO else -1, self._rates_now(position.symbol)[view]
+        lots = self._fill_lots[position.strategy_name][position.symbol]
+        return sum(
+            (split_profit(sign * lot.remaining, lot.price, price, lot.rates[view], rate) for lot in lots), NO_PROFIT
+        )
 
     def valuations(self, view: str) -> dict[str, Valuation]:
         """``valuation()`` of every strategy that has, or had, a position."""
@@ -802,11 +819,12 @@ class AuditedOrder:
     timeframe: str
     exit_reason: str | None = None
     release_id: str | None = None
+    created_at: str = ""
 
 
 _AUDITED_ORDER_QUERY: str = (
     "SELECT order_id, perm_id, strategy_name, symbol, action, quantity, filled_qty, status, "
-    "parent_id, limit_price, aux_price, order_type, timeframe, exit_reason, release_id FROM order_audit "
+    "parent_id, limit_price, aux_price, order_type, timeframe, exit_reason, release_id, created_at FROM order_audit "
 )
 
 # ── ExecutionManager ──────────────────────────────────────────────────────────
@@ -872,6 +890,7 @@ class ExecutionManager:
         trading_hours: TradingHours | None = None,
         release_ids: Mapping[str, str] | None = None,
         price_rules: PriceRules | None = None,
+        sizes: PositionSizes | None = None,
     ) -> None:
         from src.execution.orders.position_changes import PositionChanger
 
@@ -933,6 +952,8 @@ class ExecutionManager:
         # Cached audit DB connection (B-031) — lazy-initialized on first call
         self._audit_conn: sqlite3.Connection | None = None
 
+        self.sizes = sizes if sizes is not None else PositionSizes()
+        """The share of the full size that each strategy and position has."""
         self._changer = PositionChanger(self, price_provider)
         self._price_provider = price_provider
         self._release_ids = release_ids or {}

@@ -186,6 +186,13 @@ Without a connection to TWS, steps 2 and 3 are skipped, so nothing is liquidated
 - A reversal closes first. The other side opens only after the close has filled, and passes every gate.
 - After the kill switch fires, an exit under way stops at once and leaves the position to the liquidation.
 
+### Drift Check (`src/execution/orchestration/drift_check.py`)
+- Runs after each close, and once more before a morning run if the last session is missing. It places no orders and closes nothing.
+- It may only halve new positions and pause a strategy, and only with `drift_action: automatic` in the portfolio file. Otherwise it asks.
+- Half size is applied in `PositionChanger` alone, before the risk gate. A position keeps its share until it is closed (`orders/sizes.py`). Strategies are told the full size as their position. Never halve anywhere else, or it is halved twice.
+- A fault in the check never stops trading: it is logged, and reported as `limits_unchecked`.
+- Its pause has a reason that begins with `DRIFT_PAUSE`. Resuming after it starts the measuring anew.
+
 ### Bracket Exemption — Universe/Factor Strategies (Phase 8)
 - Orders submitted by `BaseUniverseStrategy` execution path are EXEMPT from mandatory bracket attachment.
 - Universe strategies manage risk at the portfolio level (weight limits, sector caps, account drawdown) — not per-trade SL/TP.

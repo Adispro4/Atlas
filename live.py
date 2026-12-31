@@ -338,7 +338,7 @@ async def _run_gateway(config: SystemConfig, config_path: Path, notifier: Notifi
     from src.execution.orchestration.capital import CapitalAllocator
     from src.execution.orchestration.daily_runner import DailyRunner
     from src.execution.orchestration.dispatcher import StrategyDispatcher
-    from src.execution.orchestration.drift import DriftMonitor
+    from src.execution.orchestration.drift_check import DriftCheck
     from src.execution.orchestration.instruments import InstrumentFinder
     from src.execution.orchestration.release_loader import load_releases
     from src.execution.orchestration.run_window import hold_run_windows
@@ -357,10 +357,12 @@ async def _run_gateway(config: SystemConfig, config_path: Path, notifier: Notifi
         RiskGate,
         TickBasedEquityProvider,
     )
+    from src.execution.orders.sizes import PositionSizes
     from src.execution.orders.trading_hours import TradingHours
     from src.execution.shutdown import ShutdownManager
     from src.execution.state.changed_terms import pause_after_changes
     from src.execution.state.connection import ConnectionWatch
+    from src.execution.state.drift_records import DriftRecords
     from src.execution.state.history import EquityRecorder, TradingTerms, report_failure
     from src.execution.state.outside_changes import OutsideChanges
     from src.execution.state.rate_history import complete_trades
@@ -515,7 +517,9 @@ async def _run_gateway(config: SystemConfig, config_path: Path, notifier: Notifi
             # PositionMonitor via constructor injection (contracts.md §1).
             symbol_adjustment_locks: dict[str, asyncio.Event] = {}
 
+            sizes = PositionSizes(DriftRecords(state_persistence.get_connection()))
             execution_manager = ExecutionManager(
+                sizes=sizes,
                 context=context,
                 gateway=gateway,
                 kill_switch_event=kill_switch_event,
@@ -675,6 +679,19 @@ async def _run_gateway(config: SystemConfig, config_path: Path, notifier: Notifi
                     learn_symbol=learn_symbol,
                 )
 
+            drift_check = DriftCheck(
+                config=config,
+                releases=releases,
+                schedules=schedules,
+                state=state_persistence,
+                execution_manager=execution_manager,
+                allocator=capital_allocator,
+                equity_provider=equity_provider,
+                requests=requests,
+                notifier=context.notifier,
+            )
+            await drift_check.prepare()
+
             # ── Feature 8.2: Universe Rebalance Scheduler + EOD Refresh ──
             turns = MorningTurns(releases.trading, config)
             universe_schedulers = [
@@ -696,6 +713,7 @@ async def _run_gateway(config: SystemConfig, config_path: Path, notifier: Notifi
                     releases=releases.trading,
                     notifier=context.notifier,
                     turns=turns,
+                    drift=drift_check,
                 )
                 for schedule in schedules.values()
             ]
@@ -719,6 +737,8 @@ async def _run_gateway(config: SystemConfig, config_path: Path, notifier: Notifi
                 checker=bar_checker,
                 notifier=context.notifier,
                 turns=turns,
+                sizes=sizes,
+                drift=drift_check,
             )
             dispatcher = StrategyDispatcher(
                 daily_runner=daily_runner,
@@ -735,18 +755,6 @@ async def _run_gateway(config: SystemConfig, config_path: Path, notifier: Notifi
                 notifier=context.notifier,
             )
             await releases.alert(context.notifier)
-
-            # ── Feature 5.3: Drift Monitor ──────────────────────────
-            drift_monitor = DriftMonitor(  # noqa: F841 — local ref for end-of-session evaluation
-                context=context,
-                state_persistence=state_persistence,
-                execution_manager=execution_manager,
-                capital_allocator=capital_allocator,
-                dispatcher=dispatcher,
-                notifier=context.notifier,
-            )
-            # drift_monitor is NOT a background task — it is a local reference
-            # available for end-of-session evaluation by the StrategyDispatcher.
 
             # ── Feature 5.5: ShutdownManager creation ────────────────
             process_start_time = time.monotonic()
@@ -839,6 +847,7 @@ async def _run_gateway(config: SystemConfig, config_path: Path, notifier: Notifi
                         tg.create_task(universe_scheduler.run(shutdown_event))
                     eod_task = tg.create_task(eod_refresh_task.run(shutdown_event))  # noqa: F841
                     tg.create_task(rates.run(shutdown_event, kill_switch_event))
+                    tg.create_task(drift_check.run(shutdown_event, kill_switch_event))
                     tg.create_task(hold_run_windows(config, releases.markets, shutdown_event, kill_switch_event))
 
                     if context.notifier is not None:

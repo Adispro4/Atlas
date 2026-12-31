@@ -386,4 +386,5 @@ discovered → validated → backtested → promoted → active → paused → d
 - Signals, orders and trades carry the `release_id`.
 - All symbols of a release, extra ones included, belong to one market. An account trades only one symbol of a `group`, across all releases in use.
 - The `execution.listings` entries of a release's symbols are among its tested settings, so a change needs `recheck` or a new promotion.
+- A release holds in `expected` what the drift check compares with: the returns of its unseen days, its usual number of closings and the assumed slippage. A release without it trades and is not measured.
 - NEVER add a way to trade a strategy without a release, for tests either. Tests make releases in their own temporary database.

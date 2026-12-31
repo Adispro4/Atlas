@@ -46,6 +46,7 @@ if TYPE_CHECKING:
     from src.core.config import SystemConfig
     from src.core.currency import ExchangeRates
     from src.core.releases import TestedForm
+    from src.core.research_store import ResearchStep
 
 
 __all__: list[str] = [
@@ -68,6 +69,7 @@ __all__: list[str] = [
     "tested_in",
     "tested_runs",
     "unseen_days",
+    "unseen_days_of_check",
 ]
 
 logger = logging.getLogger(__name__)
@@ -479,3 +481,12 @@ def unseen_days(store: ResearchStore, walk_forward: str, run: SavedRun, unseen_f
         msg = f"the walk-forward has days from {unseen_from} on. Run it again"
         raise StrategyBacktestError(msg)
     return UnseenDays(tested, kept_aside)
+
+
+def unseen_days_of_check(config: SystemConfig, store: ResearchStore, check: ResearchStep) -> UnseenDays:
+    """``unseen_days()`` of a finished check, with the run that the check made."""
+    assert check.source_step is not None
+    assert check.run_id is not None
+    assert check.result is not None
+    run = read_run(config, check.run_id, check.strategy)
+    return unseen_days(store, check.source_step, run, date.fromisoformat(check.result["unseen_from"]))

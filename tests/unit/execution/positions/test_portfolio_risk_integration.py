@@ -406,8 +406,8 @@ class TestStatePersistenceEventTypes:
     def test_portfolio_risk_truncation_in_valid_types(self) -> None:
         assert "portfolio_risk_truncation" in StatePersistence._VALID_EVENT_TYPES
 
-    def test_valid_event_types_has_12_entries(self) -> None:
-        assert len(StatePersistence._VALID_EVENT_TYPES) == 12
+    def test_valid_event_types_has_11_entries(self) -> None:
+        assert len(StatePersistence._VALID_EVENT_TYPES) == 11
 
 
 # ── Config Orphan Warning Tests ──────────────────────────────────────────────
@@ -462,10 +462,10 @@ class TestPackageExports:
 
         assert PortfolioViolation is not None
 
-    def test_all_has_43_entries(self) -> None:
+    def test_all_has_37_entries(self) -> None:
         import src.execution as ex
 
-        assert len(ex.__all__) == 43
+        assert len(ex.__all__) == 37
 
 
 class TestDispatchCheckUnknownName:

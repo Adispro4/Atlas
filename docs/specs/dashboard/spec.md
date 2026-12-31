@@ -653,6 +653,40 @@ A step that is finished already for exactly this form, with today's costs and fr
 - Found by the tests: `live.py` stayed alive after the kill switch if the dashboard had used its API, because a worker thread of the server waited. It held the lock of the log, so the next start would have failed. The token check no longer uses such a thread, and a test checks that the process ends.
 - Tried with the simulated broker and a stand-in for Telegram: summaries of a day with a trade, a refused order, a lost connection, and the kill switch with real processes. Not yet tried with Telegram itself, because that needs the operator's bot.
 
+**Design of the drift check (task 19a).**
+
+*What a release brings.* `promote` stores with it, in a new column `expected` of `strategy_releases`: the daily returns of the unseen days, the lowest and highest number of closings in any 63 sessions of its backtest, and the slippage that the backtest assumed. A closing is a day on which a symbol was sold back, wholly or in part, because that can be counted alike in both. The two limits are not stored but drawn from the returns at each start (`likely_year()`), so that the settings `drift.look_share` (0.20) and `drift.act_share` (0.01) can change. A release without `expected`, or with fewer than 60 days, is shown as "not measured" with the advice to promote it again.
+
+*Measuring* (`src/execution/orchestration/drift_check.py`, arithmetic in `src/core/drift.py`). About 20 minutes after each close (5 minutes after the daily bar is final), for the strategies of that market: the profit of each symbol since the last check (taken and open, with commissions and exchange rates, at IBKR's daily close), divided by the capital that the strategy had at the last check. The returns are strung together from the start of the release. The fall is the distance to the highest point of the last 365 days. If Atlas was off, the next check covers all days since the last one in one step.
+
+- One task for each market does it, first at the start and then after each close, and tries again if IBKR has no price. The morning run of a strategy asks for it once more if the last session is missing. If it fails then, an alert says so and the strategy runs, because a missing measurement must not keep a strategy from closing.
+- As if every position had its full size: a position that was opened at half size has its profit divided by its share of the full size.
+- The signs of R94. Closings: the last 63 sessions, only if the strategy could open positions on all of them. Slippage: at least 20 orders that filled at the open or by a stop, each against the open or the stop price, with a one-sided test at 95%. Score: every 91 days.
+
+*Prompts.* One prompt when a level is reached that has not been told yet. It is told again only after the strategy is back to "as expected" and has made up half of its deepest fall, because a fall that hovers at the limit would otherwise lead to a message every other day. An open prompt is replaced when the next level is reached, or by a new release. The answers go through the API of `live.py`, the only writer of its database: keep trading (with a note), pause, or change. "Change" opens a copy in the builder, and the strategy goes on trading as it is until it is paused or replaced.
+
+*Acting by itself.* `drift_action: alert | automatic` and `pause_at_fall_pct` (optional, only with `automatic`) stand beside the weight in the portfolio file and count as its terms (R31), so a change by hand pauses the strategy at the start.
+
+- Half size begins at the first limit and ends when the fall is below that limit and half of the deepest fall is made up.
+- The size is set in one place, `PositionChanger`, before the risk gate: a position that opens gets half of the wanted shares, rounded down, and keeps this share of every wanted size until it is closed. So a strategy at half size does the same as at full size, only smaller. Positions that are open already keep their size. When the half size ends, the next rebalance of a universe strategy fills its positions up, and other strategies get the full size with their next position.
+- Strategies are told the full size as their position. Otherwise a rule such as "keep what is held" would halve it again each day.
+- The pause has the reason "drift check". Resuming after it starts the measuring anew. A strategy that is paused already stays as it is.
+
+*Stored* in `live_state.sqlite` (version 7), because sizes and pauses depend on it: `drift_sessions` (one row for each check), `drift_prompts` with their answers, `size_changes` (each beginning and end of half size), `position_sizes` (the share of each open position) and `drift_orders` (cost of each fill). `DriftMonitor`, its settings and the table `drift_evaluations`, which nothing ever filled, are removed.
+
+*Pages.* The Overview shows open prompts with their answers. The Promote page shows both limits in percent and in the base currency. What is to follow is asked where the weight is given, when a release is added to an account, because both belong to the portfolio file. The Drift page (R102) comes with task 25.
+
+*Who builds what.* Opus: everything in `src/core/drift.py`, `src/execution/`, `live.py`, the database, and the API. Sonnet: the pages, `expected` at promotion, and tests.
+
+**As built in task 19a:**
+
+- As designed. The old monitor and its tests are gone, because it was never connected and its calculation and its close step were wrong.
+- A prompt says the fall in percent and in money, since when, how rare it is, and what Atlas did. It is also made whenever the check pauses a strategy.
+- A fault in the check never reaches trading. If the check could not run before the morning run, the strategy trades and the alert `limits_unchecked` says so.
+- Releases made before this task have no `expected`. They trade, and are "not measured" until they are promoted again.
+- Tested with the simulated broker over whole days: a prompt and its three answers, half size and its end, the pause, a restart in between, and days on which Atlas was off. Not yet run against paper TWS.
+- Left open, in `docs/backlog.md`: a crash between the pause and the saving of its prompt, and "Change" for a strategy that was edited since its release.
+
 **Design of the comparison with holding (R80).** For the days of a result: the traded symbol bought with everything at the first open and held, or the symbols of a list in equal parts, in the currency of the switch, without costs, beside cash at `backtest.cash_rate_pct`. It is worked out from the stored prices by `src/backtest/holding.py` when a run is saved, and stored with it, so that a later change of prices does not alter it.
 
 - For each strategy: its traded symbols, not those that it only reads. For the whole portfolio: each strategy's weight in the holding of that strategy, and the rest as money without interest.
@@ -771,7 +805,7 @@ It is merged into `SystemConfig` at load, so the code behind it keeps reading `e
 - [x] 17. `[opus]` Promote page, recheck, start and stop of paper trading, kill switch button. R15 to R27, R33
 - [x] 18. `[opus]` Telegram in `live.py` and the 11 calls. R44, R47
 - [x] 19. `[sonnet]` Summaries and the alert for a dead process. R45, R46
-- [ ] 19a. `[opus]` Drift check in `live.py`, prompts and answers, and the automatic version. It is here so that it runs from the first paper trade. R73, R94, R101, R103
+- [x] 19a. `[opus]` Drift check in `live.py`, prompts and answers, and the automatic version. It is here so that it runs from the first paper trade. R73, R94, R101, R103
 - [ ] 20. `[opus]` End to end, then paper TWS. **A strategy goes from research to paper trading**
 
 **Stage 3: trading pages**

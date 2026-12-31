@@ -13,6 +13,24 @@
       <input id="command-quantity" type="number" name="quantity" min="0" max="{{ ask.quantity }}" step="any" required autofocus>
     </div>
     {% endif %}
+    {% if ask.drift %}
+    <fieldset class="choice">
+      <legend>If it falls further than its backtest makes likely</legend>
+      <label class="check"><input type="radio" name="drift_action" value="alert" checked> Only tell me</label>
+      <label class="check"><input type="radio" name="drift_action" value="automatic"> Also act by itself: new positions get half their size at the first limit, and it is paused at the second</label>
+    </fieldset>
+    <div class="field">
+      <label for="command-pause-fall">Pause it already at a fall of this many percent (optional)</label>
+      <input id="command-pause-fall" type="text" inputmode="decimal" name="pause_at_fall_pct" autocomplete="off">
+      <small>Counts only if it also acts by itself.</small>
+    </div>
+    {% endif %}
+    {% if ask.note %}
+    <div class="field">
+      <label for="command-note">{{ ask.note }}</label>
+      <textarea id="command-note" name="note" rows="3" maxlength="2000"{% if ask.note_needed %} required autofocus{% endif %}></textarea>
+    </div>
+    {% endif %}
     {% if ask.tick %}
     <label class="check"><input type="checkbox" name="cause_solved" value="yes" required> The cause is solved</label>
     {% endif %}
@@ -20,7 +38,7 @@
   </form>
   {% endif %}
   <div class="dialog-actions">
-    <form method="dialog"><button type="submit" class="button"{% if not (ask and ask.quantity) %} autofocus{% endif %}>{{ "Cancel" if ask else "Close" }}</button></form>
+    <form method="dialog"><button type="submit" class="button"{% if not (ask and (ask.quantity or ask.note_needed)) %} autofocus{% endif %}>{{ "Cancel" if ask else "Close" }}</button></form>
     {% if ask %}<button type="submit" class="button button-primary" form="account-command">{{ ask.button }}</button>{% endif %}
   </div>
 </dialog>

@@ -1,1 +1,1 @@
-<div class="notice notice-{{ "good" if status == "done" else "bad" }}"><p>{{ message }}</p></div>
+<div class="notice notice-{{ "good" if status == "done" else "bad" }}"><p>{{ message }}</p>{% if link %}<p><a href="{{ link }}">{{ link_words }}</a></p>{% elif link_words %}<p>{{ link_words }}</p>{% endif %}</div>

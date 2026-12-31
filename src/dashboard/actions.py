@@ -81,6 +81,7 @@ ACTIONS: dict[str, Action] = {
             "trading.kill_switch", "Cancel all orders and close all positions of an account.", needs_confirmation=True
         ),
         Action("trading.pause", "Let a strategy open nothing.", needs_confirmation=True),
+        Action("trading.drift_answer", "Answer a question of the drift check.", needs_confirmation=True),
         Action("trading.resume", "Let a strategy trade again.", needs_confirmation=True),
         Action("trading.close", "Close a position.", needs_confirmation=True),
         Action("trading.reduce", "Close a part of a position.", needs_confirmation=True),

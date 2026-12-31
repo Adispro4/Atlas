@@ -25,7 +25,7 @@ The dashboard plan replaces them by steps on the live rules (R84 to R86). Until 
 
 ## Tables that are never filled (found 29 December 2026)
 
-- [ ] `drift_evaluations` (`DriftMonitor` is never evaluated) and `signal_rankings` (`live.py` passes no ranker). Dashboard plan R92.
+- [ ] `signal_rankings` (`live.py` passes no ranker). Dashboard plan R92.
 
 - [ ] **`research.py update` can join bars from before and after a split.** It downloads new bars only. A large split shows as a jump in the backtest's findings, a small one not. Compare overlapping days with `scale_change()` (`src/core/bar_checks.py`), as the live scheduler does, and download the whole history again. T2.
 
@@ -35,7 +35,6 @@ Repaired for daily and weekly US stock and ETF strategies: `docs/specs/live-path
 
 Left out of that work:
 
-- [ ] **Position differences are handled in three ways**: at a start (only the first strategy with the symbol is corrected, trading goes on), after a reconnection (orders only) and every 30 seconds (shared by position, strategies paused). Dashboard plan R91.
 - [ ] **Isolations of universe strategies** are counted in memory only, so a restart sets the count to zero.
 - [ ] **Margin** (IBKR `ExcessLiquidity`, requirement RM-05) was never built. Dashboard plan task 23 shows it. A limit on it is needed before futures and short positions.
 
@@ -44,7 +43,6 @@ Left out of that work:
 - [ ] **Intraday strategies, deferred by Adam (29 December 2026).** They need a paid IBKR API data subscription, which Adam will arrange. Then: call `reqMarketDataType` in `live.py`, read delayed tick types on paper, route historical-wake replies per request, prefill warm-up bars in tick mode, and run the end-to-end tests for both dispatch modes. Until then they are refused at activation.
 - [ ] **A split before the open is not noticed until the bars of that day are there.** Orders on the morning of a split still use the old price and quantity, and the ledger, stop-loss and target of a held position stay on the old scale. Boot reconciliation finds the wrong quantity at the next start only. IBKR sends no notice of coming splits through the API that Atlas uses. T2.
 - [ ] **Limits per position, sector and turnover have no effect live.** `live.py` creates neither `PortfolioRiskPolicy` (`risk.portfolio`) nor `SignalRanker` (`ranking`), so these settings are read and ignored. The strategy backtest ignores them too, as it follows live. Connect both in live and in the backtest, or refuse a config that sets them. T2.
-- [ ] **Drift is never evaluated**, and `DriftMonitor._execute_flatten()` empties the ledger without sending an order. Do not connect it as it is. Dashboard plan R73 and R103 replace its calculation and its close step.
 - [ ] **Futures, options and forex** need a contract multiplier in the ledger before they can trade live. It has a currency, GBP or USD only.
 - [ ] **Built-in strategies cannot trade live.** `sma_crossover` and `rsi_mean_reversion` return a fixed 0 from `generate_signals()`.
 - [ ] **Commission of trades made in TWS is not booked.** Atlas takes over the quantity and price of a position that changed outside it, but not what IBKR charged. T3.
@@ -238,12 +236,12 @@ From running the live tests that place no orders on paper TWS: 47 of 65 passed.
 - [ ] `src/execution/__init__.py` / `__all__` scope — `CapitalReservationChecker` (Protocol class from risk.py) is exported from the package `__init__.py`. It is consumed only by `RiskGate.__init__` type hints and test assertions — no downstream module imports it from the package level. Per `architecture.md` §9 (R-03 clarification), package `__init__.py` re-exports names that downstream modules actually consume across package boundaries. This is a pre-existing observation from the Feature 4.4 review (T3 item, still open) and is not caused by Feature 5.2. Tracking here for cross-reference.
 
 
-## Feature 5.3 — Live Drift Monitor (2026-09-23)
+## Drift check (31 December 2026)
 
-### T3: Consider for Future
-
-- [ ] `src/execution/drift.py` / `_get_bars_per_year()` — Calls `_query_registry_metrics_json()` a second time (the first call happens in `load_baseline()` → `_fetch_oos_metrics()` → `_query_registry_metrics_json()`). This is a redundant SQLite read-only query per evaluation cycle. The fallback timeframe is hardcoded to `"5 mins"` rather than reading the strategy's actual `timeframe` property. **Consider**: Cache the parsed `metrics_json` dict (not just the `oos_metrics` sub-dict) in `load_baseline()` and read `bar_size` from the cache. Pass the strategy's actual timeframe as the fallback instead of the hardcoded default.
-- [ ] `tests/unit/execution/test_drift.py` — No test coverage for EC-7 (rolling window spanning a system-down gap where some trading days have no trades) or EC-8 (daily strategy evaluation timing with the 30-second grace period). These edge cases are specified in `requirements.md` but not exercised by any test. **Consider**: Add targeted tests — EC-7 with trade data that has a multi-day gap in the middle of the rolling window, EC-8 with a mock that verifies the 30-second sleep occurs before evaluation.
+- [ ] **A crash between the pause and the saving of its prompt** makes the next prompt not say that Atlas paused the strategy. It stays paused, and the pause has its reason. T3.
+- [ ] **"Change" copies the newest saved version of the strategy**, because a release does not store which version of the builder it came from. If it was edited since, the copy differs from what trades. T3.
+- [ ] **Slippage is counted only for fills of the session that is checked.** Fills of days on which Atlas was off are left out. T3.
+- [ ] **The nightly backtest (dashboard plan, task 25) must read `size_changes` and `position_sizes`**, or a strategy at half size looks like a deviation.
 
 
 ## Feature 5.4 — Kill Switch & Circuit Breakers (2026-09-23)

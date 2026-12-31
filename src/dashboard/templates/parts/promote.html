@@ -44,6 +44,29 @@
   </section>
   {% endif %}
 
+  {% if preview.kind %}
+  <section class="card">
+    <header class="card-head"><h2>When the drift check speaks up</h2></header>
+    {% if falls %}
+    <p>After each close, Atlas compares the strategy with its backtest. It tells you when the strategy has fallen this far from its highest point of the last year.</p>
+    <dl class="facts">
+      {% for row in falls.rows %}
+      <dt>{{ row.level }}</dt>
+      <dd>A fall of {{ row.fall }}{% if row.amount %}, which is about {{ row.amount }}{% endif %}. Of 100 strategies that still work, {{ row.often }} would fall this far in a year.</dd>
+      {% endfor %}
+    </dl>
+    {% if falls.problem %}
+    <p class="muted">The amounts are not known. {{ falls.problem }}</p>
+    {% else %}
+    <p class="muted">The amounts are for a weight of {{ falls.weight }} of the {{ falls.equity }} that the portfolio starts with.</p>
+    {% endif %}
+    <p class="muted">Counted from the {{ falls.days }} days of research that were not used to develop it. You choose what follows when you add it to paper trading.</p>
+    {% else %}
+    <p>Falls will not be judged, because there are fewer than 60 unseen days.</p>
+    {% endif %}
+  </section>
+  {% endif %}
+
   {% if facts and facts.period %}
   <section class="card">
     <header class="card-head"><h2>Its backtest</h2></header>

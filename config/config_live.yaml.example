@@ -91,13 +91,11 @@ strategy:
   budget_violation_warn_threshold: 1
   budget_violation_disable_threshold: 3
 
-# Live drift monitoring (DR-01 through DR-08)
+# Drift check: compares each strategy with its backtest after every close (DR-01 through DR-08).
+# What follows for a strategy stands with it in the portfolio file: drift_action, pause_at_fall_pct
 drift:
-  rolling_window_days: 30
-  evaluation_frequency: "end_of_session"      # "end_of_session" | "hourly"
-  sigma_warn: 1.5
-  sigma_pause: 2.0
-  sigma_flatten: 3.0
+  look_share: 0.20                            # First limit: the fall that 20 of 100 working strategies reach in a year
+  act_share: 0.01                             # Second limit: the same for 1 of 100
 
 # Structured logging configuration (LG-01 through LG-08)
 logging:
@@ -105,16 +103,10 @@ logging:
   retention_days: 90
   rotate_max_mb: 50
 
-# Alerting & notifications (NT-01 through NT-05)
+# Alerts by Telegram. The token of the bot and the chat ID stand in .env, as TELEGRAM_BOT_TOKEN and
+# TELEGRAM_CHAT_ID. Without them nothing is sent. "python live.py telegram" helps to set them up.
 notifications:
-  telegram_bot_token_env_var: "TELEGRAM_BOT_TOKEN"
-  telegram_chat_id: ""
-  critical_events:
-    - kill_switch_activation
-    - strategy_disabled
-    - tws_fatal_disconnect
-    - reconciliation_failure
-    - margin_breach
+  muted_events: []                            # such as [connection_back]. All names: src/core/alerts.py
 
 # Graceful shutdown (SD-01 through SD-05)
 shutdown:

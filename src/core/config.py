@@ -23,7 +23,7 @@ from src.core.const import RANKING_MAX_LOOKBACK, RANKING_VALID_LOOKBACK_KEYS, RA
 from src.core.contracts import EquityContract
 from src.core.errors import ConfigurationError
 from src.core.markets import LONDON, MARKETS, US, Market
-from src.core.portfolio import with_portfolio
+from src.core.portfolio import DriftRule, with_portfolio
 
 
 __all__: list[str] = [
@@ -40,7 +40,6 @@ __all__: list[str] = [
     "ListingConfig",
     "LoggingConfig",
     "NotificationsConfig",
-    "PerStrategyDriftOverride",
     "PipelineConfig",
     "PortfolioRiskConfig",
     "PortfolioRiskOverrideConfig",
@@ -416,131 +415,28 @@ class StrategyConfig(BaseModel):
         return self
 
 
-class PerStrategyDriftOverride(BaseModel):
-    """Per-strategy drift configuration overrides.
-
-    Each field is optional (``None`` means "inherit from global
-    ``DriftConfig``").  When a field is set, it takes precedence
-    over the corresponding global value for the named strategy.
-    """
-
-    model_config = {"frozen": True, "strict": True}
-
-    sigma_warn: float | None = None
-    sigma_pause: float | None = None
-    sigma_flatten: float | None = None
-    escalation_metrics: list[str] | None = None
-    tracked_metrics: list[str] | None = None
-    absolute_thresholds: dict[str, dict[str, float]] | None = None
-
-
 class DriftConfig(BaseModel):
-    """Live drift monitoring configuration.
-
-    Extended in Feature 5.3 with per-metric escalation, absolute
-    thresholds, per-strategy overrides, and intraday evaluation
-    scheduling.  The ``@model_validator`` enforces 7 cross-field
-    invariants at startup (fail-fast).
-    """
+    """When a strategy differs so much from its backtest that it needs a look (R73)."""
 
     model_config = {"frozen": True}
 
-    rolling_window_days: int = Field(default=30, ge=1)
-    evaluation_frequency: str = "end_of_session"
-    sigma_warn: float = Field(default=1.5, gt=0)
-    sigma_pause: float = Field(default=2.0, gt=0)
-    sigma_flatten: float = Field(default=3.0, gt=0)
-
-    # ── New fields (Feature 5.3, Req 10) ────────────────────────────
-    intraday_evaluation_interval_minutes: int = Field(default=0, ge=0, le=480)
-    escalation_metrics: list[str] = Field(default=["sharpe", "max_drawdown"])
-    tracked_metrics: list[str] = Field(
-        default=[
-            "sharpe",
-            "sortino",
-            "calmar",
-            "max_drawdown",
-            "win_rate",
-            "profit_factor",
-            "avg_return_per_trade",
-            "num_trades",
-            "slippage",
-        ]
-    )
-    absolute_thresholds: dict[str, dict[str, float]] = Field(default_factory=dict)
-    per_strategy_overrides: dict[str, PerStrategyDriftOverride] = Field(default_factory=dict)
-    slippage_scalar: Literal["mean", "median"] = "mean"
+    look_share: float = Field(default=0.20, gt=0, lt=1)
+    """The first limit is the fall that this share of working strategies reaches in a year."""
+    act_share: float = Field(default=0.01, gt=0, lt=1)
+    """The same for the second limit."""
+    strategies: dict[str, DriftRule] = Field(default_factory=dict)
+    """Comes from the portfolio file."""
 
     @model_validator(mode="after")
-    def _validate_drift_config(self) -> "DriftConfig":
-        """Enforce 7 cross-field invariants (fail-fast at startup).
-
-        1. Each ``tracked_metrics`` entry must be a recognised metric name.
-        2. ``escalation_metrics`` must be non-empty.
-        3. Each ``escalation_metrics`` entry must be in ``tracked_metrics``.
-        4. ``sigma_warn < sigma_pause < sigma_flatten``.
-        5. Each ``absolute_thresholds`` key must be in ``tracked_metrics``.
-        6. Per-strategy sigma ordering (resolved against global defaults).
-        7. Per-strategy ``escalation_metrics`` subset of resolved
-           ``tracked_metrics``.
-        """
-        valid_metric_names: set[str] = {
-            "sharpe",
-            "sortino",
-            "calmar",
-            "max_drawdown",
-            "win_rate",
-            "profit_factor",
-            "avg_return_per_trade",
-            "num_trades",
-            "slippage",
-        }
-
-        # (1) tracked_metrics: each must be a valid metric name
-        for m in self.tracked_metrics:
-            if m not in valid_metric_names:
-                raise ValueError(f"Invalid tracked metric: '{m}'")
-
-        # (2) escalation_metrics: must be non-empty
-        if not self.escalation_metrics:
-            raise ValueError("escalation_metrics must not be empty")
-
-        # (3) escalation_metrics: each must be in tracked_metrics
-        tracked_set = set(self.tracked_metrics)
-        for m in self.escalation_metrics:
-            if m not in tracked_set:
-                raise ValueError(f"escalation_metric '{m}' not in tracked_metrics")
-
-        # (4) sigma ordering: warn < pause < flatten
-        if not (self.sigma_warn < self.sigma_pause < self.sigma_flatten):
-            raise ValueError("sigma thresholds must be strictly ordered: warn < pause < flatten")
-
-        # (5) absolute_thresholds: keys must be in tracked_metrics
-        for m in self.absolute_thresholds:
-            if m not in tracked_set:
-                raise ValueError(f"absolute_threshold metric '{m}' not in tracked_metrics")
-
-        # (6-7) per_strategy_overrides: validate sigma ordering and
-        #        escalation_metrics subset
-        self._validate_per_strategy_overrides(tracked_set)
-
+    def _second_limit_is_rarer(self) -> "DriftConfig":
+        if self.act_share >= self.look_share:
+            msg = "drift.act_share must be less than drift.look_share"
+            raise ValueError(msg)
         return self
 
-    def _validate_per_strategy_overrides(self, tracked_set: set[str]) -> None:
-        """Validate per-strategy overrides against global config (rules 6-7)."""
-        for name, ovr in self.per_strategy_overrides.items():
-            w = ovr.sigma_warn if ovr.sigma_warn is not None else self.sigma_warn
-            p = ovr.sigma_pause if ovr.sigma_pause is not None else self.sigma_pause
-            f = ovr.sigma_flatten if ovr.sigma_flatten is not None else self.sigma_flatten
-            if not (w < p < f):
-                raise ValueError(f"per_strategy_override '{name}': sigma thresholds not strictly ordered")
-            if ovr.escalation_metrics is not None:
-                resolved_tracked = set(ovr.tracked_metrics) if ovr.tracked_metrics is not None else tracked_set
-                for em in ovr.escalation_metrics:
-                    if em not in resolved_tracked:
-                        raise ValueError(
-                            f"per_strategy_override '{name}': escalation metric '{em}' not in tracked_metrics"
-                        )
+    def rule(self, strategy: str) -> DriftRule:
+        """What follows for *strategy*."""
+        return self.strategies.get(strategy, DriftRule())
 
 
 class LoggingConfig(BaseModel):

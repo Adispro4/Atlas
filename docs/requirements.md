@@ -89,11 +89,8 @@ strategy:
   budget_violation_disable_threshold: 3
 
 drift:
-  rolling_window_days: 30
-  evaluation_frequency: "end_of_session"
-  sigma_warn: 1.5
-  sigma_pause: 2.0
-  sigma_flatten: 3.0
+  look_share: 0.20  # first limit: the fall that 20 of 100 working strategies reach in a year
+  act_share: 0.01   # second limit: the same for 1 of 100
 
 logging:
   level: "INFO"
@@ -305,14 +302,14 @@ Exception: CLI display functions in `src/cli/` and entry point pre-logging boots
 ### Drift Analysis (DR)
 | ID | Summary |
 |----|---------|
-| DR-01 | Dual-window tracking (30-day rolling + since-inception) |
-| DR-02 | Automated baseline retrieval from Strategy Registry DB |
-| DR-03 | Slippage aggregate tracking |
-| DR-04 | Multi-tier escalation (1.5σ→warn, 2.0σ→pause, 3.0σ→flatten) |
-| DR-05 | End-of-session evaluation frequency |
-| DR-06 | Drift events logged to risk_events table |
-| DR-07 | Dashboard integration |
-| DR-08 | `regime_context` placeholder field (nullable, future use) |
+| DR-01 | The daily returns of each strategy are strung together from the start of its release, and measured after each close. The fall is the distance to the highest point of the last 365 days |
+| DR-02 | What to expect comes from the release: the unseen days of its backtest, saved by `promote`. A release without them is shown as not measured |
+| DR-03 | Two limits, `drift.look_share` and `drift.act_share`: how many of 100 strategies that still work would fall this far in a year |
+| DR-04 | At each limit one prompt on the dashboard and one alert. The operator answers: keep trading, pause, or change |
+| DR-05 | Per strategy, `drift_action: automatic` in the portfolio file: new positions at half size from the first limit, a pause at the second or at `pause_at_fall_pct`. The default is `alert` |
+| DR-06 | Further signs, reported and never acted on: number of closings, slippage against the backtest |
+| DR-07 | The check closes nothing. A paused strategy keeps its stops, targets and closing rules |
+| DR-08 | A check that fails never stops trading, and is reported |
 
 ### Backtesting (BT, BF, RP)
 | ID | Summary |
@@ -421,17 +418,17 @@ Parquet Store → VectorbtAdapter (screening, IS/OOS, optimal params)
                     ↓ optimized_params.json (interim → migrates to Registry DB)
              → Zipline Bundle Ingest → Zipline Portfolio Engine (multi-strategy, shared capital)
                     ↓
-             → Strategy Registry DB (baseline metrics for drift monitor)
-                    ↓ (live activation)
-             → Live Drift Monitor (src/execution/orchestration/drift.py)
+             → Strategy Registry DB (runs and checks)
+                    ↓ (research.py promote)
+             → Release with its expected returns → drift check in live.py (src/execution/orchestration/drift_check.py)
 ```
 
 ### Locked Decisions
 - No Docker. Native host Python 3.12+ venv.
 - JSON param handoff interim (migrates to Registry DB later).
 - Single Parquet source for both Vectorbt and Zipline.
-- Drift monitor is live-side (`src/execution/orchestration/drift.py`), not research.
-- Registry DB is baseline source for drift comparison.
+- The drift check is live-side (`src/execution/orchestration/drift_check.py`, arithmetic in `src/core/drift.py`), not research.
+- Its baseline is stored in the release (`strategy_releases.expected`).
 
 ---
 

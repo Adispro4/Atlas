@@ -11,6 +11,7 @@ import pytest
 
 from src.core import releases
 from src.core.config import SystemConfig
+from src.core.drift import Expected
 from src.core.releases import (
     Release,
     ReleaseError,
@@ -307,3 +308,46 @@ def test_an_account_that_cannot_be_read_is_an_error(tmp_path: Path) -> None:
     audit.write_text("no database" * 100)
     with pytest.raises(ReleaseError, match="cannot be read"):
         what_is_open("trend", state, audit)
+
+
+# ── What the drift check compares with (R73) ─────────────────────────────
+
+
+EXPECTED = Expected(returns=[0.01, -0.01], closings=(1, 4), slippage_bps=5.0)
+
+
+def _sql(database: Path, statement: str) -> list[tuple[Any, ...]]:
+    connection = sqlite3.connect(database)
+    with connection:
+        rows = connection.execute(statement).fetchall()
+    connection.close()
+    return rows
+
+
+@pytest.mark.parametrize("expected", [EXPECTED, None], ids=["measured", "not measured"])
+def test_what_is_expected_is_stored_with_the_release(store: ReleaseStore, expected: Expected | None) -> None:
+    store.add(replace(release(), expected=expected))
+    assert store.get("trend").expected == expected
+
+
+def test_a_database_without_the_column_is_read_and_gets_it_with_the_next_release(
+    store: ReleaseStore, tmp_path: Path
+) -> None:
+    database = tmp_path / "registry.sqlite"
+    store.add(release("r1"))
+    _sql(database, "ALTER TABLE strategy_releases DROP COLUMN expected")
+
+    assert store.get("trend").expected is None
+    assert "expected" not in [row[1] for row in _sql(database, "PRAGMA table_info(strategy_releases)")], "only read"
+
+    store.add(replace(release("r2"), expected=EXPECTED))
+    assert store.get("trend").expected == EXPECTED
+    assert store.get_id("trend") is not None
+
+
+@pytest.mark.parametrize("text", ["not json", "[]", "{}", '{"returns": "x", "closings": null, "slippage_bps": 1}'])
+def test_a_release_with_damaged_expectations_is_refused(store: ReleaseStore, tmp_path: Path, text: str) -> None:
+    store.add(release())
+    _sql(tmp_path / "registry.sqlite", f"UPDATE strategy_releases SET expected = '{text}'")  # noqa: S608
+    with pytest.raises(ReleaseError, match="Promote the strategy again"):
+        store.get("trend")

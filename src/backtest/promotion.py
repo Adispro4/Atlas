@@ -9,8 +9,10 @@ from __future__ import annotations
 import json
 import secrets
 import sqlite3
+from collections import Counter
 from contextlib import closing
 from dataclasses import asdict, dataclass
+from datetime import date
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -24,9 +26,11 @@ from src.backtest.research_steps import (
     stress_shortcomings,
     unchanged_since_search,
 )
+from src.backtest.step_base import read_run, unseen_days_of_check
 from src.backtest.strategy_runs import repeat_run
 from src.core.const import NAME_MAX_LENGTH, NAME_PATTERN
 from src.core.definitions import BUILT_FILES
+from src.core.drift import Expected, expected_closings
 from src.core.errors import StrategyBacktestError
 from src.core.releases import (
     Release,
@@ -111,6 +115,8 @@ class Examined:
     stages: list[Stage]
     problems: list[str]
     """What the releases and the positions of the account stand against."""
+    expected: Expected | None
+    """What a release would bring for the drift check. ``None`` without a finished check of this form."""
 
 
 def check_stages(config: SystemConfig, run_id: str, strategy: str) -> list[Stage]:
@@ -138,7 +144,8 @@ def examine(config: SystemConfig, run_id: str, strategy: str, *, name: str | Non
             except ReleaseError as exc:
                 problems.append(str(exc))
     item = next(item for item in run.request["strategies"] if item["name"] == strategy)
-    return Examined(name=name, form=run.form, item=item, stages=stages, problems=problems)
+    expected = _expected(config, run, run.form)
+    return Examined(name=name, form=run.form, item=item, stages=stages, problems=problems, expected=expected)
 
 
 def promote(
@@ -184,6 +191,7 @@ def promote(
         combinations_tried=max(run.versions, item.get("combinations_tried", 1)),
         unseen_from=request.get("unseen_from"),
         note=note,
+        expected=_expected(config, run, run.form),
     )
     store.add(release)
     return store.get(name)
@@ -218,6 +226,39 @@ def retire(config: SystemConfig, name: str, reason: str) -> None:
         msg = f"{name} still has {_in_words(positions, orders)}. Close them first"
         raise ReleaseError(msg)
     store.retire(name, reason)
+
+
+def _expected(config: SystemConfig, run: _Run, form: TestedForm | None) -> Expected | None:
+    """What the drift check compares the release with (R73, R94).
+
+    ``None`` without a finished run and a finished check of exactly *form*. Raises ``ReleaseError``
+    if the saved figures of that check no longer give its unseen days.
+    """
+    if form is None or run.status != "finished":
+        return None
+    database = Path(config.storage.strategy_registry_db)
+    store = ResearchStore(database)
+    check = evidence(store, form).check
+    if check is None or check.result is None:
+        return None
+    try:
+        returns = unseen_days_of_check(config, store, check).returns
+    except StrategyBacktestError as exc:
+        msg = f"the days of check {check.step_id} that were not used to develop it cannot be read: {exc}"
+        raise ReleaseError(msg) from exc
+    days = [day for day, _ in read_run(config, run.run_id, form.strategy).equity]
+    # A closing is a day on which a symbol was sold back, however many trades that took. The saved days
+    # are those of the symbol's own market.
+    with closing(sqlite3.connect(database)) as connection:
+        closed = connection.execute(
+            "SELECT DISTINCT symbol, exit_day FROM backtest_trades WHERE run_id = ? AND strategy = ?",
+            (run.run_id, form.strategy),
+        ).fetchall()
+    return Expected(
+        returns=returns,
+        closings=expected_closings(days, Counter(date.fromisoformat(day) for _, day in closed)),
+        slippage_bps=float(config.backtest.default_slippage_bps),
+    )
 
 
 def _release_name(name: str | None, strategy: str) -> str:

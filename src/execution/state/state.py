@@ -42,8 +42,10 @@ from typing import TYPE_CHECKING, Any
 
 from src.core.alerts import alert
 from src.core.currency import VIEW_CURRENCIES, FillInViews, NewestRate, Profit
+from src.core.drift import DRIFT_PAUSE
 from src.core.errors import PrecisionError, StateCorruptionError, StateError, StateTransitionError
 from src.core.precision import to_execution_decimal
+from src.execution.state import drift_records
 from src.execution.state.history import HISTORY_DDLS, HistoryStore
 
 
@@ -209,33 +211,6 @@ CREATE TABLE IF NOT EXISTS strategy_transitions (
 )
 """
 
-_DDL_DRIFT_EVALUATIONS: str = """
-CREATE TABLE IF NOT EXISTS drift_evaluations (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    strategy_name TEXT NOT NULL,
-    evaluation_timestamp TEXT NOT NULL,
-    evaluation_type TEXT NOT NULL,
-    window_type TEXT NOT NULL,
-    metrics_json TEXT NOT NULL,
-    baseline_json TEXT NOT NULL,
-    sigma_json TEXT NOT NULL,
-    escalation_tier TEXT NOT NULL,
-    worst_metric TEXT NOT NULL,
-    worst_sigma REAL NOT NULL,
-    slippage_mean REAL,
-    slippage_median REAL,
-    slippage_p95 REAL,
-    slippage_max REAL,
-    slippage_count INTEGER NOT NULL DEFAULT 0,
-    regime_context TEXT
-)
-"""
-
-_DDL_DRIFT_EVALUATIONS_INDEX: str = """
-CREATE INDEX IF NOT EXISTS idx_drift_eval_strategy_ts
-    ON drift_evaluations (strategy_name, evaluation_timestamp)
-"""
-
 _DDL_SHUTDOWN_SNAPSHOTS: str = """
 CREATE TABLE IF NOT EXISTS shutdown_snapshots (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -261,7 +236,7 @@ _STATE_DB_DDLS: tuple[str, ...] = (
 
 # ── Schema versioning (C-26) ─────────────────────────────────────────────────
 
-CURRENT_SCHEMA_VERSION: int = 6
+CURRENT_SCHEMA_VERSION: int = 7
 """Current schema version for ``live_state.sqlite``.
 
 Version 1 represents the full schema including all tables, columns,
@@ -272,7 +247,8 @@ cycles, which nothing filled.  Version 4 adds currencies and exchange
 rates to positions and trades, and the results of each trade in every view
 currency.  Version 5 adds the weight and limits that each strategy last started
 with.  Version 6 marks trades whose price is only an estimate, and remembers which
-executions made outside Atlas are booked already.  Future features that modify the schema increment this and add a migration function to
+executions made outside Atlas are booked already.  Version 7 adds the drift check and the
+sizes that follow from it.  Future features that modify the schema increment this and add a migration function to
 ``_STATE_DB_MIGRATIONS``.
 """
 
@@ -394,6 +370,13 @@ def _migrate_v5_to_v6(conn: sqlite3.Connection) -> None:
     conn.execute("CREATE TABLE IF NOT EXISTS outside_executions (exec_id TEXT PRIMARY KEY, booked_at TEXT NOT NULL)")
 
 
+def _migrate_v6_to_v7(conn: sqlite3.Connection) -> None:
+    """Add the drift check, see ``drift_records.py``, and since when each strategy is to be measured."""
+    for ddl in drift_records.DDLS:
+        conn.execute(ddl)
+    _idempotent_add_column(conn, "strategy_state", "measuring_since", "TEXT")
+
+
 # Migration registry: version_number → migration function
 _STATE_DB_MIGRATIONS: dict[int, object] = {
     1: _migrate_v0_to_v1,
@@ -402,24 +385,24 @@ _STATE_DB_MIGRATIONS: dict[int, object] = {
     4: _migrate_v3_to_v4,
     5: _migrate_v4_to_v5,
     6: _migrate_v5_to_v6,
+    7: _migrate_v6_to_v7,
 }
 
 
 # ── Audit DB schema version (C-26) ──────────────────────────────────────────
 
-CURRENT_AUDIT_SCHEMA_VERSION: int = 4
+CURRENT_AUDIT_SCHEMA_VERSION: int = 5
 """Current schema version for ``audit.sqlite``.
 
 Version 2 adds the signal and equity history, version 3 the release, capital, equity
-and entry block to signals, version 4 currencies to all of them and the currency exposure.
+and entry block to signals, version 4 currencies to all of them and the currency exposure. Version 5 drops the table of
+an earlier drift monitor, which nothing filled.
 """
 
 
 def _migrate_audit_v0_to_v1(conn: sqlite3.Connection) -> None:
     """Bootstrap migration for audit.sqlite: create all tables."""
     conn.execute(_DDL_STRATEGY_TRANSITIONS)
-    conn.execute(_DDL_DRIFT_EVALUATIONS)
-    conn.execute(_DDL_DRIFT_EVALUATIONS_INDEX)
     conn.execute(_DDL_SHUTDOWN_SNAPSHOTS)
     # Create index on order_audit(rebalance_id) if the table exists
     table_check = conn.execute("SELECT name FROM sqlite_master WHERE type='table' AND name='order_audit'").fetchone()
@@ -472,11 +455,17 @@ def _migrate_audit_v3_to_v4(conn: sqlite3.Connection) -> None:
         conn.execute(f"DROP TABLE {table}_v3")
 
 
+def _migrate_audit_v4_to_v5(conn: sqlite3.Connection) -> None:
+    """Drop the table of the earlier drift monitor, which never ran."""
+    conn.execute("DROP TABLE IF EXISTS drift_evaluations")
+
+
 _AUDIT_DB_MIGRATIONS: dict[int, object] = {
     1: _migrate_audit_v0_to_v1,
     2: _migrate_audit_v1_to_v2,
     3: _migrate_audit_v2_to_v3,
     4: _migrate_audit_v3_to_v4,
+    5: _migrate_audit_v4_to_v5,
 }
 
 
@@ -637,6 +626,9 @@ def _resume(conn: sqlite3.Connection, strategy_name: str, *, cause_solved: bool)
         )
         raise StateTransitionError(msg)
     now = datetime.now(UTC).isoformat()
+    if (row[1] or "").startswith(DRIFT_PAUSE):
+        # Otherwise the same fall would pause it again at once.
+        conn.execute("UPDATE strategy_state SET measuring_since = ? WHERE strategy_name = ?", (now, strategy_name))
     conn.execute(
         "UPDATE strategy_state SET current_state = 'active', previous_state = current_state, "
         "transition_reason = ?, last_transition_at = ? WHERE strategy_name = ?",
@@ -2588,177 +2580,6 @@ class StatePersistence:
                 extra=_STRATEGY_DOMAIN,
             )
 
-    # ── Drift evaluation persistence (Layer 3, Feature 5.3) ──────────
-
-    def write_drift_evaluation(  # noqa: PLR0913 — keyword-only params mirror DDL columns
-        self,
-        *,
-        strategy_name: str,
-        evaluation_timestamp: str,
-        evaluation_type: str,
-        window_type: str,
-        metrics_json: str,
-        baseline_json: str,
-        sigma_json: str,
-        escalation_tier: str,
-        worst_metric: str,
-        worst_sigma: float,
-        slippage_mean: float | None,
-        slippage_median: float | None,
-        slippage_p95: float | None,
-        slippage_max: float | None,
-        slippage_count: int,
-        regime_context: str | None,
-    ) -> None:
-        """INSERT a drift evaluation record into ``drift_evaluations`` in audit.sqlite.
-
-        Best-effort — logs WARNING on ``sqlite3.Error``, does NOT raise.
-        Uses connection-per-write pattern (same as ``_write_audit_transition``).
-        """
-        if not self._audit_enabled or self._audit_db_path is None:
-            return
-        try:
-            audit_conn = sqlite3.connect(str(self._audit_db_path))
-            try:
-                audit_conn.execute(
-                    "INSERT INTO drift_evaluations "
-                    "(strategy_name, evaluation_timestamp, evaluation_type, window_type, "
-                    "metrics_json, baseline_json, sigma_json, escalation_tier, "
-                    "worst_metric, worst_sigma, slippage_mean, slippage_median, "
-                    "slippage_p95, slippage_max, slippage_count, regime_context) "
-                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                    (
-                        strategy_name,
-                        evaluation_timestamp,
-                        evaluation_type,
-                        window_type,
-                        metrics_json,
-                        baseline_json,
-                        sigma_json,
-                        escalation_tier,
-                        worst_metric,
-                        worst_sigma,
-                        slippage_mean,
-                        slippage_median,
-                        slippage_p95,
-                        slippage_max,
-                        slippage_count,
-                        regime_context,
-                    ),
-                )
-                audit_conn.commit()
-            finally:
-                audit_conn.close()
-        except (sqlite3.Error, OSError) as exc:
-            logger.warning(
-                "Failed to write drift evaluation for %s: %s",
-                strategy_name,
-                exc,
-                extra=_STRATEGY_DOMAIN,
-            )
-
-    def get_drift_evaluations(
-        self,
-        strategy_name: str,
-        limit: int = 100,
-        offset: int = 0,
-    ) -> list[dict[str, object]]:
-        """SELECT drift evaluation records ordered by ``evaluation_timestamp DESC``.
-
-        Returns a list of dicts (one per row).  Returns an empty list on
-        error or if audit is disabled.
-        """
-        if not self._audit_enabled or self._audit_db_path is None:
-            return []
-        try:
-            audit_conn = sqlite3.connect(str(self._audit_db_path))
-            audit_conn.row_factory = sqlite3.Row
-            try:
-                cursor = audit_conn.execute(
-                    "SELECT * FROM drift_evaluations "
-                    "WHERE strategy_name = ? "
-                    "ORDER BY evaluation_timestamp DESC "
-                    "LIMIT ? OFFSET ?",
-                    (strategy_name, limit, offset),
-                )
-                return [dict(row) for row in cursor.fetchall()]
-            finally:
-                audit_conn.close()
-        except (sqlite3.Error, OSError) as exc:
-            logger.warning(
-                "Failed to read drift evaluations for %s: %s",
-                strategy_name,
-                exc,
-                extra=_STRATEGY_DOMAIN,
-            )
-            return []
-
-    def get_last_evaluation_at(self, strategy_name: str) -> str | None:
-        """Return ``MAX(evaluation_timestamp)`` from ``drift_evaluations``.
-
-        Returns ``None`` if no rows exist for the strategy or on error.
-        """
-        if not self._audit_enabled or self._audit_db_path is None:
-            return None
-        try:
-            audit_conn = sqlite3.connect(str(self._audit_db_path))
-            try:
-                row = audit_conn.execute(
-                    "SELECT MAX(evaluation_timestamp) FROM drift_evaluations WHERE strategy_name = ?",
-                    (strategy_name,),
-                ).fetchone()
-                if row is None or row[0] is None:
-                    return None
-                return str(row[0])
-            finally:
-                audit_conn.close()
-        except (sqlite3.Error, OSError) as exc:
-            logger.warning(
-                "Failed to read last evaluation timestamp for %s: %s",
-                strategy_name,
-                exc,
-                extra=_STRATEGY_DOMAIN,
-            )
-            return None
-
-    def get_strategy_trades(
-        self,
-        strategy_name: str,
-        since: str | None = None,
-        until: str | None = None,
-    ) -> list[tuple[str, str, float, float]]:
-        """Query ``strategy_trades`` from ``live_state.sqlite``.
-
-        Returns ``list[(trade_time_iso, symbol, fill_price, realized_pnl_delta)]``
-        ordered by ``trade_time ASC``.  Filters by ``strategy_name`` and
-        optional ``trade_time`` range ``[since, until]``.
-
-        Returns an empty list on error.
-        """
-        conn = self._check_conn()
-        try:
-            query = (
-                "SELECT trade_time, symbol, fill_price, realized_pnl_delta FROM strategy_trades WHERE strategy_name = ?"
-            )
-            params: list[str] = [strategy_name]
-            if since is not None:
-                query += " AND trade_time >= ?"
-                params.append(since)
-            if until is not None:
-                query += " AND trade_time <= ?"
-                params.append(until)
-            query += " ORDER BY trade_time ASC"
-            rows = conn.execute(query, params).fetchall()
-            return [(str(r[0]), str(r[1]), float(r[2]), float(r[3])) for r in rows]
-        except sqlite3.Error as exc:
-            logger.warning(
-                "Failed to read strategy trades for %s: %s",
-                strategy_name,
-                exc,
-                extra=_STRATEGY_DOMAIN,
-            )
-            return []
-
     def get_state(self, strategy_name: str) -> str:
         """Return the current lifecycle state for a strategy.
 
@@ -2820,7 +2641,6 @@ class StatePersistence:
     _VALID_EVENT_TYPES: frozenset[str] = frozenset(
         {
             "daily_circuit_breaker_activation",
-            "drift_escalation",
             "dry_run_would_trigger",
             "execution_correction",
             "graceful_pause",
@@ -2852,15 +2672,13 @@ class StatePersistence:
         gate_number: int | None = None,
         severity: str | None = None,
     ) -> None:
-        """Write a rejection or escalation event to the ``risk_events`` table.
+        """Write a rejection or another risk event to the ``risk_events`` table.
 
-        Validates ``event_type`` against the allowed set:
-        ``"risk_gate_rejection"``, ``"ibkr_rejection"``, ``"drift_escalation"``.
+        Validates ``event_type`` against ``_VALID_EVENT_TYPES``.
 
         Severity derivation:
         - When ``severity`` is explicitly provided (not ``None``), it is
-          used directly — this is the path for drift escalation events
-          where the caller knows the tier-to-severity mapping.
+          used directly.
         - When ``severity`` is ``None`` (default, backward-compatible),
           severity is auto-derived from IBKR error codes: codes 201 and
           203 map to ``"CRITICAL"``, all others to ``"WARNING"``.

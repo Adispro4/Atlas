@@ -3,17 +3,17 @@
 It holds what changes in daily use. All else stays in the hand-written config
 file, which names it in ``storage.portfolio_file``. ``with_portfolio()`` puts
 its values where the rest of Atlas reads them: ``execution.strategies``,
-``capital.strategy_weights`` and ``risk``. A setting that stands in both files
+``capital.strategy_weights``, ``drift.strategies`` and ``risk``. A setting that stands in both files
 is refused, because then nobody could tell which one counts.
 """
 
 from __future__ import annotations
 
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Literal
 
 import yaml  # type: ignore[import-untyped]
-from pydantic import BaseModel, Field, ValidationError, field_validator
+from pydantic import BaseModel, Field, ValidationError, field_validator, model_validator
 
 from src.core.const import NAME_MAX_LENGTH, NAME_PATTERN
 from src.core.errors import ConfigurationError
@@ -23,7 +23,7 @@ if TYPE_CHECKING:
     from collections.abc import Hashable
 
 
-__all__: list[str] = ["LIMITS", "Portfolio", "PortfolioEntry", "read_portfolio", "with_portfolio"]
+__all__: list[str] = ["LIMITS", "DriftRule", "Portfolio", "PortfolioEntry", "read_portfolio", "with_portfolio"]
 
 LIMITS: tuple[str, ...] = (
     "initial_equity",
@@ -39,13 +39,34 @@ LIMITS: tuple[str, ...] = (
 """Settings of ``risk`` that the file may hold. Code reads each of them, and they hold for the whole account."""
 
 
-class PortfolioEntry(BaseModel):
-    """What an account decides about one release. All else about it is part of the release."""
+class DriftRule(BaseModel):
+    """What follows when one strategy differs from its backtest (R103)."""
 
     model_config = {"frozen": True, "extra": "forbid"}
 
+    drift_action: Literal["alert", "automatic"] = "alert"
+    """``alert`` only asks the operator. ``automatic`` also halves new positions, then pauses."""
+    pause_at_fall_pct: float | None = Field(default=None, gt=0, lt=100, allow_inf_nan=False)
+    """An automatic strategy pauses at this fall already, if it is less than the one of ``drift.act_share``."""
+
+    @model_validator(mode="after")
+    def _only_if_automatic(self) -> DriftRule:
+        if self.pause_at_fall_pct is not None and self.drift_action != "automatic":
+            msg = "pause_at_fall_pct has an effect only with drift_action: automatic"
+            raise ValueError(msg)
+        return self
+
+
+class PortfolioEntry(DriftRule):
+    """What an account decides about one release. All else about it is part of the release."""
+
     weight: float = Field(gt=0, le=1, strict=True, allow_inf_nan=False)
     """Share of the equity that it works with."""
+
+    @property
+    def drift_rule(self) -> dict[str, Any]:
+        """Its settings for the drift check, as ``DriftConfig`` takes them."""
+        return self.model_dump(include=set(DriftRule.model_fields))
 
 
 class Portfolio(BaseModel):
@@ -122,6 +143,7 @@ def with_portfolio(raw: dict[str, Any], portfolio: Portfolio | None = None) -> d
         "execution": {"strategies": list(portfolio.strategies)},
         "capital": {"strategy_weights": {name: entry.weight for name, entry in portfolio.strategies.items()}},
         "risk": dict(portfolio.risk),
+        "drift": {"strategies": {name: entry.drift_rule for name, entry in portfolio.strategies.items()}},
     }
     sections = {section: raw.get(section) or {} for section in added}
     if both := [f"{section}.{key}" for section, values in added.items() for key in values if key in sections[section]]:

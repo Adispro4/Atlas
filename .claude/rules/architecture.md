@@ -210,6 +210,7 @@ Decomposed into 5 cohesive subpackages plus 2 cross-cutting root modules. The ro
 | `risk.py` | Risk gate, kill switch, drawdown monitoring (RM-01–RM-06, KS-01–KS-05) |
 | `ranking.py` | Entry priority ranking engine — signal scoring and sorting (Phase 9B) |
 | `rates.py` | `LiveRates`: the newest exchange rate from IBKR, kept through restarts |
+| `sizes.py` | `PositionSizes`: the share of its full size that each open position has, for strategies at half size |
 | `price_steps.py` | `PriceRules`: the price steps of each symbol, from IBKR's market rules |
 | `prices.py` | Latest price of each symbol, and the account's base currency, net value and cash from IBKR |
 | `trading_hours.py` | Regular hours of each symbol and market |
@@ -223,6 +224,7 @@ Decomposed into 5 cohesive subpackages plus 2 cross-cutting root modules. The ro
 | `reconciliation.py` | Boot reconciliation gate — position and order verification (SR-01–SR-05) |
 | `outside_changes.py` | Takes over what IBKR holds when it differs: books it, pauses the strategies with that symbol, reports it. Used by every position check |
 | `trade_prices.py` | Trades whose price IBKR did not report, and what follows when the operator enters it |
+| `drift_records.py` | Checks, prompts, answers, size changes and costs of fills of the drift check |
 | `changed_terms.py` | At a start, pauses strategies whose weight or limits changed while they were not paused |
 | `history.py` | Every strategy signal with its outcome, and daily equity and currency exposure in GBP and USD, for later analysis. Never blocks trading |
 | `connection.py` | Whether TWS is connected to IBKR and since when, for the API |
@@ -244,7 +246,7 @@ Decomposed into 5 cohesive subpackages plus 2 cross-cutting root modules. The ro
 | `instruments.py` | Confirms each contract with IBKR, and records its hours and price steps |
 | `broker_requests.py` | One-off IBKR requests: contract details, market rules, daily bars, past sessions, exchange rates |
 | `capital.py` | Capital allocation, weight validation (CA-01–CA-05) |
-| `drift.py` | Live vs. backtest drift analysis engine (DR-01–DR-08) |
+| `drift_check.py` | After each close: has a strategy fallen further than its backtest makes likely? Prompts, half size and pause (DR-01–DR-08). Arithmetic in `src/core/drift.py` |
 | `__init__.py` | Subpackage exports |
 
 #### `src/execution/positions/` — Position monitoring, commands, portfolio risk

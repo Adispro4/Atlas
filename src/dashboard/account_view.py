@@ -18,7 +18,7 @@ from src.core.errors import ConfigurationError
 from src.core.markets import MARKETS, US
 from src.core.releases import ReleaseError, ReleaseStore
 from src.dashboard import formatting
-from src.dashboard.store import file_facts, read_holdings
+from src.dashboard.store import file_facts, read_drift, read_holdings
 from src.dashboard.trading_process import ProcessState
 
 
@@ -26,6 +26,7 @@ if TYPE_CHECKING:
     from markupsafe import Markup
 
     from src.core.live_api import LiveState, PositionCheck, StrategyStatus
+    from src.core.portfolio import PortfolioEntry
     from src.core.releases import Release
     from src.dashboard.portfolio_file import PortfolioView
     from src.dashboard.rendering import Dashboard
@@ -129,6 +130,9 @@ class Entry:
     can_pause: bool = False
     can_resume: bool = False
     can_reduce: bool = False
+    drift_rule: str | None = None
+    """What follows if it falls further than its backtest makes likely. Only for one in the portfolio."""
+    half_size: bool = False
 
     @property
     def orphan(self) -> bool:
@@ -270,7 +274,8 @@ def account_page(dashboard: Dashboard, mode: str) -> AccountPage:
     elif live is None:
         stop_blocked = "Atlas does not take commands at this moment."
 
-    entries = _entries(portfolio, live, holdings, store)
+    drift = read_drift(account)
+    entries = _entries(portfolio, live, holdings, store, drift.halved)
     changes = _changes(account, view, portfolio, store)
     apply_blocked = None
     if live is not None and live.busy_until is not None:
@@ -307,7 +312,7 @@ def account_page(dashboard: Dashboard, mode: str) -> AccountPage:
         entries=entries,
         offers=offers,
         offers_note=offers_note,
-        problems=holdings.problems,
+        problems=tuple(dict.fromkeys([*holdings.problems, *([drift.problem] if drift.problem else [])])),
     )
 
 
@@ -425,8 +430,19 @@ def _held(symbol: str, quantity: float | str, price: float | str, currency: str)
     )
 
 
+def _drift_words(entry: PortfolioEntry) -> str:
+    if entry.drift_action == "alert":
+        return "Drift check: asks you"
+    pause = "" if entry.pause_at_fall_pct is None else f", pauses at {entry.pause_at_fall_pct:g}%"
+    return f"Drift check: acts by itself{pause}"
+
+
 def _entries(
-    portfolio: PortfolioView | None, live: LiveState | None, holdings: Holdings, store: ReleaseStore
+    portfolio: PortfolioView | None,
+    live: LiveState | None,
+    holdings: Holdings,
+    store: ReleaseStore,
+    halved: frozenset[str],
 ) -> list[Entry]:
     """The strategies in the order of the portfolio file, then others that run or hold something."""
     wanted = {} if portfolio is None else portfolio.portfolio.strategies
@@ -446,6 +462,7 @@ def _entries(
                 entry.notes.append("It was added after Atlas started, so it starts with the next start.")
         if name in wanted:
             entry.in_portfolio, entry.weight = True, formatting.percent(wanted[name].weight)
+            entry.drift_rule, entry.half_size = _drift_words(wanted[name]), name in halved
         if not entry.orphan:
             entry.release, entry.release_problem = release_of(store, name)
             if entry.release is not None:

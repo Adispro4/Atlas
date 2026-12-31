@@ -179,7 +179,7 @@ def test_old_equity_becomes_the_dollar_view_without_currency_profit(tmp_path: Pa
 
     _start(tmp_path)
 
-    assert _rows(database, "SELECT MAX(version) FROM schema_version") == [(4,)]
+    assert _rows(database, "SELECT MAX(version) FROM schema_version") == [(5,)]
     columns = (
         "session_date, currency, as_of, equity, initial_equity, price_pnl, currency_pnl, commission, exposure, "
         "broker_net_liquidation"

@@ -4,6 +4,33 @@
 {% set view = card.entry.view %}
 {% set equity = card.snapshot.equity %}
 {% call ui.card(account.label.capitalize() ~ " account", account.label, account.mode) %}
+  {# What the drift check asks comes first. The answer stays when the part is drawn again. #}
+  {% if card.question_problem %}
+  {% call ui.notice() %}<p>{{ card.question_problem }}</p>{% endcall %}
+  {% endif %}
+  {% for question in card.questions %}
+  {% set prompt = question.prompt %}
+  {% set values = {"name": prompt.strategy_name, "prompt_id": prompt.prompt_id} %}
+  <section class="entry" aria-label="Drift check of {{ prompt.strategy_name }}">
+    <div class="entry-head">
+      <h3>{{ prompt.strategy_name }}</h3>
+      {{ ui.badge(question.level, "neutral") }}
+      <span class="muted">Drift check of {{ question.day }}</span>
+    </div>
+    <p>{{ prompt.reason | day_names }}.</p>
+    {% if prompt.done %}<p>{{ prompt.done }}.</p>{% endif %}
+    <div class="form-actions">
+      {% for command, label in (("drift-keep", "Trade again" if prompt.paused_by_check else "Keep trading"), ("drift-pause", "Pause"), ("drift-change", "Change"))
+         if not (prompt.paused_by_check and command == "drift-pause") %}
+      <button type="button" id="ask-{{ command }}-{{ account.mode }}-{{ prompt.prompt_id }}" class="button"
+              hx-get="/trading/{{ account.mode }}/confirm/{{ command }}" hx-vals='{{ values | tojson }}'
+              hx-target="#dialog-area"{% if card.blocked %} disabled{% endif %}>{{ label }}</button>
+      {% endfor %}
+    </div>
+    {% if card.blocked %}<p class="muted">{{ card.blocked }} Only the trading process saves your answer.</p>{% endif %}
+  </section>
+  {% endfor %}
+  <div id="result-drift-{{ account.mode }}" class="result" role="status" hx-preserve="true"></div>
   <p class="card-state">{{ ui.state_dot(view.state) }}</p>
   <p><a href="/trading/{{ account.mode }}">{{ account.label.capitalize() }} trading page</a></p>
 

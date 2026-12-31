@@ -56,6 +56,7 @@ if TYPE_CHECKING:
     from src.data.historical.parquet_store import ParquetStore
     from src.execution.orchestration.broker_requests import BrokerRequests
     from src.execution.orchestration.capital import CapitalAllocator
+    from src.execution.orchestration.drift_check import DriftCheck
     from src.execution.orchestration.instruments import InstrumentFinder
     from src.execution.orchestration.release_loader import TradingRelease
     from src.execution.orchestration.schedule import MorningSchedule
@@ -841,8 +842,10 @@ class UniverseRebalanceScheduler:
         portfolio_risk_policy: PortfolioRiskPolicy | None = None,
         signal_ranker: SignalRanker | None = None,
         turns: MorningTurns | None = None,
+        drift: DriftCheck | None = None,
     ) -> None:
         self._turns = turns
+        self._drift = drift
         self._context = context
         self._execution_manager = execution_manager
         self._state_persistence = state_persistence
@@ -1710,6 +1713,8 @@ class UniverseRebalanceScheduler:
         universe_data = await self._load_universe_data(strategy, day, shutdown_event)
         if universe_data is None:
             return False, None
+        if self._drift is not None:
+            await self._drift.catch_up(name)
         closes: dict[str, float] = {}
         for symbol, bars in universe_data.items():
             closes[symbol] = float(bars["close"].iloc[-1])
@@ -1743,8 +1748,9 @@ class UniverseRebalanceScheduler:
         # (7) Compute deltas.
         ledger = self._execution_manager.ledger
         without_data = set(strategy.universe_symbols) - closes.keys()
+        sizes = self._execution_manager.sizes
         current_positions = {
-            symbol: position
+            symbol: replace(position, quantity=sizes.as_wanted(name, symbol, position.quantity))
             for symbol, position in ledger.get_positions_for_strategy(name).items()
             if symbol not in without_data  # missing data is no reason to sell
         }

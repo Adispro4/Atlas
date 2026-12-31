@@ -14,6 +14,7 @@ from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Protocol
 
 from src.core.const import ORPHAN_STRATEGY_NAME
+from src.core.drift import DRIFT_PAUSE
 from src.core.errors import StateError, StateTransitionError
 from src.core.live_api import (
     CommandRefusedError,
@@ -25,6 +26,7 @@ from src.core.live_api import (
 )
 from src.execution.orchestration.release_loader import rebuilt
 from src.execution.orchestration.run_window import window_end
+from src.execution.state.drift_records import DriftRecords
 from src.execution.state.trade_prices import enter_price
 
 
@@ -33,6 +35,7 @@ if TYPE_CHECKING:
     from decimal import Decimal
 
     from src.core.config import SystemConfig
+    from src.core.drift import DriftAnswer
     from src.execution.orchestration.release_loader import LoadedReleases
     from src.execution.orchestration.schedule import MorningSchedule
     from src.execution.orders.execution import AuditedOrder, ExecutionManager, VirtualPosition
@@ -108,6 +111,7 @@ class OperatorControl:
         self._connection = connection
         self._schedules = schedules
         self._changes = outside_changes
+        self._drift = DriftRecords(state.get_connection())
         self._last_price = last_price
         self._started_at = datetime.now(UTC)
         self._one_at_a_time = asyncio.Lock()
@@ -218,37 +222,39 @@ class OperatorControl:
         """Let a strategy trade again that is paused, was stopped after errors, or was removed in this session."""
         async with self._one_at_a_time:
             self._check(name)
-            item = self._releases.trading.get(name)
-            runner = self._runner_of(name)
-            if item is None or runner is None:
-                reason = self._releases.refused.get(name, "it is not in the portfolio of this account")
-                msg = f"'{name}' cannot trade: {reason}"
+            return await self._resume(name, cause_solved=cause_solved)
+
+    async def answer_drift(self, name: str, prompt_id: int, answer: DriftAnswer, note: str = "") -> str:
+        """Save what the operator decided after a prompt of the drift check, and do it.
+
+        ``keep`` needs a *note*, and resumes a strategy that the check has
+        paused. ``change`` changes nothing by itself.
+        """
+        async with self._one_at_a_time:
+            self._check(name)
+            if self._drift.open_prompt(name) != prompt_id:
+                msg = f"This question about '{name}' is no longer open. Load the page again"
                 raise CommandRefusedError(msg)
+            note = note.strip()
             record = self._state.strategy_records().get(name)
-            runs, state = runner.runs(name), record.state if record is not None else "not started"
-            if state == "active" and runs:
-                return f"'{name}' is active already"
-            if not runs and not self._connection.status().connected:
-                msg = f"'{name}' can only start while Atlas is connected to IBKR"
+            if answer == "pause":
+                text = await self._pause(name, PAUSED_BY_OPERATOR)
+            elif answer == "change":
+                text = f"Change '{name}' in the builder, then test and promote it again"
+                if record is not None and record.state == "active":
+                    text += ". It goes on trading as it is until you pause it or start the new release"
+            elif not note:
+                msg = f"Write down why '{name}' keeps trading, so that you can check it later"
                 raise CommandRefusedError(msg)
-            if not runs and (state == "isolated" or (state == "disabled" and cause_solved)):
-                self._make_anew(name)
-            try:
-                self._state.resume_strategy(name, cause_solved=cause_solved)
-            except StateTransitionError as exc:
-                raise CommandRefusedError(str(exc)) from exc
-            if record is not None and record.reason == NO_STOP:
-                await self._execution.restore_protection()  # pauses it again if a stop is still missing
-                if self._state.get_state(name) != "active":
-                    msg = f"'{name}' stays paused: it holds a position without a stop-loss. Close it, or set one in TWS"
-                    raise CommandRefusedError(msg)
-            logger.info("Operator resumed '%s', which was %s", name, state, extra=_DOMAIN)
-            if not runs and not await self._start(runner, name):
-                return (
-                    f"'{name}' may trade again, but could not be started now. The log says why. "
-                    "It is tried again at the next start of Atlas"
-                )
-            return self._resumed_text(name)
+            elif record is not None and record.state == "paused" and (record.reason or "").startswith(DRIFT_PAUSE):
+                text = await self._resume(name) + ". From now on it is measured anew"
+            else:
+                text = f"'{name}' goes on as before"
+                if record is not None and record.state != "active":
+                    text = f"Your answer is saved. '{name}' is still {record.state}: {record.reason}"
+            self._drift.answer(prompt_id, answer, note)
+            logger.info("Operator answered the drift check of '%s': %s", name, answer, extra=_DOMAIN)
+            return text
 
     async def remove(self, name: str) -> str:
         """Stop running a strategy that holds nothing, so that it can be taken out of the portfolio."""
@@ -312,6 +318,39 @@ class OperatorControl:
 
     def _runner_of(self, name: str) -> StrategyRunner | None:
         return next((runner for runner in self._runners if runner.serves(name)), None)
+
+    async def _resume(self, name: str, *, cause_solved: bool = False) -> str:
+        item = self._releases.trading.get(name)
+        runner = self._runner_of(name)
+        if item is None or runner is None:
+            reason = self._releases.refused.get(name, "it is not in the portfolio of this account")
+            msg = f"'{name}' cannot trade: {reason}"
+            raise CommandRefusedError(msg)
+        record = self._state.strategy_records().get(name)
+        runs, state = runner.runs(name), record.state if record is not None else "not started"
+        if state == "active" and runs:
+            return f"'{name}' is active already"
+        if not runs and not self._connection.status().connected:
+            msg = f"'{name}' can only start while Atlas is connected to IBKR"
+            raise CommandRefusedError(msg)
+        if not runs and (state == "isolated" or (state == "disabled" and cause_solved)):
+            self._make_anew(name)
+        try:
+            self._state.resume_strategy(name, cause_solved=cause_solved)
+        except StateTransitionError as exc:
+            raise CommandRefusedError(str(exc)) from exc
+        if record is not None and record.reason == NO_STOP:
+            await self._execution.restore_protection()  # pauses it again if a stop is still missing
+            if self._state.get_state(name) != "active":
+                msg = f"'{name}' stays paused: it holds a position without a stop-loss. Close it, or set one in TWS"
+                raise CommandRefusedError(msg)
+        logger.info("Operator resumed '%s', which was %s", name, state, extra=_DOMAIN)
+        if not runs and not await self._start(runner, name):
+            return (
+                f"'{name}' may trade again, but could not be started now. The log says why. "
+                "It is tried again at the next start of Atlas"
+            )
+        return self._resumed_text(name)
 
     async def _pause(self, name: str, reason: str) -> str:
         """Pause the strategy and cancel its entries. One that was stopped after errors stays so."""

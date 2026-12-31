@@ -277,6 +277,18 @@ class HistoryStore:
             ],
         )
 
+    def largest_target(self, strategy_name: str, signals: int) -> float | None:
+        """The most shares of one symbol that its newest *signals* asked for, or ``None`` if none did."""
+        if self._path is None:
+            return None
+        with closing(sqlite3.connect(str(self._path), timeout=_BUSY_TIMEOUT_SECONDS)) as conn:
+            [(largest,)] = conn.execute(
+                "SELECT MAX(ABS(target_quantity)) FROM (SELECT target_quantity FROM strategy_signals "
+                "WHERE strategy_name = ? AND target_quantity != 0 ORDER BY id DESC LIMIT ?)",
+                (strategy_name, signals),
+            ).fetchall()
+        return None if largest is None else float(largest)
+
     def _terms(self, strategy_name: str) -> TradingTerms | None:
         if self._terms_of is None:
             return None

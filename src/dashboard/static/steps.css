@@ -44,7 +44,6 @@
 }
 
 /* The Promote page and the list of releases. */
-.choice { margin: calc(var(--space) * 2) 0 0; padding: var(--space) calc(var(--space) * 1.5); border: 1px solid var(--line); border-radius: var(--radius); }
 .blocked-list, .release-list { margin: 0; padding: 0; list-style: none; }
 .blocked-list li, .release-list li { padding: var(--space) 0; border-bottom: 1px solid var(--line); overflow-wrap: anywhere; }
 

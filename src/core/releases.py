@@ -23,6 +23,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal
 
 from src.core.const import WORKING_ORDER_STATUSES
+from src.core.drift import Expected
 
 
 if TYPE_CHECKING:
@@ -70,7 +71,7 @@ CREATE TABLE IF NOT EXISTS strategy_releases (
     release_id TEXT PRIMARY KEY, name TEXT NOT NULL, level TEXT NOT NULL, form TEXT NOT NULL,
     fingerprint TEXT NOT NULL, primary_exchange TEXT NOT NULL, run_id TEXT NOT NULL, stages TEXT NOT NULL,
     combinations_tried INTEGER NOT NULL, unseen_from TEXT, note TEXT, created_at TEXT NOT NULL,
-    retired_at TEXT, retired_reason TEXT
+    retired_at TEXT, retired_reason TEXT, expected TEXT
 );
 CREATE UNIQUE INDEX IF NOT EXISTS idx_strategy_releases_active ON strategy_releases (name) WHERE retired_at IS NULL;
 CREATE TABLE IF NOT EXISTS release_checks (
@@ -138,6 +139,8 @@ class Release:
     """First day that was not looked at while the strategy was developed."""
     note: str | None = None
     created_at: str = ""
+    expected: Expected | None = None
+    """What the drift check compares it with. A release from before that check has none."""
 
 
 class ReleaseStore:
@@ -152,6 +155,8 @@ class ReleaseStore:
         self._database.parent.mkdir(parents=True, exist_ok=True)
         with closing(sqlite3.connect(self._database, timeout=_TIMEOUT_SECONDS)) as connection:
             connection.executescript(_TABLES)
+            if not _has_expected(connection):
+                connection.execute("ALTER TABLE strategy_releases ADD COLUMN expected TEXT")
             with connection:
                 connection.execute(
                     "UPDATE strategy_releases SET retired_at = ?, retired_reason = ? "
@@ -160,8 +165,8 @@ class ReleaseStore:
                 )
                 connection.execute(
                     "INSERT INTO strategy_releases (release_id, name, level, form, fingerprint, primary_exchange, "
-                    "run_id, stages, combinations_tried, unseen_from, note, created_at) "
-                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    "run_id, stages, combinations_tried, unseen_from, note, created_at, expected) "
+                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                     (
                         release.release_id,
                         release.name,
@@ -175,6 +180,7 @@ class ReleaseStore:
                         release.unseen_from,
                         release.note,
                         release.created_at or now,
+                        release.expected.to_json() if release.expected is not None else None,
                     ),
                 )
 
@@ -197,14 +203,21 @@ class ReleaseStore:
         *values, fingerprint = rows[0]
         try:
             values[2], values[6] = TestedForm.from_json(values[2]), json.loads(values[6])
-            release = Release(*values)
+            release = Release(*values, expected=self._expected(values[0]))
             intact = release.form.fingerprint == fingerprint
-        except (TypeError, ValueError):
+        except (KeyError, TypeError, ValueError):
             intact = False
         if not intact:
             msg = f"release {rows[0][0]} of {name} was changed after its promotion. Promote the strategy again"
             raise ReleaseError(msg)
         return release
+
+    def _expected(self, release_id: str) -> Expected | None:
+        with closing(open_read_only(self._database)) as connection:
+            if not _has_expected(connection):
+                return None
+        [(text,)] = self._read("SELECT expected FROM strategy_releases WHERE release_id = ?", release_id)
+        return None if text is None else Expected.from_json(text)
 
     def retire(self, name: str, reason: str) -> None:
         """Take the release out of use. It stays in the database."""
@@ -442,3 +455,8 @@ def open_read_only(database: Path) -> sqlite3.Connection:
 
 def _json(value: object) -> str:
     return json.dumps(value, sort_keys=True, allow_nan=False, separators=(",", ":"))
+
+
+def _has_expected(connection: sqlite3.Connection) -> bool:
+    """Whether the table of releases has the newest column already."""
+    return any(row[1] == "expected" for row in connection.execute("PRAGMA table_info(strategy_releases)"))

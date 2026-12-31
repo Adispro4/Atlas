@@ -8,19 +8,17 @@ them from here, so that they judge alike. Sections 6 and 7 of
 from __future__ import annotations
 
 import itertools
-import math
 from dataclasses import dataclass
-from statistics import NormalDist
 from typing import TYPE_CHECKING
 
 import numpy as np
+
+from src.core.resampling import probability_above_zero
 
 
 if TYPE_CHECKING:
     from collections.abc import Mapping, Sequence
     from datetime import date
-
-    from numpy.typing import NDArray
 
 
 __all__: list[str] = [
@@ -210,21 +208,4 @@ def confidence(
     looks better than it is.
     """
     mark = mark_of(versions, least_score)
-    return Confidence(_probability_above_zero(np.asarray(returns, dtype=np.float64)), mark, trades >= least_trades)
-
-
-def _probability_above_zero(returns: NDArray[np.float64]) -> float | None:
-    """By Bailey and López de Prado (2012): skew to the left and large single days lower it."""
-    if len(returns) < MIN_WINDOW_DAYS or not np.isfinite(returns).all():
-        return None
-    deviations = returns - returns.mean()
-    spread = math.sqrt(float((deviations**2).mean()))
-    if spread < 1e-12:  # noqa: PLR2004 - it never traded, or every day was alike
-        return None
-    skew = float((deviations**3).mean()) / spread**3
-    kurtosis = float((deviations**4).mean()) / spread**4
-    sharpe = float(returns.mean()) / float(returns.std(ddof=1))
-    variance = 1 - skew * sharpe + (kurtosis - 1) / 4 * sharpe**2
-    if variance <= 0:
-        return None
-    return NormalDist().cdf(sharpe * math.sqrt(len(returns) - 1) / math.sqrt(variance))
+    return Confidence(probability_above_zero(np.asarray(returns, dtype=np.float64)), mark, trades >= least_trades)

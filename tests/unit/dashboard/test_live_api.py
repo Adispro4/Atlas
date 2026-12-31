@@ -355,6 +355,7 @@ _ROUTES: list[tuple[str, str, object]] = [
     ("POST", "/api/strategy/trend/pause", None),
     ("POST", "/api/strategy/trend/resume", {"cause_solved": True}),
     ("POST", "/api/strategy/trend/remove", None),
+    ("POST", "/api/strategy/trend/drift-answer", {"prompt_id": 1, "answer": "pause"}),
     ("POST", "/api/strategy/trend/flatten/AAPL", None),
     ("POST", "/api/strategy/trend/reduce/AAPL", {"quantity": 5.0}),
     ("POST", "/api/trades/1/price", {"price": "5"}),

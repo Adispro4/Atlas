@@ -9,7 +9,7 @@ import yaml
 
 from src.core.config import RiskConfig, SystemConfig, load_and_validate_config
 from src.core.errors import ConfigurationError
-from src.core.portfolio import LIMITS, Portfolio, PortfolioEntry, read_portfolio, with_portfolio
+from src.core.portfolio import LIMITS, DriftRule, Portfolio, PortfolioEntry, read_portfolio, with_portfolio
 
 
 if TYPE_CHECKING:
@@ -162,3 +162,42 @@ def test_a_portfolio_given_in_memory_counts_instead_of_the_file(file: Path) -> N
     with pytest.raises(ConfigurationError, match="also stands in the config file"):
         with_portfolio(_config(file, risk={"daily_loss_limit": 9}), meant)
     assert with_portfolio({"storage": {}}, meant) == {"storage": {}}, "without a file in the config nothing is added"
+
+
+# ── What follows for a strategy that differs from its backtest (R103) ────
+
+
+def test_the_drift_rule_of_each_entry_reaches_the_drift_settings(file: Path) -> None:
+    file.write_text(
+        "strategies:\n  ant: {weight: 0.1}\n  bee: {weight: 0.1, drift_action: automatic, pause_at_fall_pct: 12}\n",
+        encoding="utf-8",
+    )
+    config = SystemConfig.model_validate(with_portfolio(_config(file)))
+
+    assert config.drift.rule("ant") == DriftRule(drift_action="alert", pause_at_fall_pct=None)
+    assert config.drift.rule("bee") == DriftRule(drift_action="automatic", pause_at_fall_pct=12)
+    assert config.drift.rule("unknown") == DriftRule()
+
+
+@pytest.mark.parametrize(
+    "rule",
+    [
+        {"drift_action": "pause"},
+        {"pause_at_fall_pct": 12},
+        {"drift_action": "alert", "pause_at_fall_pct": 12},
+        {"drift_action": "automatic", "pause_at_fall_pct": 0},
+        {"drift_action": "automatic", "pause_at_fall_pct": 100},
+        {"drift_action": "automatic", "pause_at_fall_pct": float("nan")},
+        {"drift_action": "automatic", "pause_at": 12},
+    ],
+)
+def test_a_wrong_drift_rule_is_refused(file: Path, rule: dict[str, Any]) -> None:
+    file.write_text(yaml.safe_dump({"strategies": {"ant": {"weight": 0.1, **rule}}}), encoding="utf-8")
+    with pytest.raises(ConfigurationError):
+        read_portfolio(file)
+
+
+def test_drift_rules_in_both_files_are_refused(file: Path) -> None:
+    file.write_text("strategies: {ant: {weight: 0.1}}\n", encoding="utf-8")
+    with pytest.raises(ConfigurationError, match=r"drift\.strategies"):
+        with_portfolio(_config(file, drift={"strategies": {"ant": {"drift_action": "automatic"}}}))

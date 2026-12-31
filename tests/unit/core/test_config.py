@@ -990,178 +990,29 @@ class TestExecutionConfigDispatchMode:
             cfg.dispatch_mode = "historical_wake"  # type: ignore[misc]
 
 
-# ─── DriftConfig Validation Tests (Feature 5.3, Task 1.4) ───────────────────
+# ── DriftConfig (R73) ────────────────────────────────────────────────────────
 
 
-class TestDriftConfigValidation:
-    """Tests for DriftConfig model_validator cross-field invariants.
-
-    Covers all 17 test scenarios from tasks.md Task 1.4:
-    - Valid configs (defaults, custom escalation_metrics, intraday interval,
-      slippage in escalation, per-strategy overrides)
-    - Invalid configs (empty escalation_metrics, metric not in tracked,
-      sigma ordering, absolute_thresholds key, tracked_metrics name,
-      field bounds, literal rejection, per-strategy override violations)
-    """
-
-    def test_valid_config_all_defaults(self) -> None:
-        """DriftConfig with all defaults constructs successfully."""
+class TestDriftConfig:
+    def test_defaults(self) -> None:
         from src.core.config import DriftConfig
 
         cfg = DriftConfig()
-        assert cfg.rolling_window_days == 30
-        assert cfg.sigma_warn == 1.5
-        assert cfg.sigma_pause == 2.0
-        assert cfg.sigma_flatten == 3.0
-        assert cfg.intraday_evaluation_interval_minutes == 0
-        assert cfg.escalation_metrics == ["sharpe", "max_drawdown"]
-        assert len(cfg.tracked_metrics) == 9
-        assert cfg.absolute_thresholds == {}
-        assert cfg.per_strategy_overrides == {}
-        assert cfg.slippage_scalar == "mean"
+        assert (cfg.look_share, cfg.act_share, cfg.strategies) == (0.20, 0.01, {})
 
-    def test_valid_config_custom_escalation_metrics(self) -> None:
-        """Custom escalation_metrics subset of tracked_metrics succeeds."""
+    @pytest.mark.parametrize(("look", "act"), [(0.1, 0.1), (0.05, 0.1)])
+    def test_the_second_limit_must_be_rarer(self, look: float, act: float) -> None:
         from src.core.config import DriftConfig
 
-        cfg = DriftConfig(escalation_metrics=["sharpe"])
-        assert cfg.escalation_metrics == ["sharpe"]
+        with pytest.raises(ValidationError, match="act_share must be less than drift.look_share"):
+            DriftConfig(look_share=look, act_share=act)
 
-    def test_valid_config_intraday_evaluation_60(self) -> None:
-        """intraday_evaluation_interval_minutes=60 succeeds."""
-        from src.core.config import DriftConfig
-
-        cfg = DriftConfig(intraday_evaluation_interval_minutes=60)
-        assert cfg.intraday_evaluation_interval_minutes == 60
-
-    def test_escalation_metrics_empty_raises(self) -> None:
-        """Empty escalation_metrics raises ValidationError."""
-        from src.core.config import DriftConfig
-
-        with pytest.raises(ValidationError, match="escalation_metrics must not be empty"):
-            DriftConfig(escalation_metrics=[])
-
-    def test_escalation_metric_not_in_tracked_raises(self) -> None:
-        """Escalation metric not in tracked_metrics raises ValidationError."""
-        from src.core.config import DriftConfig
-
-        with pytest.raises(ValidationError, match="escalation_metric 'bogus' not in tracked_metrics"):
-            DriftConfig(escalation_metrics=["bogus"])
-
-    def test_sigma_warn_ge_pause_raises(self) -> None:
-        """sigma_warn >= sigma_pause raises ValidationError."""
-        from src.core.config import DriftConfig
-
-        with pytest.raises(ValidationError, match="sigma thresholds must be strictly ordered"):
-            DriftConfig(sigma_warn=2.0, sigma_pause=2.0, sigma_flatten=3.0)
-
-    def test_sigma_pause_ge_flatten_raises(self) -> None:
-        """sigma_pause >= sigma_flatten raises ValidationError."""
-        from src.core.config import DriftConfig
-
-        with pytest.raises(ValidationError, match="sigma thresholds must be strictly ordered"):
-            DriftConfig(sigma_warn=1.5, sigma_pause=3.0, sigma_flatten=3.0)
-
-    def test_absolute_threshold_key_not_in_tracked_raises(self) -> None:
-        """absolute_thresholds key not in tracked_metrics raises ValidationError."""
-        from src.core.config import DriftConfig
-
-        with pytest.raises(ValidationError, match="absolute_threshold metric 'bogus' not in tracked_metrics"):
-            DriftConfig(absolute_thresholds={"bogus": {"floor": 0.5}})
-
-    def test_invalid_tracked_metrics_entry_raises(self) -> None:
-        """tracked_metrics entry not in the valid 9 names raises ValidationError."""
-        from src.core.config import DriftConfig
-
-        with pytest.raises(ValidationError, match="Invalid tracked metric: 'not_a_metric'"):
-            DriftConfig(tracked_metrics=["sharpe", "not_a_metric"])
-
-    def test_valid_config_slippage_in_escalation_metrics(self) -> None:
-        """'slippage' in escalation_metrics succeeds (it's a valid tracked metric)."""
-        from src.core.config import DriftConfig
-
-        cfg = DriftConfig(escalation_metrics=["sharpe", "slippage"])
-        assert "slippage" in cfg.escalation_metrics
-
-    def test_intraday_evaluation_interval_481_raises(self) -> None:
-        """intraday_evaluation_interval_minutes=481 exceeds le=480, Pydantic rejects."""
+    @pytest.mark.parametrize("values", [{"look_share": 0.0}, {"look_share": 1.0}, {"act_share": 0.0}])
+    def test_a_share_is_between_nothing_and_all(self, values: dict[str, float]) -> None:
         from src.core.config import DriftConfig
 
         with pytest.raises(ValidationError):
-            DriftConfig(intraday_evaluation_interval_minutes=481)
-
-    def test_intraday_evaluation_interval_negative_raises(self) -> None:
-        """intraday_evaluation_interval_minutes=-1 below ge=0, Pydantic rejects."""
-        from src.core.config import DriftConfig
-
-        with pytest.raises(ValidationError):
-            DriftConfig(intraday_evaluation_interval_minutes=-1)
-
-    def test_slippage_scalar_invalid_literal_raises(self) -> None:
-        """slippage_scalar='p99' not in Literal['mean', 'median'], Pydantic rejects."""
-        from src.core.config import DriftConfig
-
-        with pytest.raises(ValidationError):
-            DriftConfig(slippage_scalar="p99")  # type: ignore[arg-type]
-
-    def test_per_strategy_override_valid_sigma_ordering(self) -> None:
-        """Per-strategy override with valid sigma ordering succeeds."""
-        from src.core.config import DriftConfig, PerStrategyDriftOverride
-
-        cfg = DriftConfig(
-            per_strategy_overrides={
-                "my_sma": PerStrategyDriftOverride(
-                    sigma_warn=2.0,
-                    sigma_pause=2.5,
-                    sigma_flatten=4.0,
-                ),
-            },
-        )
-        assert "my_sma" in cfg.per_strategy_overrides
-
-    def test_per_strategy_override_invalid_sigma_ordering_raises(self) -> None:
-        """Per-strategy override with sigma_warn > global sigma_pause raises.
-
-        Override sets only sigma_warn=5.0, leaving pause/flatten at global
-        defaults (2.0/3.0). Resolved ordering: 5.0 < 2.0 < 3.0 is invalid.
-        """
-        from src.core.config import DriftConfig, PerStrategyDriftOverride
-
-        with pytest.raises(ValidationError, match="per_strategy_override 'bad'.*not strictly ordered"):
-            DriftConfig(
-                per_strategy_overrides={
-                    "bad": PerStrategyDriftOverride(sigma_warn=5.0),
-                },
-            )
-
-    def test_per_strategy_override_escalation_metric_not_in_tracked_raises(self) -> None:
-        """Per-strategy override with escalation_metric not in its tracked_metrics raises."""
-        from src.core.config import DriftConfig, PerStrategyDriftOverride
-
-        with pytest.raises(
-            ValidationError,
-            match="per_strategy_override 'bad'.*escalation metric 'calmar' not in tracked_metrics",
-        ):
-            DriftConfig(
-                per_strategy_overrides={
-                    "bad": PerStrategyDriftOverride(
-                        tracked_metrics=["sharpe", "max_drawdown"],
-                        escalation_metrics=["calmar"],
-                    ),
-                },
-            )
-
-    def test_per_strategy_drift_override_all_none_succeeds(self) -> None:
-        """PerStrategyDriftOverride with all None fields (empty override) is valid."""
-        from src.core.config import PerStrategyDriftOverride
-
-        ovr = PerStrategyDriftOverride()
-        assert ovr.sigma_warn is None
-        assert ovr.sigma_pause is None
-        assert ovr.sigma_flatten is None
-        assert ovr.escalation_metrics is None
-        assert ovr.tracked_metrics is None
-        assert ovr.absolute_thresholds is None
+            DriftConfig(**values)
 
 
 # ══════════════════════════════════════════════════════════════════════════════

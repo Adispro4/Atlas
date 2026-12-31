@@ -9,7 +9,6 @@ from src.core.errors import (
     BundleIngestError,
     CapitalAllocationError,
     ConfigurationError,
-    DriftError,
     IBKRConnectionError,
     IBKRError,
     PipelineError,
@@ -235,7 +234,7 @@ class TestModuleAll:
     """Tests for __all__ exports."""
 
     def test_contains_expected_count(self) -> None:
-        assert len(__all__) == 31
+        assert len(__all__) == 30
 
     def test_contains_expected_names(self) -> None:
         expected = {
@@ -245,7 +244,6 @@ class TestModuleAll:
             "ConfigurationError",
             "CorrelationError",
             "DataNotAvailableError",
-            "DriftError",
             "ErrorPolicy",
             "EvaluationError",
             "IBKR_ERROR_CLASSIFICATION",
@@ -288,7 +286,6 @@ class TestModuleAll:
             "ConfigurationError",
             "CorrelationError",
             "DataNotAvailableError",
-            "DriftError",
             "ErrorPolicy",
             "EvaluationError",
             "IBKRConnectionError",
@@ -1044,55 +1041,3 @@ class TestStateFamilyClosure:
             assert not issubclass(exc_class, ConfigurationError)
             assert not issubclass(exc_class, IBKRError)
             assert not issubclass(exc_class, PipelineError)
-
-
-# ─── DriftError Tests (Feature 5.3, Task 1.5) ───────────────────────────────
-
-
-class TestDriftError:
-    """Tests for DriftError — Feature 5.3 (Live Drift Monitor).
-
-    DriftError is raised for drift monitor operational errors (registry
-    DB read failures, metric computation errors, configuration resolution
-    failures).  Not used for sigma threshold breaches.
-    """
-
-    def test_is_subclass_of_exception(self) -> None:
-        assert issubclass(DriftError, Exception)
-
-    def test_instantiation_stores_message(self) -> None:
-        err = DriftError("registry read failed")
-        assert err.message == "registry read failed"
-
-    def test_message_attribute_reflects_constructor_arg(self) -> None:
-        msg = "malformed metrics_json for strategy_a"
-        err = DriftError(msg)
-        assert err.message is msg
-
-    def test_str_representation_equals_message(self) -> None:
-        err = DriftError("config resolution failure")
-        assert str(err) == "config resolution failure"
-
-    def test_can_be_raised_and_caught(self) -> None:
-        with pytest.raises(DriftError, match="test"):
-            raise DriftError("test")
-
-    def test_can_be_caught_as_base_exception(self) -> None:
-        with pytest.raises(DriftError):
-            raise DriftError("base catch")
-
-    def test_empty_message_stored(self) -> None:
-        err = DriftError("")
-        assert err.message == ""
-
-    def test_not_caught_by_configuration_error_handler(self) -> None:
-        assert not issubclass(DriftError, ConfigurationError)
-
-    def test_not_caught_by_ibkr_error_handler(self) -> None:
-        assert not issubclass(DriftError, IBKRError)
-
-    def test_not_caught_by_state_error_handler(self) -> None:
-        assert not issubclass(DriftError, StateError)
-
-    def test_not_caught_by_pipeline_error_handler(self) -> None:
-        assert not issubclass(DriftError, PipelineError)

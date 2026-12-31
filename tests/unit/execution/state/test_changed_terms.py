@@ -156,3 +156,31 @@ def test_an_unknown_strategy_is_not_paused(tmp_path: Path) -> None:
             assert _pause(state, "new") is False
 
     _run(body)
+
+
+def _with_rule(**rule: Any) -> SystemConfig:
+    config = _config().model_dump()
+    config["drift"] = {"strategies": {"ant": rule}}
+    return SystemConfig.model_validate(config)
+
+
+@pytest.mark.parametrize(
+    "rule", [{"drift_action": "automatic"}, {"drift_action": "automatic", "pause_at_fall_pct": 12}]
+)
+def test_a_changed_drift_rule_pauses_only_its_strategy(tmp_path: Path, rule: dict[str, Any]) -> None:
+    paused, _runs, states = _starts(tmp_path, _with_rule(**rule))
+    assert paused == ["ant"]
+    assert states == {"ant": "paused", "bee": "active"}
+
+
+def test_a_setting_that_the_older_version_did_not_know_is_no_change(tmp_path: Path) -> None:
+    async def body() -> None:
+        async with _open(tmp_path) as (state, _ledger):
+            state.activate_strategy("ant")
+            state.save_terms("ant", {"weight": 0.1, "daily_loss_limit": 2000.0})
+            assert await pause_after_changes(state, _with_rule(drift_action="automatic"), ["ant"], None) == []
+            saved = state.load_terms("ant")
+            assert saved is not None
+            assert saved["drift_action"] == "automatic", "from now on it counts"
+
+    _run(body)

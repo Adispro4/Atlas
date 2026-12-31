@@ -14,6 +14,7 @@ from typing import TYPE_CHECKING, Any
 
 from src.backtest.promotion import Stage, examine
 from src.core.definitions import BUILT_FILES, DefinitionStore, StoredDefinition
+from src.core.drift import limits_of
 from src.core.releases import ReleaseError, ReleaseStore, what_is_open
 from src.strategy.building import check_draft
 from src.strategy.changes import changes_between
@@ -25,6 +26,7 @@ if TYPE_CHECKING:
     from collections.abc import Mapping
 
     from src.core.config import SystemConfig
+    from src.core.drift import Expected
     from src.core.releases import Release, TestedForm
     from src.strategy.definition import StrategyDraft
 
@@ -67,6 +69,24 @@ def preview(config: SystemConfig, run_id: str, strategy: str, *, name: str | Non
             "listed": listed,
             "weight": config.capital.strategy_weights.get(found.name) if listed else None,
         },
+        "drift": _drift(config, found.expected),
+    }
+
+
+def _drift(config: SystemConfig, expected: Expected | None) -> dict[str, Any] | None:
+    """The falls at which the drift check speaks up. ``None`` if falls will not be judged."""
+    if expected is None:
+        return None
+    look_share, act_share = config.drift.look_share, config.drift.act_share
+    limits = limits_of(expected.returns, look_share, act_share)
+    if limits is None:
+        return None
+    return {
+        "look": limits.look,
+        "act": limits.act,
+        "days": len(expected.returns),
+        "look_share": look_share,
+        "act_share": act_share,
     }
 
 

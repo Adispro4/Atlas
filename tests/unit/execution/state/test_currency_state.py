@@ -554,11 +554,11 @@ def test_migration_from_version_5_adds_what_a_change_outside_atlas_needs(tmp_pat
     with sqlite3.connect(tmp_path / "live_state.sqlite") as conn:
         conn.execute("ALTER TABLE strategy_trades DROP COLUMN price_unknown")
         conn.execute("DROP TABLE outside_executions")
-        conn.execute("DELETE FROM schema_version WHERE version = 6")
+        conn.execute("DELETE FROM schema_version WHERE version >= 6")
 
     async def body() -> None:
         async with _open(tmp_path) as (state, ledger):
-            assert _rows(state, "SELECT MAX(version) FROM schema_version") == [(6,)]
+            assert _rows(state, "SELECT MAX(version) FROM schema_version") == [(7,)]
             assert _rows(state, "SELECT quantity, price_unknown FROM strategy_trades ORDER BY id") == [(10, 0), (4, 0)]
             assert _rows(state, "SELECT COUNT(*) FROM outside_executions") == [(0,)]
             state.rehydrate_positions(ledger)

@@ -20,6 +20,7 @@ from src.core.errors import IBKRError
 from src.core.waiting import sleep_or_stop
 from src.execution.orchestration import schedule as schedule_module
 from src.execution.orchestration.instruments import OtherSymbol
+from src.execution.orders.sizes import PositionSizes
 from src.strategy.models import PositionView
 
 
@@ -34,6 +35,7 @@ if TYPE_CHECKING:
     from src.core.types import NotifierProtocol
     from src.execution.orchestration.broker_requests import BrokerRequests
     from src.execution.orchestration.dispatcher import _ActiveStrategy
+    from src.execution.orchestration.drift_check import DriftCheck
     from src.execution.orchestration.instruments import Instrument, InstrumentFinder
     from src.execution.orchestration.schedule import MorningSchedule
     from src.execution.orchestration.turns import MorningTurns
@@ -69,6 +71,8 @@ class DailyRunner:
         notifier: NotifierProtocol | None = None,
         calendars: Mapping[str, MorningSchedule] | None = None,
         turns: MorningTurns | None = None,
+        sizes: PositionSizes | None = None,
+        drift: DriftCheck | None = None,
     ) -> None:
         self._schedules = schedules
         """By name of the market."""
@@ -82,6 +86,8 @@ class DailyRunner:
         self._checker = checker
         self._notifier = notifier
         self._turns = turns
+        self._sizes = sizes if sizes is not None else PositionSizes()
+        self._drift = drift
 
     async def find_instrument(
         self, strategy_name: str, *stop: asyncio.Event, reads: Sequence[str] = ()
@@ -267,6 +273,8 @@ class DailyRunner:
             reason = f"IBKR did not say how many sessions its position is old: {exc or 'no answer'}"
             await self._give_up(day, [strategy], reason)
             return
+        if self._drift is not None:
+            await self._drift.catch_up(strategy.name)
         when, close = frame.index[-1].to_pydatetime(), float(frame["close"].iloc[-1])
         self._prices.update_close(symbol, close, when)
         strategy.bars_delivered = max(strategy.bars_delivered, len(frame))
@@ -278,9 +286,10 @@ class DailyRunner:
         held = self._ledger.get_position(strategy_name, symbol)
         if not held.quantity:
             return None
+        quantity = self._sizes.as_wanted(strategy_name, symbol, held.quantity)
         return PositionView(
             side="long" if held.quantity > 0 else "short",
-            quantity=float(abs(held.quantity)),
+            quantity=float(abs(quantity)),
             avg_entry_price=float(held.avg_entry_price),
             sessions_held=await schedule.sessions_held(held.entry_time.astimezone(schedule.market.zone).date()),
         )

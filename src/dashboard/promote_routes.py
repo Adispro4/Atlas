@@ -27,6 +27,8 @@ from src.core import backtest_results as data
 from src.core.const import NAME_PATTERN
 from src.core.errors import ConfigurationError
 from src.core.releases import ReleaseError, ReleaseStore, what_is_open
+from src.dashboard import formatting
+from src.dashboard.account_view import default_weight, portfolio_of
 from src.dashboard.actions import ActionRefused, request_info
 from src.dashboard.backtest_routes import beside_holding
 from src.dashboard.backtest_shared import backtest_store, currency_of, day_words, figure_lines, period_words
@@ -224,12 +226,67 @@ async def _preview(dashboard: Dashboard, run_id: str, strategy: str, name: str) 
     return {"problem": None, **answer}
 
 
+def _offered(dashboard: Dashboard, found: dict[str, Any]) -> tuple[float | None, float | None, str, str | None]:
+    """The weight that the release would get, the equity to start with, its currency, and why no amount is known."""
+    database = database_of(dashboard)
+    account = next(
+        (a for a in dashboard.settings.accounts if a.mode == "paper" and a.releases_db == database),
+        None,
+    )
+    weight = found["in_portfolio"]["weight"]
+    if account is None:
+        return weight, None, "", "No paper account of the dashboard reads these releases."
+    try:
+        risk = check_account(account.config_path).risk
+    except ConfigurationError as exc:
+        return weight, None, "", f"The config of the paper account cannot be read. {exc}"
+    if weight is None:
+        portfolio, problem = portfolio_of(dashboard, account.mode)
+        if portfolio is None:
+            return None, None, "", problem
+        offer = default_weight([entry.weight for entry in portfolio.portfolio.strategies.values()])
+        if offer is None:
+            return None, None, "", "The weights in the portfolio add up to 100% already."
+        weight = float(offer) / 100
+    return weight, risk.initial_equity, risk.base_currency, None
+
+
+def _falls(dashboard: Dashboard, found: dict[str, Any]) -> dict[str, Any] | None:
+    """The two limits of the drift check in words. ``None`` if falls will not be judged."""
+    drift = found["drift"]
+    if drift is None:
+        return None
+    weight, equity, currency, problem = _offered(dashboard, found)
+    rows = [
+        {
+            "fall": formatting.percent(drift[key]),
+            "often": f"{drift[share] * 100:g}",
+            "level": level,
+            "amount": None
+            if weight is None or equity is None
+            else formatting.money(drift[key] * weight * equity, currency),
+        }
+        for key, share, level in (
+            ("look", "look_share", "Look at it when you can"),
+            ("act", "act_share", "Look at it soon"),
+        )
+    ]
+    return {
+        "rows": rows,
+        "days": drift["days"],
+        "weight": None if weight is None else formatting.percent(weight),
+        "equity": None if equity is None else formatting.money(equity, currency),
+        "problem": problem,
+    }
+
+
 async def _context(
     dashboard: Dashboard, run_id: str, strategy: str, name: str, note: str, choice: str
 ) -> dict[str, Any]:
     found = await _preview(dashboard, run_id, strategy, name)
     facts = await run_in_threadpool(_run_facts, dashboard, run_id, strategy) if _RUN_ID.fullmatch(run_id) else None
     keep = choice == "keep"
+    falls = await run_in_threadpool(_falls, dashboard, found) if found["problem"] is None else None
     positions: dict[str, float] = {}
     blocker: str | None = None
     if found["problem"] is None:
@@ -248,6 +305,7 @@ async def _context(
     return {
         "preview": found,
         "facts": facts,
+        "falls": falls,
         "askable": bool(_RUN_ID.fullmatch(run_id) and NAME_PATTERN.fullmatch(strategy)),
         "run_id": run_id,
         "strategy": strategy,
