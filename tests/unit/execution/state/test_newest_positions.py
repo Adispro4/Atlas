@@ -29,3 +29,9 @@ def test_newest_report_wins_even_from_another_exchange() -> None:
 def test_invalid_reports_are_left_out() -> None:
     broken = {**_report("AAPL", 1), "position": "one"}
     assert newest_positions([_report("AAPL", 2), broken]) == {("AAPL", "STK", "NASDAQ", "USD"): Decimal(2)}
+
+
+def test_converted_money_is_no_position() -> None:
+    converted = _report("GBP", -10_000)
+    converted["contract"]["secType"] = "CASH"
+    assert newest_positions([converted, _report("AAPL", 1)]) == {("AAPL", "STK", "NASDAQ", "USD"): Decimal(1)}
