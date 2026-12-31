@@ -15,6 +15,7 @@ from src.core import releases
 from src.core.config import StressTestConfig
 from src.core.releases import ReleaseError
 from src.core.research_store import NewStep
+from src.core.set_aside import SetAsideStore
 from src.data.historical.metadata import MetadataIndex
 from src.strategy.ranges import Range
 from tests.unit.backtest.research_lab import DIP, START, Lab
@@ -73,6 +74,24 @@ def test_without_a_search_walk_forward_and_the_check_are_enough(lab: Lab) -> Non
     stages = {stage["name"]: stage for stage in release.stages}
     assert stages["search"]["text"] == "not needed, because no ranges of numbers were tried"
     assert (stages["unseen data"]["value"], stages["unseen data"]["mark"]) == (done.result["score"], 0.5)  # type: ignore[index]
+
+
+def test_what_is_set_aside_is_not_promoted_and_what_trades_is_not_set_aside(lab: Lab) -> None:
+    walk(lab, start=START)
+    run_id = passed(check(lab))
+    decisions = SetAsideStore(lab.database)
+    decisions.add("dip", 1, "too much like trend_ko")
+
+    assert missing(lab, run_id)["set aside"].endswith(
+        ": too much like trend_ko. Take it back first with `research.py define take-back dip`"
+    )
+    with pytest.raises(ReleaseError, match="version 1 was set aside"):
+        promote(lab.config(), run_id, "dip")
+
+    decisions.take_back("dip", 1)
+    assert promote(lab.config(), run_id, "dip", name="dip_aaa").name == "dip_aaa"
+    with pytest.raises(ValueError, match="released for trading as dip_aaa"):
+        decisions.add("dip", 1, "no edge")
 
 
 def test_a_backtest_alone_is_not_enough(lab: Lab) -> None:

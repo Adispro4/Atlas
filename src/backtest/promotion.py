@@ -32,6 +32,7 @@ from src.core.releases import (
     what_is_open,
 )
 from src.core.research_store import ResearchStore
+from src.core.set_aside import SetAsideStore
 from src.data.historical.providers import IBKR
 from src.strategy.validation_gate import validate_strategy_source
 
@@ -223,7 +224,23 @@ def _stages(config: SystemConfig, run: _Run) -> list[Stage]:
             else "IBKR's prices",
         ),
         *_research_stages(config, run, form),
+        *_set_aside_stage(config, run, form),
     ]
+
+
+def _set_aside_stage(config: SystemConfig, run: _Run, form: TestedForm) -> list[Stage]:
+    """What Adam has set aside is not promoted (R74). No stage for the others."""
+    version = next(item for item in run.request["strategies"] if item["name"] == form.strategy).get("version")
+    if version is None:  # written as code
+        return []
+    decided = SetAsideStore(Path(config.storage.strategy_registry_db)).get(form.strategy, version)
+    if decided is None:
+        return []
+    text = (
+        f"version {version} was set aside on {decided.created_at[:10]}: {decided.reason}. "
+        f"Take it back first with `research.py define take-back {form.strategy}`"
+    )
+    return [Stage("set aside", passed=False, value=decided.reason, mark=None, text=text)]
 
 
 def _research_stages(config: SystemConfig, run: _Run, form: TestedForm) -> list[Stage]:

@@ -571,6 +571,38 @@ A step that is finished already for exactly this form, with today's costs and fr
 
 *Older engines (R13).* Their commands say once, at the start, that they do not follow the rules of live trading and that their results cannot be promoted. The dashboard does not show their results.
 
+**Design of the path from idea to live (task 13).**
+
+*What is right has one source.* The dashboard works out nothing itself. `research.py path [NAME ...] [--version N]` answers with one JSON line: `ok`, `strategies` and `criteria`. It judges with the functions that already judge: `check_stages()` for what promotion needs, `shortcomings()` for the check, `flags_of()` for a search, `stress_shortcomings()`, and `done_backtest()`, `done_walk_forward()` and `done_robustness()` of `cycle.py` for whether a step was done with exactly today's form. The code is in `src/backtest/research_path.py`. Without names it covers every strategy that is not deleted, each with its newest version. A strategy that cannot be read gets a `problem` and does not hide the others.
+
+*For each strategy:*
+
+| Field | Content |
+|---|---|
+| `strategy`, `version`, `versions_tested` | |
+| `state` | `draft` (no finished backtest to develop of today's form), `tested`, `ready` (every stage of `check_stages()` for the run of its check has passed), `on_paper`, `live` (a release in use has exactly this form), `set_aside` |
+| `reason` | Why it is set aside: `text`, `at`, `by` (`check` or who decided), `can_take_back` (only for a decision) |
+| `releases` | Every release in use of this strategy: `name`, `id`, `level`, `since`, `same_form` (whether it is the form of this version) and `no_entries` (from `why_no_entries()`). The newest retired one with its reason, if none is in use |
+| `steps` | The nine steps of section 7 in order, each with `step`, `state`, `criteria`, `text` and `link` (`{"kind": "run" or "step", "id": …}` or `null`) |
+| `next` | What to do now, as `action` and `text`: `idea`, `backtest`, `search`, `walk_forward`, `check`, `costs`, `stress`, `monte_carlo`, `correlation`, `promote`, `new_version` or `wait` |
+
+- **Steps:** `build`, `backtest`, `search`, `check`, `robustness`, `promote`, `paper`, `promote_live`, `drift`. `search` stands for step 3, search and walk-forward together.
+- **State of a step:** `done`, `failed`, `next` (the first one that is not done and not failed), `open`, `not_needed` (the search without ranges, with the walk-forward still listed as a criterion) or `outdated` (it was done with this version, but the code, a setting or the costs have changed since; `text` says what, from `changes_since()`).
+- **Criterion:** `text`, `value`, `mark` (both as they are shown, or `null`), `passed` (`true`, `false`, or `null` if it is not known yet) and `required`. Robustness is not required, apart from a required stress period. It carries the warnings of step 5 in section 7: walk-forward efficiency, Sharpe and drawdown against the first 70%, correlation above the limit.
+- **Paper, live, drift:** `open` until the parts of `live.py` exist (tasks 16 to 20). Paper then says since when it trades, and nothing about numbers of trades.
+- **Set aside** is either Adam's decision (`src/core/set_aside.py`, built) or the newest check of this version on IBKR's prices, if `shortcomings()` finds something. A check that has too few trades is not a proof against the strategy: the state stays `tested`, the step `failed`, and `next` says to use a longer period or more symbols. A new version starts again as `draft`. A strategy whose only releases are retired and that has no newer version than theirs counts as set aside with the reason of the retirement.
+
+*Criteria.* `src/core/criteria.py`: `criteria_of(config)` gives name, words and value of every mark that the path uses: smallest number of closed trades, share of the neighbours, confidence, trades on unseen days, turnover, share of the days kept aside, required stress periods with their marks, and the limits of the warnings. `CriteriaLog.record(config)` saves them in `research_criteria` (time, JSON) if they differ from the last ones, and `changes()` lists what changed and when, with old and new value. `path`, `promote`, `step check` and `cycle` record at their start. Releases keep the marks of their promotion in `stages`, and nothing reads the log to decide.
+
+*Commands for setting aside:* `research.py define set-aside NAME --reason TEXT [--created-by WHO]` for the newest version, and `define take-back NAME`. They answer as the other actions of `define` do.
+
+*Pages.*
+
+- **Strategies:** each row gets "Stands at" (state in words, and the next thing to do as a link) from `/parts/strategies/path`, loaded after the page, because the command takes a second or two. Until then the cell shows "…", and after an error "Not known" with the reason once above the table. The answer is kept in memory until the research database, its `-wal` file, the config or a source file in `src/` changes. Strategies that are set aside are in a section of their own below, closed at first, with version, reason, day, and "Change" and "Copy".
+- **Steps of a strategy:** the path at the top, one line for each step with its state in words and a mark that does not rely on colour, its criteria with value and mark, the link to the run or step, and one button for the next action. It replaces nothing that is there. "Set aside…" asks for the reason, "Take back" is offered where it is possible.
+- **Criteria:** a card on the page of the steps, closed at first: today's marks, and the changes with their day. It says that they come from the config and that releases keep theirs.
+- "Promote" is no button yet. The page says that promotion comes with the pages of paper trading and gives the command (task 17).
+
 **Design of the comparison with holding (R80).** For the days of a result: the traded symbol bought with everything at the first open and held, or the symbols of a list in equal parts, in the currency of the switch, without costs, beside cash at `backtest.cash_rate_pct`. It is worked out from the stored prices by `src/backtest/holding.py` when a run is saved, and stored with it, so that a later change of prices does not alter it.
 
 - For each strategy: its traded symbols, not those that it only reads. For the whole portfolio: each strategy's weight in the holding of that strategy, and the rest as money without interest.
