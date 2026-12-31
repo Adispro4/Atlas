@@ -45,7 +45,7 @@ class AtOpen(Component):
     type: Literal["open"] = "open"
 
     def price(self, market: Market) -> float | None:  # noqa: ARG002
-        """The limit, or ``None`` for the usual one."""
+        """The price from which stop-loss and target count, or ``None`` for the last close."""
         return None
 
     def text(self) -> str:
@@ -65,14 +65,38 @@ class AtLimit(Component):
         return self
 
     def price(self, market: Market) -> float | None:
-        """The limit, or ``None`` for the usual one."""
+        """The limit."""
         return market.last(self.at)
 
     def text(self) -> str:
         return f"on the next day at {self.at.text()} or better"
 
 
-Entry = Annotated[AtOpen | AtLimit, Field(discriminator="type")]
+class AtLevel(Component):
+    label = "Breakout"
+    help = (
+        "Only once the price has risen to this level (for a short position: fallen to it). If it opens beyond the "
+        "level, it enters at the open. It pays at most the usual percentage more than the level. An order that is "
+        "not filled ends with the day. A weekly strategy sends it again each day until its next decision."
+    )
+
+    type: Literal["level"] = "level"
+    at: Value = Field(title="Level")
+
+    @model_validator(mode="after")
+    def _check(self) -> AtLevel:
+        _need_price(self.at)
+        return self
+
+    def price(self, market: Market) -> float | None:
+        """The level."""
+        return market.last(self.at)
+
+    def text(self) -> str:
+        return f"once the price reaches {self.at.text()}"
+
+
+Entry = Annotated[AtOpen | AtLimit | AtLevel, Field(discriminator="type")]
 
 
 # ── Stop-loss and target ─────────────────────────────────────────────────────
@@ -460,7 +484,7 @@ def describe(definition: SingleDefinition | RankedDefinition, symbol: str = "", 
         if side is None:
             continue
         lines.append(f"{verb} {side.entry.text()} when {_plain(side.when)}.")
-        origin = "the last close" if isinstance(side.entry, AtOpen) else "the limit"
+        origin = {"open": "the last close", "limit": "the limit", "level": "that level"}[side.entry.type]
         stop, target = _distance(side.stop, away, origin), _distance(side.target, towards, origin)
         lines.append(f"Stop-loss: {stop}. Target: {target}.")
         closing = [] if side.close_when is None else [f"when {_plain(side.close_when)}"]
@@ -510,6 +534,7 @@ def _distance(part: Component, word: str, origin: str) -> str:
 _OTHERS: tuple[type[Component], ...] = (
     AtOpen,
     AtLimit,
+    AtLevel,
     ByPercent,
     ByAtr,
     ByAmount,
@@ -528,7 +553,7 @@ def components_schema() -> dict[str, Any]:
     groups: dict[str, tuple[type[Component], ...]] = {
         "value": VALUES,
         "condition": CONDITIONS,
-        "entry": (AtOpen, AtLimit),
+        "entry": (AtOpen, AtLimit, AtLevel),
         "stop": (ByPercent, ByAtr, ByAmount, AtPrice),
         "target": (ByPercent, ByAtr, ByAmount, ByRisk, AtPrice),
         "size": (ShareOfCapital, RiskOfCapital, FixedShares),

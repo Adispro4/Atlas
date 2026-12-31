@@ -35,7 +35,7 @@ if TYPE_CHECKING:
 __all__ = ["_prepared", "research"]  # fixtures
 
 UK = ZoneInfo("Europe/London")
-CURRENCY = {"CSPX": "USD", "VUAG": "GBP", "AAPL": "USD", "KO": "USD", "PEP": "USD"}
+CURRENCY = {"CSPX": "USD", "VUAG": "GBP", "AAPL": "USD", "KO": "USD", "PEP": "USD", "MSFT": "USD"}
 MARKET = {symbol: LONDON if symbol in {"CSPX", "VUAG"} else US for symbol in CURRENCY}
 
 
@@ -65,11 +65,20 @@ def _draft(name: str, symbol: str, reads: str, schedule: str = "daily") -> dict[
     }
 
 
+def _breakout(name: str, symbol: str, reads: str) -> dict[str, Any]:
+    """The same, but it enters only above the highest close of two days, on any day of the week."""
+    draft = _draft(name, symbol, reads, "weekly")
+    level = {"type": "level", "at": {"type": "highest", "days": 2, "source": CLOSE}}
+    draft["definition"]["long"]["entry"] = level
+    return draft
+
+
 DRAFTS = {
     "london": _draft("london", "CSPX", "KO"),
     "new_york": _draft("new_york", "AAPL", "VUAG"),
     "weekly": _draft("weekly", "PEP", "VUAG", "weekly"),
     "at_home": _draft("at_home", "PEP", "KO"),
+    "breakout": _breakout("breakout", "MSFT", "VUAG"),
 }
 READS = {name: draft["definition"]["long"]["close_when"]["left"]["symbol"] for name, draft in DRAFTS.items()}
 
@@ -244,7 +253,9 @@ def test_conditions_on_another_symbol_decide_live_as_they_were_tested(
         ]
         assert sorted(signals, key=str) == sorted(live, key=str)
         assert fills == matches._fills_of(harness, name)
-        assert fills, f"{name} traded nothing, so it shows nothing"
+        sent = [day for day, outcome, _reason, _wanted in live if outcome == "submitted"]
+        sent_again = name == "breakout" and len({day for day in sent if (day - sent[0]).days < 5}) > 1
+        assert fills or sent_again, f"{name} traded nothing, so it shows nothing"
         missed = [str(reason) for _day, outcome, reason, _wanted in live if outcome == "missed"]
         gone = prices.missing[1]
         texts = (

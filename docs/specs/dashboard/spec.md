@@ -828,6 +828,8 @@ All pages of an account get a row of links at the top (`parts/account_links.html
 
 - The review found that the daily comparison (R50) did not know half size (R73), so it would have reported a strategy at half size as a difference on every day. `PositionSizes` moved to `src/core/position_sizes.py`. `read_traded_past()` reads the size of each day from `size_changes`, and the backtest of a release uses the same rounding as live trading: positions keep their share until they are closed, a universe strategy fills up at full size. An ordinary backtest is not affected.
 - The smaller size at the start of live trading (R81, task 31) can use the same factor, and is then compared correctly too.
+- **Breakout entry** (section 5, after the stop entries of `docs/specs/stop-entries/spec.md`): the component `level` for strategies of one symbol. Stop-loss, target and a size by risk count from the level. The highest price to pay follows from `risk.entry_stop_limit_pct`. Not for ranked lists.
+- An entry whose level was not reached is no incident. The drift check measures its slippage from the level, or from the open if the day opened beyond it.
 
 **Design of the comparison with holding (R80).** For the days of a result: the traded symbol bought with everything at the first open and held, or the symbols of a list in equal parts, in the currency of the switch, without costs, beside cash at `backtest.cash_rate_pct`. It is worked out from the stored prices by `src/backtest/holding.py` when a run is saved, and stored with it, so that a later change of prices does not alter it.
 

@@ -73,6 +73,22 @@ def test_a_limit_is_the_entry_from_which_stop_and_target_count() -> None:
     assert found["metadata"]["stop_loss_price"] == pytest.approx(50.5 * 0.95)
 
 
+@pytest.mark.parametrize(("sign", "level", "stop", "goal"), [(1, 110.0, 104.5, 121.0), (-1, 90.0, 94.5, 81.0)])
+def test_a_breakout_waits_for_its_level(sign: int, level: float, stop: float, goal: float) -> None:
+    at = {"type": "times", "left": CLOSE, "right": number(level / 101)}
+    rules = side(above(CLOSE, number(1)), entry={"type": "level", "at": at})
+    risky = {"type": "risk", "percent": 0.5}
+    found = answer(single(**{"long" if sign > 0 else "short": rules}, size=risky), RISING)
+
+    assert found["signal"] == sign
+    assert found["metadata"]["entry_stop_price"] == pytest.approx(level)
+    assert "limit_price" not in found["metadata"]
+    assert found["metadata"]["stop_loss_price"] == pytest.approx(stop)
+    assert found["metadata"]["take_profit_price"] == pytest.approx(goal)
+    assert found["capital_share"] == pytest.approx(0.1), "loses 5% of what is invested at the level"
+    SignalOutput.model_validate(found)
+
+
 def test_a_stop_on_the_wrong_side_opens_nothing() -> None:
     wrong = {"type": "price", "at": {"type": "highest", "days": 3}}
     found = answer(single(long=side(above(CLOSE, number(1)), stop=wrong)), FALLING)

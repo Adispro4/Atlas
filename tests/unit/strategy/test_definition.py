@@ -69,6 +69,11 @@ SHARED: list[tuple[dict[str, Any], str, str]] = [
         "definition.long.entry",
         "must come from the traded symbol",
     ),
+    (
+        single(long=side(above(CLOSE, number(1)), entry={"type": "level", "at": number(100)})),
+        "definition.long.entry",
+        "is not a price",
+    ),
     (single(long=side(above(CLOSE, number(1)), stop={"type": "risk"})), "definition.long.stop", "input tag 'risk'"),
     (ranked(symbols=["AAA", "AAA"]), "definition", "twice"),
     (ranked(symbols=["AAA", "b b"]), "definition", "not a symbol: 'b b'"),
@@ -157,6 +162,14 @@ def test_the_words_for_a_strategy_of_one_symbol() -> None:
         "Reads PEP without trading it.",
     ]
     assert definition.bars_needed == 200
+
+
+def test_the_words_for_a_breakout() -> None:
+    level = {"type": "level", "at": {"type": "highest", "days": 20}}
+    lines = describe(SingleDefinition.model_validate(single(long=side(above(CLOSE, number(1)), entry=level))), "KO")
+    assert lines[1].startswith("Buy once the price reaches the highest of the ")
+    assert lines[1].endswith("over 20 days when the close is above 1.")
+    assert lines[2] == "Stop-loss: 5% below that level. Target: 10% above that level."
 
 
 def test_the_words_for_a_ranked_list() -> None:

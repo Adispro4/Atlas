@@ -16,6 +16,7 @@ from src.strategy.base import BaseStrategy, TimeframeLiteral
 from src.strategy.base_universe import BaseUniverseStrategy, RebalanceFrequencyLiteral
 from src.strategy.components import Market, ValueComponent
 from src.strategy.definition import (
+    AtLevel,
     AtPrice,
     CalmWeights,
     FixedShares,
@@ -101,8 +102,8 @@ class RuleStrategy(BaseStrategy):
         """Nothing to do: the position comes with the next call."""
 
     def _open(self, sign: int, side: Side, market: Market, close: float) -> SignalDict:
-        limit = side.entry.price(market)
-        entry = close if limit is None else limit
+        price = side.entry.price(market)
+        entry = close if price is None else price
         stop = _level(side.stop, market, entry, -sign, math.nan)
         target = _level(side.target, market, entry, sign, abs(entry - stop))
         if not all(math.isfinite(price) and price > 0 for price in (entry, stop, target)):
@@ -120,15 +121,17 @@ class RuleStrategy(BaseStrategy):
         elif isinstance(size, ShareOfCapital):
             share = size.percent / _PERCENT
         else:
-            # What it may lose, divided by what each invested unit loses at the stop-loss.
-            share = min(size.percent / _PERCENT * close / abs(entry - stop), 1.0)
+            # What it may lose, divided by what each invested unit loses at the stop-loss. A share of the
+            # capital buys at the last close, or at the most that an entry at a level can cost.
+            cost = entry if isinstance(side.entry, AtLevel) else close
+            share = min(size.percent / _PERCENT * cost / abs(entry - stop), 1.0)
         metadata: dict[str, Any] = {
             "stop_loss_price": stop,
             "take_profit_price": target,
             "values": _values(side.when, market),
         }
-        if limit is not None:
-            metadata["limit_price"] = limit
+        if price is not None:
+            metadata["entry_stop_price" if isinstance(side.entry, AtLevel) else "limit_price"] = price
         return {
             "signal": sign,
             "confidence": 1.0,

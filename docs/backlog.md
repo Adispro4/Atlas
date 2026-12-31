@@ -275,7 +275,6 @@ From running the live tests that place no orders on paper TWS: 47 of 65 passed.
 
 ## Dashboard and stop entries (31 December 2026)
 
-- [ ] **The builder cannot name a price at which an entry is made.** A strategy written as code can (`entry_stop_price`, `docs/specs/stop-entries/spec.md`), a built one cannot, so breakout strategies cannot be built in the dashboard yet. T2.
 - [ ] **`entry_stop_limit_pct` and `plain_stop_reserve_pct` are not on the Settings page.** They stand in `config/config.yaml`. T3.
 
 ## Feature 5.4 — Kill Switch & Circuit Breakers (2026-09-23)
