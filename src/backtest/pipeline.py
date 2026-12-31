@@ -511,6 +511,7 @@ class ResearchPipeline:
             commission_rate=cost_cfg.rate if cost_cfg else 0.005,
             commission_minimum=cost_cfg.minimum if cost_cfg else 1.0,
             commission_maximum_pct=cost_cfg.maximum_pct if cost_cfg else 0.5,
+            commission_model=cost_cfg.model if cost_cfg else "per_share",
         )
         self._sensitivity_analyzer: SensitivityAnalyzer = SensitivityAnalyzer(
             vectorbt_adapter=vbt_adapter,
@@ -1181,6 +1182,7 @@ class ResearchPipeline:
         import numpy as np
         import vectorbt as vbt
 
+        from src.backtest._numpy_fallback import simulate_orders
         from src.backtest.metrics import MetricsCalculator
         from src.core.const import BAR_SIZE_MINUTES
 
@@ -1234,17 +1236,31 @@ class ResearchPipeline:
         backtest_cfg = self._system_config.backtest
         cost_cfg = backtest_cfg.transaction_costs.get("equities", None)
         slippage_bps = float(backtest_cfg.default_slippage_bps)
-        commission_rate = cost_cfg.rate if cost_cfg else 0.005
+        # The commission of an order depends on its size: take the fee of each
+        # from the NumPy simulator, filling at the close like the run below.
+        run = simulate_orders(
+            close_arr,
+            close_arr,
+            entries,
+            exits,
+            slippage_bps,
+            cost_cfg.rate if cost_cfg else 0.005,
+            cost_cfg.minimum if cost_cfg else 1.0,
+            cost_cfg.maximum_pct if cost_cfg else 0.5,
+            initial_capital,
+            commission_model=cost_cfg.model if cost_cfg else "per_share",
+        )
 
         pf = vbt.Portfolio.from_signals(
             close=close_arr,
             open=close_arr,  # Force close-price fills (AC-4.4)
-            entries=entries,
-            exits=exits,
+            entries=run.long_entries,
+            exits=run.long_exits,
             init_cash=initial_capital,
             sl_stop=None,
             tp_stop=None,
-            fees=commission_rate,
+            fees=0.0,
+            fixed_fees=run.fees,
             slippage=slippage_bps / 10_000.0,
             freq="1D",
         )

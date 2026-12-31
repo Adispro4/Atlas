@@ -24,6 +24,8 @@ import numpy as np
 import pandas as pd
 from pydantic import BaseModel, Field, field_validator
 
+from src.core.const import BAR_SIZE_MINUTES
+
 
 if TYPE_CHECKING:
     from numpy.typing import NDArray
@@ -990,14 +992,16 @@ class SensitivityAnalyzer:
         all_metrics: list[dict[str, float]] = []
 
         # Determine bar duration for metrics (approximate from bar_size)
-        bar_duration_hours = _bar_size_to_hours(bar_size)
+        bar_duration_minutes = _bar_size_to_minutes(bar_size)
 
         for i in range(len(param_grid)):
             eq_curve = equity_curves[:, i] if i < equity_curves.shape[1] else np.array([])
             trade_pnls = trade_pnls_list[i] if i < len(trade_pnls_list) else np.array([])
             trade_records = trade_records_list[i] if i < len(trade_records_list) else np.array([])
 
-            metrics_dict = self._metrics_calculator.compute_all(eq_curve, trade_pnls, trade_records, bar_duration_hours)
+            metrics_dict = self._metrics_calculator.compute_all(
+                eq_curve, trade_pnls, trade_records, bar_duration_minutes
+            )
             all_metrics.append(metrics_dict)
 
         # Construct DataFrame matching CSV schema
@@ -1447,18 +1451,6 @@ class SensitivityAnalyzer:
 # ── Module-level helper ───────────────────────────────────────────────────────
 
 
-def _bar_size_to_hours(bar_size: str) -> float:
-    """Convert an IBKR bar size string to approximate duration in hours.
-
-    Used for annualization in MetricsCalculator during re-run path.
-    """
-    mapping: dict[str, float] = {
-        "1 min": 1.0 / 60.0,
-        "5 mins": 5.0 / 60.0,
-        "15 mins": 15.0 / 60.0,
-        "30 mins": 30.0 / 60.0,
-        "1 hour": 1.0,
-        "4 hours": 4.0,
-        "1 day": 6.5,  # RTH trading hours
-    }
-    return mapping.get(bar_size, 1.0)
+def _bar_size_to_minutes(bar_size: str) -> float:
+    """Minutes of trading in one bar, the unit that MetricsCalculator annualises with."""
+    return BAR_SIZE_MINUTES.get(bar_size, 5.0)

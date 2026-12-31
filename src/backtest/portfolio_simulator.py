@@ -76,6 +76,8 @@ INDICATOR_DISPATCH: dict[str, Callable[..., Any]] = {
     "stochastic": core.stochastic,
     "vwap": core.vwap,
     "obv": core.obv,
+    "highest": core.highest,
+    "lowest": core.lowest,
 }
 """Maps indicator name strings to ``src/indicators/core.py`` functions.
 
@@ -100,10 +102,13 @@ INDICATOR_INPUT_COLUMNS: dict[str, list[str]] = {
     "stochastic": ["high", "low", "close"],
     "vwap": ["close", "volume"],
     "obv": ["close", "volume"],
+    "highest": ["close"],
+    "lowest": ["close"],
 }
 """Each indicator function's fixed set of required OHLCV columns.
 
-For single-column indicators (sma, ema, rsi, macd, bollinger_bands),
+For single-column indicators (sma, ema, rsi, macd, bollinger_bands, highest,
+lowest),
 ``IndicatorRef.column`` overrides which OHLCV column is used as the
 primary input (default: ``"close"``).  For multi-column indicators
 (atr, adx, stochastic, vwap, obv), the column inputs are fixed by
@@ -120,7 +125,8 @@ class IndicatorRef(BaseModel):
     Attributes:
         indicator: Name of the indicator function (must be in INDICATOR_DISPATCH).
         column: Primary OHLCV input column (default: ``"close"``).  Only used
-            for single-column indicators (sma, ema, rsi, macd, bollinger_bands).
+            for single-column indicators (sma, ema, rsi, macd, bollinger_bands,
+            highest, lowest).
             Multi-column indicators (atr, adx, stochastic, vwap, obv) use
             fixed column sets per their function signatures.
         params: Numeric parameters passed to the indicator function (e.g. period=14).

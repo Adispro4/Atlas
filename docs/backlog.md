@@ -77,6 +77,13 @@ Left out of that work:
 - [ ] **Backtests round prices to cents**, not to the steps of a London fund (`src/backtest/strategy_backtest.py` calls `to_tick()` and `derived_entry_price()` without steps). The difference is below one step, at most 0.02%. T3.
 - [ ] **In a backtest with both markets, London's day is complete before New York decides**, stops and targets of the whole London session included, although New York's run is during London's day. Each turn uses the exchange rate of the last session of its own market. T3.
 
+## Parameter sweeps (found 31 December 2026)
+
+- [ ] **Sweeps saved before the fills were corrected are not comparable** with later ones (`fill_rules` 2 in the sweep JSON). Old `*_full_grid.csv` files hold the old numbers, and the sensitivity analysis can read them. Delete them, or run the sweep again.
+- [ ] **vectorbt does not run in the locked environment**: `vectorbt-rust` is not in `uv.lock`, and vectorbt 1.0.0 does not import with plotly 7. Sweeps use NumPy instead, with the same results. The path could be removed.
+- [ ] **Sweeps charge London symbols the US costs**, and count a day as 390 minutes in London too. The strategy backtest is right in both.
+- [ ] `src/cli/research/advanced_commands.py` (line 642) calls `VectorbtAdapter.execute_vectorized()` with parameters that it does not have, so that part of the trade analysis always fails.
+
 ## Live prices for London (deferred by Adam, 31 December 2026)
 
 - [ ] **Subscribe to live LSE prices, then repeat the London paper tests.** Paper TWS leaves sells of London funds unfilled for minutes (`docs/ibkr-market-data.md`). The missing subscription is the likely cause, not a proven one. **Until then, paper results of London strategies do not count as a fair test before live trading.**

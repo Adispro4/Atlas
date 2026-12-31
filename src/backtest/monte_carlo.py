@@ -1633,6 +1633,7 @@ def _regenerate_trade_data(  # noqa: PLR0912, PLR0915
         commission_rate=cost_cfg.rate if cost_cfg else 0.005,
         commission_minimum=cost_cfg.minimum if cost_cfg else 1.0,
         commission_maximum_pct=cost_cfg.maximum_pct if cost_cfg else 0.5,
+        commission_model=cost_cfg.model if cost_cfg else "per_share",
     )
 
     equity_curves, trade_pnls_list, trade_records_list = adapter.execute_vectorized(
