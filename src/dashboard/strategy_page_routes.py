@@ -9,6 +9,8 @@ from fastapi import APIRouter, Request
 from starlette.exceptions import HTTPException
 from starlette.responses import JSONResponse, Response
 
+from src.dashboard.actions import request_info
+from src.dashboard.comparison_view import comparison_card
 from src.dashboard.strategy_view import (
     bars_of,
     chart_symbols,
@@ -25,6 +27,7 @@ from src.dashboard.strategy_view import (
 if TYPE_CHECKING:
     from starlette.responses import HTMLResponse
 
+    from src.dashboard.comparer import Comparer
     from src.dashboard.rendering import Dashboard
     from src.dashboard.settings import Account
 
@@ -68,6 +71,7 @@ def page(request: Request, mode: str, name: str) -> HTMLResponse:
         f"/trading/{mode}",
         page=found,
         address=_address(mode, name),
+        comparison=comparison_card(dashboard, account, name),
         chart_symbols=symbols,
         chart_symbol=chart.get("chart_symbol"),
         chart_problem=chart.get("chart_problem"),
@@ -82,11 +86,35 @@ def page(request: Request, mode: str, name: str) -> HTMLResponse:
 @router.get("/parts/trading/{mode}/strategy/{name}")
 def live_part(request: Request, mode: str, name: str) -> HTMLResponse:
     """State, figures, positions and the drift check, for the refresh."""
-    dashboard, _ = _known(request, mode, name)
+    dashboard, account = _known(request, mode, name)
     return dashboard.render(
         "parts/trading_strategy.html",
         page=strategy_page(dashboard, mode, name),
         address=_address(mode, name),
+        comparison=comparison_card(dashboard, account, name),
+    )
+
+
+@router.post("/trading/{mode}/strategy/{name}/compare")
+def compare_now(request: Request, mode: str, name: str) -> Response:
+    """Queue the replay of this strategy at once, and say beside the button how that went."""
+    dashboard, _ = _known(request, mode, name)
+    comparer: Comparer = request.app.state.comparer
+    outcome = dashboard.actions.run_numbered(
+        request_info(request),
+        "comparison.start",
+        f"{mode} {name}",
+        {},
+        lambda action_id: comparer.request(mode, name, action_id),
+    )
+    queued = outcome.status == "done"
+    return dashboard.render(
+        "parts/account_result.html",
+        {"done": 200, "refused": 400, "failed": 500}[outcome.status],
+        status=outcome.status,
+        message=outcome.result,
+        link="/runs" if queued else None,
+        link_words="Runs" if queued else "",
     )
 
 

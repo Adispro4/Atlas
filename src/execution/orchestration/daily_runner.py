@@ -33,6 +33,7 @@ if TYPE_CHECKING:
     from src.core.bar_checks import BarChecker
     from src.core.contracts import EquityContract
     from src.core.types import NotifierProtocol
+    from src.execution.orchestration.bar_keeper import BarKeeper
     from src.execution.orchestration.broker_requests import BrokerRequests
     from src.execution.orchestration.dispatcher import _ActiveStrategy
     from src.execution.orchestration.drift_check import DriftCheck
@@ -73,6 +74,7 @@ class DailyRunner:
         turns: MorningTurns | None = None,
         sizes: PositionSizes | None = None,
         drift: DriftCheck | None = None,
+        keeper: BarKeeper | None = None,
     ) -> None:
         self._schedules = schedules
         """By name of the market."""
@@ -88,6 +90,7 @@ class DailyRunner:
         self._turns = turns
         self._sizes = sizes if sizes is not None else PositionSizes()
         self._drift = drift
+        self._keeper = keeper
 
     async def find_instrument(
         self, strategy_name: str, *stop: asyncio.Event, reads: Sequence[str] = ()
@@ -193,6 +196,8 @@ class DailyRunner:
             pause = _TURN_SECONDS if held_back and not missing else schedule_module.RETRY_SECONDS
             if waiting and not await sleep_or_stop(pause, *stop):
                 return
+        if self._keeper is not None:
+            await self._keeper.keep(fetched, day)
 
     async def _bars_for(
         self, schedule: MorningSchedule, strategy: _ActiveStrategy, day: date, fetched: dict[str, pd.DataFrame]

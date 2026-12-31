@@ -23,7 +23,15 @@ if TYPE_CHECKING:
     from src.core.config import DataConfig
 
 
-__all__: list[str] = ["AcceptedJumps", "BarChecker", "BarFinding", "describe", "scale_change", "usable_bars"]
+__all__: list[str] = [
+    "AcceptedJumps",
+    "BarChecker",
+    "BarFinding",
+    "describe",
+    "scale_change",
+    "usable_bars",
+    "with_older_bars",
+]
 
 type AcceptedJumps = Collection[tuple[str, date]]
 """Symbol and day of the jumps that Adam has marked as real."""
@@ -131,6 +139,17 @@ def scale_change(stored: pd.DataFrame, received: pd.DataFrame) -> float | None:
     if not np.isfinite(factor) or factor <= 0 or abs(factor - 1) <= _SCALE_TOLERANCE:
         return None
     return factor if bool((abs(ratios / factor - 1) <= _SCALE_TOLERANCE).all()) else None
+
+
+def with_older_bars(stored: pd.DataFrame, received: pd.DataFrame, factor: float) -> pd.DataFrame:
+    """*received*, preceded by the *stored* bars that are older, on the new scale."""
+    import pandas as pd
+
+    older = stored[stored.index < received.index[0]]
+    prices = ["open", "high", "low", "close"]
+    older = older.assign(**{column: older[column] * factor for column in prices}, volume=older["volume"] / factor)
+    synthetic = older["synthetic"].eq(True) if "synthetic" in older.columns else False
+    return pd.concat([older.assign(synthetic=synthetic), received.assign(synthetic=False)])
 
 
 def _is_real(bars: pd.DataFrame) -> pd.Series[bool]:

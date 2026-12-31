@@ -81,6 +81,7 @@ class Pc(Operator):
         metadata.update_last_downloaded("AAPL", "STK", "SMART", "USD", "1 day", datetime.now().astimezone())
         metadata.close()
         self.closes = closes
+        self.opens: dict[str, float] = {}
         broker = self.harness.broker
         broker.holidays |= _HOLIDAYS
         broker.pound_in_dollars = 1.25
@@ -91,6 +92,7 @@ class Pc(Operator):
         self.sim.set_clock(running=True)
 
     def open_market(self, day: str, price: float) -> None:
+        self.opens[day] = price
         self.move_clock(f"{day}T09:30:01")
         self.sim.call("open_market", AAPL=price)
 
@@ -99,7 +101,7 @@ class Pc(Operator):
         self.closes.append(price)
         self.sim.call("trade", symbol="AAPL", price=price)
         self.sim.call("close_market")
-        self.sim.call("add_history", symbol="AAPL", closes=self.closes[-60:], last=day)
+        self.sim.call("add_history", symbol="AAPL", closes=self.closes[-60:], last=day, opens=self.opens)
         self.move_clock(f"{day}T16:30:00")
 
     def signals(self) -> int:

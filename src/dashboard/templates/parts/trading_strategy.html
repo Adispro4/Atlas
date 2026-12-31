@@ -43,4 +43,6 @@
 
 {% call ui.card("Drift check") %}
   {% for line in page.drift %}<p>{{ line }}</p>{% else %}<p class="empty">Not known.</p>{% endfor %}
+  <p><a href="/trading/{{ account.mode }}/drift/{{ page.name | urlencode }}">Its curve beside its backtest, on the Drift page</a></p>
 {% endcall %}
+{% include "parts/trading_comparison.html" %}

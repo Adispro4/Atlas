@@ -10,6 +10,7 @@ import hashlib
 import json
 import logging
 import math
+import re
 import secrets
 import shutil
 import sqlite3
@@ -148,6 +149,10 @@ CREATE TABLE IF NOT EXISTS backtest_findings (
     run_id TEXT, symbol TEXT, day TEXT, kind TEXT, text TEXT, PRIMARY KEY (run_id, symbol, day, kind)
 );
 """
+
+
+_RUN_TABLES = tuple(re.findall(r"CREATE TABLE IF NOT EXISTS (\w+)", _TABLES))
+"""Every table that holds rows of a run."""
 
 
 class StrategyRun(BaseModel):
@@ -347,6 +352,38 @@ class RunStore:
                 "UPDATE backtest_runs SET status = ?, error = ?, finished_at = ? WHERE run_id = ?",
                 (status, error, datetime.now(UTC).isoformat(), run_id),
             )
+
+    def delete_earlier_replays(self, run_id: str) -> int:
+        """Delete the replays of the same release that ended before the finished replay *run_id*.
+
+        A backtest that is no replay, a reference run and the run behind a release
+        are never deleted. All or nothing. Returns how many runs went.
+        """
+        with closing(self._connect()) as connection, connection:
+            found = connection.execute(
+                "SELECT release_id, created_at FROM backtest_runs "
+                "WHERE run_id = ? AND status = 'finished' AND release_id IS NOT NULL",
+                (run_id,),
+            ).fetchone()
+            if found is None:
+                return 0
+            tables = {name for (name,) in connection.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
+            kept: set[str] = set()
+            for table in ("backtest_references", "strategy_releases"):
+                if table in tables:
+                    kept.update(row[0] for row in connection.execute(f"SELECT run_id FROM {table}"))  # noqa: S608
+            old = [
+                (other,)
+                for (other,) in connection.execute(
+                    "SELECT run_id FROM backtest_runs WHERE release_id = ? AND run_id != ? AND created_at <= ? "
+                    "AND status IN ('finished', 'failed', 'stopped')",
+                    (found[0], run_id, found[1]),
+                )
+                if other not in kept
+            ]
+            for table in _RUN_TABLES:
+                connection.executemany(f"DELETE FROM {table} WHERE run_id = ?", old)  # noqa: S608 — fixed names
+        return len(old)
 
     def _connect(self) -> sqlite3.Connection:
         return sqlite3.connect(self._database, timeout=_TIMEOUT_SECONDS)

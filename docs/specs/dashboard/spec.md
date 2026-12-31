@@ -781,6 +781,16 @@ All pages of an account get a row of links at the top (`parts/account_links.html
 - The history: every prompt with its reason, what Atlas did, the answer and the note, and every change of size.
 - **Do the strategies differ?** On the page of all strategies, a grid of the correlation of daily returns by pairs, and one of the days on which both were more than half of their own usual fall (the 50% fall of a year) below their highest value. From the unseen days of the backtests behind the releases, at least 20 shared days, weekly for exchanges that close at different times, as the correlation step measures it (`compare_returns`). Once two strategies have traded 60 days together, a second number shows what trading says. Above 0.70 it is marked with a word.
 
+*As built in tasks 25a and 25b:*
+
+- `live.py` stored daily bars only for universe strategies, so a comparison would have ended at the last download. Now `BarKeeper` (`src/execution/orchestration/bar_keeper.py`) stores what a morning run used, after the strategies have run: new days of symbols that have a history already, and the exchange rates until yesterday (one request). It begins no history, leaves no hole in one, and adjusts the stored prices after a split. A failure is logged and does not reach trading.
+- An entry that Atlas missed, because it did not run that morning, is explained, and so are the fills of that entry.
+- Changes of the limits are known from the dashboard only (`config_changes`), not from edits by hand.
+- A release holds returns without days. The days for the grids are found again in the check behind it, and count only if the returns are exactly the same. Otherwise the strategy is named as left out.
+- Winners and losers are moves of the price, before commissions, because the capital of the two differs.
+- A check of the drift that covers several days (Atlas was off) counts as one session, and the page says how many weekdays have none.
+- "Above 0.70" is fixed on the Drift page. The setting of the correlation step does not change it.
+
 **Design of the incident reports (task 27: section 9).** A report belongs to an account and a day. `src/dashboard/incidents.py` collects the rows, `src/core/incident_checks.py` holds one function for each check of section 9, which gets rows and returns findings. So each check is tested with prepared rows.
 
 - **When:** the same thread as in task 25a. After each morning run (when `busy_until` has passed), after the close of the last market, and when a comparison has finished. A button makes one at any time. A day is checked again until the comparison of that day is there, and at most for 5 sessions back.
@@ -920,8 +930,8 @@ It is merged into `SystemConfig` at load, so the code behind it keeps reading `e
 - [x] 23. `[opus]` Margin, cash and account value from IBKR in the state API. R75
 - [x] 24. `[sonnet]` Risk and capital page
 - [x] 24a. `[sonnet]` Currency page: what is used of pounds and dollars. The conversion order comes from the trading thread, `[opus]`, after Adam has approved its plan
-- [ ] 25a. `[sonnet]` Comparison with the backtest by itself, progress of the paper step. R50, R93
-- [ ] 25b. `[sonnet]` Drift page, live against expectation, correlation. R51, R96, R102
+- [x] 25a. `[sonnet]` Comparison with the backtest by itself, progress of the paper step. R50, R93
+- [x] 25b. `[sonnet]` Drift page, live against expectation, correlation. R51, R96, R102
 - [ ] 27. `[sonnet]` Incident reports. R52 to R54
 - [ ] 28. `[opus]` Settings: weights and limits only while paused, apply, undo. R31, R32, R66
 - [x] 29. `[sonnet]` Logs, database viewer, clean-up

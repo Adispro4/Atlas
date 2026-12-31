@@ -334,6 +334,7 @@ async def _run_gateway(config: SystemConfig, config_path: Path, notifier: Notifi
     from src.data.historical.accepted_jumps import read_accepted_jumps
     from src.data.historical.parquet_store import ParquetStore
     from src.data.live.feed_manager import FeedManager
+    from src.execution.orchestration.bar_keeper import BarKeeper
     from src.execution.orchestration.broker_requests import BrokerRequests
     from src.execution.orchestration.capital import CapitalAllocator
     from src.execution.orchestration.daily_runner import DailyRunner
@@ -739,6 +740,7 @@ async def _run_gateway(config: SystemConfig, config_path: Path, notifier: Notifi
                 turns=turns,
                 sizes=sizes,
                 drift=drift_check,
+                keeper=BarKeeper(parquet_store, requests),
             )
             dispatcher = StrategyDispatcher(
                 daily_runner=daily_runner,

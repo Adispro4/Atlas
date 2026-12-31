@@ -415,6 +415,33 @@ class StrategyConfig(BaseModel):
         return self
 
 
+class PromotionConfig(BaseModel):
+    """What the paper step needs before a strategy may go live (R72, R93).
+
+    These settings belong to no release, so a change makes none count as changed.
+    """
+
+    model_config = {"frozen": True}
+
+    paper_trading_days: int = Field(default=30, ge=1)
+    """Trading days that paper needs at least."""
+    paper_months: int = Field(default=3, ge=1, le=120)
+    """Paper needs the trades that the backtest of the release makes on average in this many months."""
+    paper_months_slow: int = Field(default=6, ge=1, le=120)
+    """The same for a strategy that decides weekly or less often."""
+    paper_least_trades: int = Field(default=3, ge=1)
+    """Paper never needs fewer trades than this."""
+    paper_most_trades: int = Field(default=30, ge=1)
+    """Paper never needs more trades than this."""
+
+    @model_validator(mode="after")
+    def _bounds_in_order(self) -> "PromotionConfig":
+        if self.paper_most_trades < self.paper_least_trades:
+            msg = "promotion.paper_most_trades must be at least promotion.paper_least_trades"
+            raise ValueError(msg)
+        return self
+
+
 class DriftConfig(BaseModel):
     """When a strategy differs so much from its backtest that it needs a look (R73)."""
 
@@ -1135,6 +1162,7 @@ class SystemConfig(BaseModel):
     llm: LLMConfig = Field(default_factory=LLMConfig)
     strategy: StrategyConfig = Field(default_factory=StrategyConfig)
     drift: DriftConfig = Field(default_factory=DriftConfig)
+    promotion: PromotionConfig = Field(default_factory=PromotionConfig)
     logging: LoggingConfig = Field(default_factory=LoggingConfig)
     notifications: NotificationsConfig = Field(default_factory=NotificationsConfig)
     shutdown: ShutdownConfig = Field(default_factory=ShutdownConfig)

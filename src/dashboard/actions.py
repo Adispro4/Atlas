@@ -61,6 +61,7 @@ ACTIONS: dict[str, Action] = {
         Action("display.theme", "Show the pages light, dark, or as the computer is set.", needs_confirmation=False),
         Action("data.import", "Import a price file.", needs_confirmation=False),
         Action("jobs.start", "Start a piece of research work.", needs_confirmation=False),
+        Action("comparison.start", "Compare a strategy with its backtest.", needs_confirmation=False),
         Action("jobs.stop", "Stop a run, or take it out of the queue.", needs_confirmation=False),
         Action("jobs.kill", "End a run at once that did not stop.", needs_confirmation=True),
         Action("jobs.front", "Move a run to the front of the queue.", needs_confirmation=False),

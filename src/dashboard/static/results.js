@@ -414,6 +414,49 @@
     onTheme(() => data && !element.hidden && draw());
   }
 
+  // ── A curve inside the range of its backtest ──────────────────────────
+
+  // Data: {days, strategy, low, middle, high}, in percent. The last three are null without a range.
+  async function dayBand(element) {
+    const note = element.closest("[data-band-box]").querySelector("[data-band-note]");
+    const data = await fetchJson(element, note);
+    if (!data) {
+      return;
+    }
+    if (!data.days.length) {
+      note.textContent = "There are no values to draw.";
+      element.hidden = true;
+      return;
+    }
+    note.hidden = true;
+
+    function draw() {
+      const tone = colour("--cat-1");
+      const line = (name, values, style) => ({
+        x: data.days, y: values, name, type: "scatter", mode: data.days.length > 1 ? "lines" : "markers",
+        line: style, hovertemplate: `%{y:.2f}%<extra>${name}</extra>`,
+      });
+      const traces = [];
+      if (data.low) {
+        traces.push(line("95 of 100 are below", data.high, { width: 0, color: tone }));
+        traces.push({ ...line("5 of 100 are below", data.low, { width: 0, color: tone }), fill: "tonexty", fillcolor: `${tone}33` });
+        traces.push(line("Half are below", data.middle, { width: 1.5, color: colour("--muted"), dash: "dash" }));
+      }
+      traces.push(line("The strategy", data.strategy, { width: 2.5, color: tone }));
+      const layout = Object.assign(baseLayout(), {
+        margin: { l: 56, r: 12, t: 24, b: 32 },
+        hovermode: "x unified",
+        annotations: [{ text: "Return since the start", xref: "paper", yref: "paper", x: 0, y: 1, xanchor: "left", yanchor: "bottom", showarrow: false }],
+        xaxis: axis({ type: "date", showspikes: true, spikemode: "across", spikesnap: "cursor", spikecolor: colour("--muted"), spikethickness: 1, spikedash: "solid", hoverformat: "%-d %b %Y", nticks: 6 }),
+        yaxis: axis({ ticksuffix: "%" }),
+      });
+      window.Plotly.react(element, traces, layout, options);
+    }
+
+    draw();
+    onTheme(draw);
+  }
+
   // ── Best and worst point of each trade ────────────────────────────────
 
   async function scatter(element) {
@@ -498,6 +541,9 @@
   }
   for (const plot of document.querySelectorAll("[data-lines-plot]")) {
     dayLines(plot);
+  }
+  for (const plot of document.querySelectorAll("[data-band-plot]")) {
+    dayBand(plot);
   }
   const points = document.getElementById("excursions");
   if (points) {

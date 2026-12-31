@@ -100,6 +100,8 @@ def _serve(broker: SimBroker, folder: Path, clock: time_machine.Coordinates) -> 
             else:
                 if asked["call"] == "add_history":
                     asked["kwargs"]["last"] = date.fromisoformat(asked["kwargs"]["last"])
+                    opens = asked["kwargs"].get("opens") or {}
+                    asked["kwargs"]["opens"] = {date.fromisoformat(day): price for day, price in opens.items()}
                 what = getattr(broker, asked["call"])
                 result = what(**asked["kwargs"]) if callable(what) else what
             request.with_suffix(".new").write_text(str(result), encoding="utf-8")

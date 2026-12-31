@@ -13,7 +13,14 @@ from datetime import datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from src.backtest.strategy_runs import RunEvent, StrategyBacktestRequest, StrategyRun, replay_release, run_backtest
+from src.backtest.strategy_runs import (
+    RunEvent,
+    RunStore,
+    StrategyBacktestRequest,
+    StrategyRun,
+    replay_release,
+    run_backtest,
+)
 from src.cli.shared import _DOMAIN
 from src.core.definitions import DefinitionStore
 from src.core.releases import ReleaseError, ReleaseStore
@@ -75,9 +82,19 @@ def _cmd_replay(args: argparse.Namespace, config: SystemConfig) -> int:
             base_currency=config.risk.base_currency,
             start=None if args.start is None else _day(args.start),
         )
-        replay_release(release, past, config, on_event=report, stop_requested=stop_requested)
+        run_id = replay_release(release, past, config, on_event=report, stop_requested=stop_requested)
+        if args.only_newest:
+            _delete_earlier(Path(storage.strategy_registry_db), run_id)
 
     return _report(args, run)
+
+
+def _delete_earlier(database: Path, run_id: str) -> None:
+    """The replay is saved whatever happens here, so a failure is only logged."""
+    try:
+        RunStore(database).delete_earlier_replays(run_id)
+    except sqlite3.Error as exc:
+        logger.warning("Earlier replays were not deleted: %s", exc, extra=_DOMAIN)
 
 
 def _report(args: argparse.Namespace, run: Callable[[Callable[[RunEvent], None], Callable[[], bool]], None]) -> int:

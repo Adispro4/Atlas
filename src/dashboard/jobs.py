@@ -45,6 +45,7 @@ __all__: list[str] = [
     "REFERENCE_CHECK",
     "RELEASE_PROMOTE",
     "RELEASE_RECHECK",
+    "REPLAY",
     "RESEARCH_CYCLE",
     "RESEARCH_STEP",
     "STRATEGY_BACKTEST",
@@ -174,6 +175,12 @@ def _describe_recheck(arguments: Sequence[str]) -> str:
     return f"Repeat the backtest of {which} with today's code and settings."
 
 
+def _describe_replay(arguments: Sequence[str]) -> str:
+    words = command_of(arguments)
+    name = words[1] if len(words) > 1 else "a release"
+    return f"Run {name} over the days that it traded, to compare that with what happened."
+
+
 def command_of(arguments: Sequence[str]) -> list[str]:
     """The arguments of ``research.py`` from the command on, without ``--config`` before it."""
     return list(arguments[1:] if arguments[:1] and arguments[0].startswith("--config=") else arguments)
@@ -222,6 +229,7 @@ RESEARCH_CYCLE = JobKind("research_cycle", "Full cycle", _describe_cycle)
 
 RELEASE_PROMOTE = JobKind("release_promote", "Promote to paper", _describe_promote)
 RELEASE_RECHECK = JobKind("release_recheck", "Recheck releases", _describe_recheck)
+REPLAY = JobKind("replay_release", "Compare with backtest", _describe_replay)
 _RELEASE_KINDS = frozenset({RELEASE_PROMOTE.name, RELEASE_RECHECK.name})
 
 JOB_KINDS: dict[str, JobKind] = {
@@ -236,6 +244,7 @@ JOB_KINDS: dict[str, JobKind] = {
         RESEARCH_CYCLE,
         RELEASE_PROMOTE,
         RELEASE_RECHECK,
+        REPLAY,
     )
 }
 

@@ -1,0 +1,103 @@
+{% extends "layout.html" %}
+{% import "macros.html" as ui %}
+{% import "parts/curves_card.html" as chart %}
+{% block title %}{{ title }}{% endblock %}
+{% block head %}
+{{ chart.scripts() }}
+{% endblock %}
+{% block content %}
+{% set account = page.account %}
+<div class="page-head">
+  <h1>Drift of {{ page.name }}</h1>
+  {{ ui.account_badge(account) }}
+</div>
+{% with mode=account.mode, current="drift" %}{% include "parts/account_links.html" %}{% endwith %}
+<div class="stack">
+  {% for problem in page.problems %}
+  {% call ui.notice() %}<p>{{ problem }}</p>{% endcall %}
+  {% endfor %}
+  {% call ui.card("What the check says") %}
+    {% if page.released %}<p class="muted">Release of {{ page.released }}.</p>{% else %}<p>{{ page.release_problem or "No release is in use." }}</p>{% endif %}
+    {% for line in page.status %}<p>{{ line }}</p>{% endfor %}
+    {% if page.waiting %}<p><a href="/">A prompt waits for your answer on the Overview</a></p>{% endif %}
+    <p><a href="/trading/{{ account.mode }}/strategy/{{ page.name | urlencode }}">The page of this strategy</a></p>
+  {% endcall %}
+  {% call ui.card("Its curve and what its backtest makes likely") %}
+    {% for note in page.curve_notes %}<p class="muted">{{ note }}</p>{% endfor %}
+    {% if page.has_curve %}
+    <div data-band-box>
+      <div class="legend">
+        <span class="key"><span class="key-line key-strategy" aria-hidden="true"></span>Solid line: the strategy</span>
+        {% if page.has_range %}
+        <span class="key"><span class="key-line key-middle" aria-hidden="true"></span>Dashed line: the middle of the drawn curves</span>
+        <span class="key"><span class="key-band" aria-hidden="true"></span>Pale band: from 5 of 100 to 95 of 100 curves</span>
+        {% endif %}
+      </div>
+      <div class="plot plot-lines" data-band-plot data-from="{{ address }}/series" role="img"
+           aria-label="The return of the strategy since it began to trade, with the likely range. The values are in the table under the chart."></div>
+      <p class="muted" data-band-note>Loading the chart.</p>
+    </div>
+    <details>
+      <summary hx-get="/parts{{ address }}/values" hx-target="#equity-table-drift-{{ account.mode }}" hx-swap="outerHTML" hx-trigger="click once">Show the values as a table</summary>
+      <div id="equity-table-drift-{{ account.mode }}"><p class="muted">Loading.</p></div>
+    </details>
+    {% endif %}
+  {% endcall %}
+  {% call ui.card("Side by side") %}
+    {% if page.table %}
+    <div class="table-box" tabindex="0" role="region" aria-label="The strategy beside its backtest">
+      <table class="side-by-side">
+        <caption class="hidden">The strategy beside its backtest</caption>
+        <thead><tr><th scope="col">Figure</th>{% for column in page.columns %}<th scope="col">{{ column }}</th>{% endfor %}</tr></thead>
+        <tbody>
+          {% for label, cells in page.table %}
+          <tr>
+            <th scope="row">{{ label }}</th>
+            {% for cell in cells %}
+            <td>
+              <span class="block">{{ cell.value }}</span>
+              {% if cell.note %}<span class="block muted">{{ cell.note }}</span>{% endif %}
+              {% if cell.mark %}<strong class="block missing">{{ cell.mark }}</strong>{% endif %}
+            </td>
+            {% endfor %}
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+    {% endif %}
+    {% for note in page.table_notes %}<p class="muted">{{ note }}</p>{% endfor %}
+  {% endcall %}
+  {% call ui.card("Prompts and answers") %}
+    {% if page.prompts %}
+    <ul class="history">
+      {% for item in page.prompts %}
+      <li>
+        <h3>{{ item.raised_at | local_time }}: {{ item.level }}</h3>
+        <p class="muted">For the day {{ item.day }}{% if item.earlier_release %}, of an earlier release{% endif %}.</p>
+        <p>{{ item.reason }}</p>
+        <dl class="facts">
+          <dt>Atlas did</dt><dd>{{ item.done }}</dd>
+          <dt>Answer</dt><dd>{{ item.answer }}{% if item.answered_at %}, {{ item.answered_at | local_time }}{% endif %}</dd>
+          {% if item.note %}<dt>Your note</dt><dd>{{ item.note }}</dd>{% endif %}
+        </dl>
+      </li>
+      {% endfor %}
+    </ul>
+    {% else %}
+    <p class="empty">The check has not asked about this strategy.</p>
+    {% endif %}
+  {% endcall %}
+  {% call ui.card("Changes of size") %}
+    {% if page.sizes %}
+    <ul class="history">
+      {% for at, words, reason in page.sizes %}
+      <li>{{ at | local_time }}: {{ words }}. <span class="muted">Why: {{ reason }}</span></li>
+      {% endfor %}
+    </ul>
+    {% else %}
+    <p class="empty">The check has not changed the size of its positions.</p>
+    {% endif %}
+  {% endcall %}
+</div>
+{% endblock %}

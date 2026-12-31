@@ -28,7 +28,7 @@ import numpy as np
 from pydantic import ValidationError as _PydanticValidationError
 
 from src.core.alerts import alert
-from src.core.bar_checks import BarFinding, describe, scale_change, usable_bars
+from src.core.bar_checks import BarFinding, describe, scale_change, usable_bars, with_older_bars
 from src.core.const import EXTRA_BARS
 from src.core.errors import ConfigurationError, IBKRConnectionError, IBKRError, PrecisionError, StateTransitionError
 from src.core.markets import US
@@ -217,17 +217,6 @@ def _validate_bar(df: pd.DataFrame, symbol: str) -> bool:
         return False
 
     return True
-
-
-def _with_older_bars(stored: pd.DataFrame, received: pd.DataFrame, factor: float) -> pd.DataFrame:
-    """*received*, preceded by the *stored* bars that are older, on the new scale."""
-    import pandas as pd
-
-    older = stored[stored.index < received.index[0]]
-    prices = ["open", "high", "low", "close"]
-    older = older.assign(**{column: older[column] * factor for column in prices}, volume=older["volume"] / factor)
-    synthetic = older["synthetic"].eq(True) if "synthetic" in older.columns else False
-    return pd.concat([older.assign(synthetic=synthetic), received.assign(synthetic=False)])
 
 
 # ─── Layer 3: EODRefreshTask ────────────────────────────────────────────────
@@ -1182,7 +1171,7 @@ class UniverseRebalanceScheduler:
                 self._splits[symbol, day] = BarFinding(symbol, frame.index[-1].date(), "split", text)
                 frame = await self._request_bars(symbol, max(len(stored), warmup + EXTRA_BARS), day)
                 if frame is not None:
-                    frame = _with_older_bars(stored, frame, factor)
+                    frame = with_older_bars(stored, frame, factor)
             if frame is not None:
                 try:
                     self._parquet_store.write(frame, symbol, "STK", "1 day")

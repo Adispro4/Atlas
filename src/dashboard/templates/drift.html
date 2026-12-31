@@ -1,0 +1,87 @@
+{% extends "layout.html" %}
+{% import "macros.html" as ui %}
+{% block title %}{{ title }}{% endblock %}
+{% block head %}
+<link rel="stylesheet" href="/static/results.css?v={{ asset_version }}">
+{% endblock %}
+{% macro grid(label, found) %}
+<div class="table-box" tabindex="0" role="region" aria-label="{{ label }}">
+  <table class="pair-grid">
+    <caption class="hidden">{{ label }}</caption>
+    <thead><tr><th scope="col">Strategy</th>{% for name in found.names %}<th scope="col">{{ name }}</th>{% endfor %}</tr></thead>
+    <tbody>
+      {% for name, cells in found.rows %}
+      <tr>
+        <th scope="row">{{ name }}</th>
+        {% for cell in cells %}
+        <td{% if cell.mark %} class="pair-alike"{% endif %}>
+          <span class="block">{{ cell.text }}</span>
+          {% if cell.note %}<span class="block muted">{{ cell.note }}</span>{% endif %}
+          {% if cell.trading %}<span class="block">{{ cell.trading }}</span>{% endif %}
+          {% if cell.mark %}<strong class="block missing">{{ cell.mark }}</strong>{% endif %}
+        </td>
+        {% endfor %}
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</div>
+{% endmacro %}
+{% block content %}
+{% set account = page.account %}
+<div class="page-head">
+  <h1>Drift</h1>
+  {{ ui.account_badge(account) }}
+</div>
+{% with mode=account.mode, current="drift" %}{% include "parts/account_links.html" %}{% endwith %}
+<p class="muted">After each close, Atlas compares every strategy with what its backtest makes likely. A prompt is answered on the <a href="/">Overview</a>.</p>
+<div class="stack">
+  {% for problem in page.problems %}
+  {% call ui.notice() %}<p>{{ problem }}</p>{% endcall %}
+  {% endfor %}
+  {% call ui.card("All strategies") %}
+    {% if page.rows %}
+    <div class="table-box" tabindex="0" role="region" aria-label="All strategies and what the drift check says">
+      <table class="drift-list">
+        <caption class="hidden">All strategies and what the drift check says</caption>
+        <thead><tr>{% for column in ("Strategy", "What the check says", "Fall now", "Limits of the fall", "Days traded", "Last prompt and answer") %}<th scope="col">{{ column }}</th>{% endfor %}</tr></thead>
+        <tbody>
+          {% for row in page.rows %}
+          <tr>
+            <th scope="row"><a href="{{ row.address }}">{{ row.name }}</a></th>
+            <td class="wrap">{% if row.needs_look %}<strong class="missing">{{ row.level }}</strong>{% else %}{{ row.level }}{% endif %}</td>
+            <td class="num">{{ row.fall }}</td>
+            <td class="wrap">{{ row.limits }}</td>
+            <td class="num">{{ row.days }}</td>
+            <td class="wrap prompt-cell">
+              {% if row.prompt_day %}<span class="block muted">{{ row.prompt_day }}</span>{% endif %}
+              <span class="block">{{ row.prompt }}</span>
+              {% if row.answer %}<span class="block">{% if row.waiting %}<a href="/">{{ row.answer }}</a>{% else %}{{ row.answer }}{% endif %}</span>{% endif %}
+            </td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+    {% else %}
+    <p class="empty">No strategy is in the portfolio or in the databases of this account.</p>
+    {% endif %}
+  {% endcall %}
+  {% call ui.card("Do the strategies differ?") %}
+    <p class="muted">Strategies that lose on the same days are one large bet. The figures come from the days of each backtest that were not used to develop it. Once two strategies have traded 60 days together, a second figure shows what trading says.</p>
+    {% if page.correlation %}
+    <h3>Do their days move together?</h3>
+    <p class="muted">The correlation of the daily returns: 1 is the same, 0 is nothing in common. Strategies on exchanges that close at different times are compared week by week. Above 0.70 they are marked "Very alike".</p>
+    {{ grid("How alike the daily returns are", page.correlation) }}
+    <h3>Are they far down at the same time?</h3>
+    <p class="muted">The share of days on which both were more than half of their own usual fall below their highest value. The usual fall is the one that half of all years reach. Above 70% they are marked "Often together".</p>
+    {{ grid("Days on which both were far down", page.overlap) }}
+    {% endif %}
+    {% if page.grid_note %}<p class="empty">{{ page.grid_note }}</p>{% endif %}
+    {% if page.left_out %}
+    <p class="muted">Not in the comparison:</p>
+    <ul class="muted">{% for line in page.left_out %}<li>{{ line }}</li>{% endfor %}</ul>
+    {% endif %}
+  {% endcall %}
+</div>
+{% endblock %}

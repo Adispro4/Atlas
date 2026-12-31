@@ -10,7 +10,7 @@ import sqlite3
 from contextlib import closing, contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from src.core.errors import ConfigurationError
 
@@ -20,10 +20,10 @@ if TYPE_CHECKING:
     from pathlib import Path
 
 
-__all__: list[str] = ["ActionRecord", "ConfigChange", "OwnDatabase", "Wish"]
+__all__: list[str] = ["ActionRecord", "ConfigChange", "OwnDatabase", "StoredComparison", "Wish"]
 
-SCHEMA_VERSION = 2
-"""2: ``config_changes``."""
+SCHEMA_VERSION = 3
+"""2: ``config_changes``. 3: ``comparisons``."""
 _TIMEOUT_SECONDS = 5.0
 _SHORT_TIMEOUT_SECONDS = 1.0
 """For a record that somebody waits for in a hurry."""
@@ -86,6 +86,22 @@ _DDL: tuple[str, ...] = (
         after TEXT NOT NULL
     )
     """,
+    """
+    CREATE TABLE IF NOT EXISTS comparisons (
+        account TEXT NOT NULL,
+        release_id TEXT NOT NULL,
+        last_day TEXT NOT NULL,
+        strategy TEXT NOT NULL,
+        first_day TEXT,
+        bars_day TEXT NOT NULL,
+        at TEXT NOT NULL,
+        run_id TEXT,
+        counts TEXT NOT NULL,
+        differences TEXT NOT NULL,
+        problem TEXT,
+        PRIMARY KEY (account, release_id, last_day)
+    )
+    """,
 )
 
 
@@ -114,6 +130,28 @@ class Wish:
     text: str
     strategy: str
     done_at: str | None
+
+
+@dataclass(frozen=True)
+class StoredComparison:
+    """What the newest comparison of a release with its backtest found, or why it failed."""
+
+    account: str
+    strategy: str
+    release_id: str
+    first_day: str | None
+    """``None`` if no comparison of these days has worked."""
+    last_day: str
+    bars_day: str
+    """The newest stored day of prices when the replay was asked for."""
+    at: str
+    run_id: str | None
+    counts: Mapping[str, Any]
+    differences: list[Mapping[str, Any]]
+    problem: str | None
+
+
+_COMPARISON = "account, strategy, release_id, first_day, last_day, bars_day, at, run_id, counts, differences, problem"
 
 
 @dataclass(frozen=True)
@@ -159,7 +197,7 @@ class OwnDatabase:
                 row = connection.execute("SELECT version FROM schema_version").fetchone()
                 if row is None:
                     connection.execute("INSERT INTO schema_version (version) VALUES (?)", (SCHEMA_VERSION,))
-                elif row[0] == 1:  # only new tables came since
+                elif row[0] in (1, 2):  # only new tables came since
                     connection.execute("UPDATE schema_version SET version = ?", (SCHEMA_VERSION,))
                 elif row[0] != SCHEMA_VERSION:
                     msg = f"{self.path} has schema version {row[0]}, and this Atlas knows version {SCHEMA_VERSION}"
@@ -273,6 +311,64 @@ class OwnDatabase:
                 (str(file), limit),
             ).fetchall()
         return [ConfigChange(*row) for row in rows]
+
+    def save_comparison(  # noqa: PLR0913 — one argument for each column
+        self,
+        *,
+        account: str,
+        strategy: str,
+        release_id: str,
+        first_day: str,
+        last_day: str,
+        bars_day: str,
+        run_id: str,
+        counts: Mapping[str, object],
+        differences: list[dict[str, object]],
+    ) -> None:
+        """Keep a comparison. It replaces the one up to the same day."""
+        with self.connect() as connection:
+            connection.execute(
+                f"INSERT OR REPLACE INTO comparisons ({_COMPARISON}) "  # noqa: S608 — fixed names
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)",
+                (
+                    account,
+                    strategy,
+                    release_id,
+                    first_day,
+                    last_day,
+                    bars_day,
+                    _now(),
+                    run_id,
+                    json.dumps(dict(counts)),
+                    json.dumps(differences),
+                ),
+            )
+
+    def save_comparison_problem(
+        self, *, account: str, strategy: str, release_id: str, bars_day: str, problem: str
+    ) -> None:
+        """Keep why a comparison failed. What an earlier one up to the same day found stays."""
+        with self.connect() as connection:
+            connection.execute(
+                "INSERT INTO comparisons (account, strategy, release_id, last_day, bars_day, at, counts, "
+                "differences, problem) VALUES (?, ?, ?, ?, ?, ?, '{}', '[]', ?) "
+                "ON CONFLICT (account, release_id, last_day) DO UPDATE SET at = excluded.at, "
+                "problem = excluded.problem",
+                (account, strategy, release_id, bars_day, bars_day, _now(), problem),
+            )
+
+    def comparisons(self, account: str, release_id: str) -> list[StoredComparison]:
+        """Those of a release in an account, the one saved last first."""
+        with closing(self._connect()) as connection:
+            rows = connection.execute(
+                f"SELECT {_COMPARISON} FROM comparisons WHERE account = ? AND release_id = ? "  # noqa: S608
+                "ORDER BY at DESC, last_day DESC",
+                (account, release_id),
+            ).fetchall()
+        return [
+            StoredComparison(*row[:8], json.loads(row[8]), json.loads(row[9]), row[10])  # type: ignore[call-arg]
+            for row in rows
+        ]
 
     def recent_actions(self, limit: int = 50) -> list[ActionRecord]:
         """The newest actions first."""

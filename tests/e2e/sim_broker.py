@@ -918,14 +918,22 @@ class SimBroker:
                 parts.append(f"{stamp}:{opens}-{stamp}:{half if day in half_days else closes}")
         return ";".join(parts)
 
-    def add_history(self, symbol: str, closes: list[float], last: date) -> None:
-        """Give *symbol* one daily bar per close, ending on *last*, skipping weekends and holidays of its market."""
+    def add_history(self, symbol: str, closes: list[float], last: date, opens: dict[date, float] | None = None) -> None:
+        """Give *symbol* one daily bar per close, ending on *last*, skipping weekends and holidays of its market.
+
+        A bar opens at its close and spans 1% around it, unless *opens* has the
+        price that its day opened at.
+        """
         rows = []
         day = last
         for close in reversed(closes):
             while not self.trades_on(day, self.market_of(symbol)):
                 day -= timedelta(days=1)
-            rows.append((day, close, close * 1.01, close * 0.99, close, 1_000_000.0))
+            opened = (opens or {}).get(day)
+            if opened is None:
+                rows.append((day, close, close * 1.01, close * 0.99, close, 1_000_000.0))
+            else:
+                rows.append((day, opened, max(opened, close) + 0.1, min(opened, close) - 0.1, close, 1_000_000.0))
             day -= timedelta(days=1)
         self.bars[symbol] = rows[::-1]
         self.prices.setdefault(symbol, closes[-1])

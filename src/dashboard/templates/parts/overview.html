@@ -36,6 +36,10 @@
     <a href="/trading/{{ account.mode }}/risk">Risk and capital</a>
     <a href="/trading/{{ account.mode }}/currency">Currency</a></p>
 
+  {% for line in card.differences %}
+  <p><a href="/trading/{{ account.mode }}">{{ line }}</a></p>
+  {% endfor %}
+
   {% if card.halted %}
   {% call ui.notice("bad") %}
     <p><strong>The kill switch has halted this account.</strong>

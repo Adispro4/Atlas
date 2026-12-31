@@ -111,16 +111,16 @@ def test_database_keeps_its_content_and_newest_actions_come_first(database: OwnD
     assert len(again.recent_actions()) == 50
     with sqlite3.connect(database.path) as connection:
         assert connection.execute("PRAGMA journal_mode").fetchone()[0] == "wal"
-        assert connection.execute("SELECT version FROM schema_version").fetchall() == [(2,)]
+        assert connection.execute("SELECT version FROM schema_version").fetchall() == [(3,)]
     connection.close()
 
 
 def test_database_of_a_newer_atlas_is_refused(database: OwnDatabase) -> None:
     with sqlite3.connect(database.path) as connection:
-        connection.execute("UPDATE schema_version SET version = 3")
+        connection.execute("UPDATE schema_version SET version = 4")
     connection.close()
 
-    with pytest.raises(ConfigurationError, match="schema version 3"):
+    with pytest.raises(ConfigurationError, match="schema version 4"):
         OwnDatabase(database.path)
 
 
@@ -148,7 +148,7 @@ def test_a_database_of_version_1_keeps_its_content_and_gets_the_new_table(databa
     assert [action.action for action in upgraded.recent_actions()] == ["x"]
     assert upgraded.config_changes(database.path) == []
     with sqlite3.connect(database.path) as connection:
-        assert connection.execute("SELECT version FROM schema_version").fetchall() == [(2,)]
+        assert connection.execute("SELECT version FROM schema_version").fetchall() == [(3,)]
     connection.close()
 
 

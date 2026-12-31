@@ -247,6 +247,7 @@ Decomposed into 5 cohesive subpackages plus 2 cross-cutting root modules. The ro
 | `broker_requests.py` | One-off IBKR requests: contract details, market rules, daily bars, past sessions, exchange rates |
 | `capital.py` | Capital allocation, weight validation (CA-01–CA-05) |
 | `drift_check.py` | After each close: has a strategy fallen further than its backtest makes likely? Prompts, half size and pause (DR-01–DR-08). Arithmetic in `src/core/drift.py` |
+| `bar_keeper.py` | After a morning run: stores the daily bars and exchange rates that it used, for replays. Nothing that fails here reaches trading |
 | `__init__.py` | Subpackage exports |
 
 #### `src/execution/positions/` — Position monitoring, commands, portfolio risk

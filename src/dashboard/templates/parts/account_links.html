@@ -5,7 +5,8 @@
         ("strategies", "", "Strategies"),
         ("signals", "/signals", "Signals and orders"),
         ("risk", "/risk", "Risk and capital"),
-        ("currency", "/currency", "Currency")) %}
+        ("currency", "/currency", "Currency"),
+        ("drift", "/drift", "Drift")) %}
     <li><a href="/trading/{{ mode }}{{ address }}"{% if current == key %} aria-current="page"{% endif %}>{{ words }}</a></li>
     {% endfor %}
   </ul>

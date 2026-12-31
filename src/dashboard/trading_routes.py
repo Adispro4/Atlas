@@ -11,6 +11,7 @@ from starlette.responses import JSONResponse
 
 from src.dashboard.account_view import blocked_reason
 from src.dashboard.backtest_shared import day_words
+from src.dashboard.comparison_view import open_differences
 from src.dashboard.navigation import Page, Section
 from src.dashboard.overview_view import account_curves, account_figures, account_money, equity_table
 from src.dashboard.store import AccountSnapshot, DriftPrompt, read_account, read_drift
@@ -55,6 +56,8 @@ class _Card:
     blocked: str | None
     """Why nothing can be answered now."""
     figures: AccountFigures
+    differences: list[str]
+    """Strategies that differ from their backtest, a sentence each."""
 
     @property
     def current(self) -> bool:
@@ -71,7 +74,7 @@ def _currency(dashboard: Dashboard) -> str:
     return dashboard.setting("currency", "GBP")
 
 
-def _card(entry: AccountStatus, currency: str) -> _Card:
+def _card(dashboard: Dashboard, entry: AccountStatus, currency: str) -> _Card:
     snapshot = read_account(entry.account, currency)
     drift = read_drift(entry.account)
     questions = [
@@ -85,7 +88,8 @@ def _card(entry: AccountStatus, currency: str) -> _Card:
     # What the card says already is not said twice.
     said = {*snapshot.problems, drift.problem}
     found = replace(found, problems=tuple(text for text in found.problems if text not in said))
-    return _Card(entry, snapshot, questions, problem, blocked_reason(entry.view), found)
+    differences = open_differences(dashboard, entry.account)
+    return _Card(entry, snapshot, questions, problem, blocked_reason(entry.view), found, differences)
 
 
 def _cards(dashboard: Dashboard, mode: str | None = None) -> list[_Card]:
@@ -94,7 +98,7 @@ def _cards(dashboard: Dashboard, mode: str | None = None) -> list[_Card]:
     entries = [entry for entry in dashboard.statuses() if mode in (None, entry.account.mode)]
     if mode is not None and not entries:
         raise HTTPException(404)
-    return [_card(entry, currency) for entry in entries]
+    return [_card(dashboard, entry, currency) for entry in entries]
 
 
 def _account(dashboard: Dashboard, mode: str) -> Account:

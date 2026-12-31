@@ -24,6 +24,7 @@ from src.dashboard import (
     backtest_routes,
     compare_routes,
     data_routes,
+    drift_routes,
     money_routes,
     path_routes,
     preview_routes,
@@ -38,6 +39,8 @@ from src.dashboard import (
     trading_routes,
 )
 from src.dashboard.actions import ActionRunner
+from src.dashboard.comparer import Comparer
+from src.dashboard.drift_view import DriftCache
 from src.dashboard.jobs import JobQueue
 from src.dashboard.navigation import Navigation
 from src.dashboard.own_db import OwnDatabase
@@ -91,6 +94,7 @@ def create_app(settings: Settings) -> FastAPI:
     @asynccontextmanager
     async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
         jobs.start()
+        comparer.start()
         # Without a bot nobody could be told, so nothing is watched.
         notifier = create_notifier(settings.research.notifications, "DASHBOARD")
         watcher = None
@@ -100,16 +104,21 @@ def create_app(settings: Settings) -> FastAPI:
         try:
             yield
         finally:
+            comparer.close()
             if watcher is not None:
                 watcher.close()
             if notifier is not None:
                 notifier.close()
             jobs.close()
 
+    comparer = Comparer(dashboard.trading, jobs, database)
+
     app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None, lifespan=lifespan)
     app.state.dashboard = dashboard
     app.state.jobs = jobs
+    app.state.comparer = comparer
     app.state.path_cache = PathCache()
+    app.state.drift_cache = DriftCache()
     app.state.data_pages = data_routes.DataPages(dashboard)
     # The preview comes first: its address must not be taken for the name of a strategy.
     # Likewise the form of a backtest, the comparison and the reference runs, before the result of one.
@@ -130,6 +139,7 @@ def create_app(settings: Settings) -> FastAPI:
         account_routes,
         strategy_page_routes,
         money_routes,
+        drift_routes,
         system_routes,
     ):
         app.include_router(module.router)

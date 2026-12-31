@@ -77,6 +77,7 @@ def _run(
     ledger: VirtualLedger | None = None,
     london: Any = None,
     turns: MorningTurns | None = None,
+    keeper: Any = None,
 ) -> tuple[list[Any], MagicMock]:
     """Run one morning. Returns the calls to the strategies, and the state database."""
     morning = MagicMock(last_session=LAST_SESSION, market=US)
@@ -98,6 +99,7 @@ def _run(
         checker=BarChecker(DataConfig(), frozenset),
         notifier=notifier,
         turns=turns,
+        keeper=keeper,
     )
     calls: list[Any] = []
 
@@ -404,3 +406,16 @@ def test_a_strategy_that_is_not_activated_is_reported(caplog: pytest.LogCaptureF
 
     found = [alert_of(record) for record in caplog.records]
     assert [item for item in found if item is not None] == [("strategy_not_started", "trend", None)]
+
+
+def test_the_bars_are_stored_after_the_strategies_ran() -> None:
+    order: list[str] = []
+    keeper = MagicMock()
+    keeper.keep = AsyncMock(side_effect=lambda bars, day: order.append(f"{sorted(bars)} {day}"))
+    strategy = _strategy()
+
+    calls, _state = _run(_Requests(_bars(100)), strategy, keeper=keeper)
+
+    assert len(calls) == 1
+    assert order == [f"['AAPL'] {TODAY}"]
+    assert keeper.keep.await_args.args[0]["AAPL"].index[-1].date() == LAST_SESSION

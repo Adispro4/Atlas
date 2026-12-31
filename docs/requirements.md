@@ -92,6 +92,13 @@ drift:
   look_share: 0.20  # first limit: the fall that 20 of 100 working strategies reach in a year
   act_share: 0.01   # second limit: the same for 1 of 100
 
+promotion:  # what paper trading needs before a strategy may go live
+  paper_trading_days: 30
+  paper_months: 3             # as many trades as its backtest makes on average in these months
+  paper_months_slow: 6        # the same for a strategy that decides weekly or less often
+  paper_least_trades: 3
+  paper_most_trades: 30
+
 logging:
   level: "INFO"
   retention_days: 90

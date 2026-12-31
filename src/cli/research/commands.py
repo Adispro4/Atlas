@@ -555,6 +555,11 @@ def _build_parser() -> argparse.ArgumentParser:
         metavar="YYYYMMDD",
         help="Begin later than its first day, with the position it had then",
     )
+    rp.add_argument(
+        "--only-newest",
+        action="store_true",
+        help="When it has finished, delete the earlier replays of the same release",
+    )
     rt = subparsers.add_parser("retire", help="Take a release out of use")
     rt.add_argument("name", metavar="NAME")
     rt.add_argument("--reason", default="retired by the operator")

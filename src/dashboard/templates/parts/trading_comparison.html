@@ -1,0 +1,44 @@
+{% call ui.card("Against its backtest") %}
+  {% if comparison.problem %}{% call ui.notice() %}<p>{{ comparison.problem }}</p>{% endcall %}{% endif %}
+  {% if comparison.message %}<p class="empty">{{ comparison.message }}</p>{% endif %}
+  {% if comparison.period %}<p>{{ comparison.period }}</p>{% endif %}
+  {% if comparison.facts %}
+  <dl class="facts">{% for label, value in comparison.facts %}<dt>{{ label }}</dt><dd>{{ value }}</dd>{% endfor %}</dl>
+  {% endif %}
+  {% for note in comparison.notes %}<p class="muted">{{ note }}</p>{% endfor %}
+  {% if comparison.paper or comparison.paper_problem %}
+  <h3>Paper step</h3>
+  {% if comparison.paper_problem %}<p>{{ comparison.paper_problem }}</p>{% endif %}
+  <dl class="facts">{% for label, value in comparison.paper %}<dt>{{ label }}</dt><dd>{{ value }}</dd>{% endfor %}</dl>
+  {% endif %}
+  {% if comparison.differences %}
+  <h3>Newest differences</h3>
+  {% for found in comparison.differences %}
+  <section class="entry">
+    <div class="entry-head"><h3>{{ found.symbol }}: {{ found.title }}</h3><span class="muted">{{ found.day }}</span></div>
+    <p>{{ found.text }}</p>
+    {% if found.note %}<p class="muted">What to look at: {{ found.note }}</p>{% endif %}
+    {% if found.following %}
+    <details id="following-{{ loop.index }}">
+      <summary>Following from it: {{ found.following | length }}</summary>
+      <ul>{% for line in found.following %}<li>{{ line }}</li>{% endfor %}</ul>
+    </details>
+    {% endif %}
+  </section>
+  {% endfor %}
+  {% if comparison.more %}<p class="muted">{{ comparison.more }} older differences are not shown.</p>{% endif %}
+  {% endif %}
+  {% if comparison.explained %}
+  <details id="explained-differences">
+    <summary>Explained, so not counted</summary>
+    <ul>{% for found in comparison.explained %}<li>{{ found.day }}, {{ found.symbol }}: {{ found.title }}. {{ found.text }}{% if found.note %} {{ found.note }}{% endif %}</li>{% endfor %}</ul>
+  </details>
+  {% endif %}
+  {% if comparison.button %}
+  <div class="form-actions">
+    <button type="button" class="button" id="compare-now" hx-post="{{ address }}/compare"
+            hx-target="#result-compare" hx-swap="innerHTML">Compare now</button>
+  </div>
+  <div id="result-compare" class="result" role="status" hx-preserve="true"></div>
+  {% endif %}
+{% endcall %}

@@ -193,6 +193,19 @@ class BacktestStore:
     def trades(self, run_id: str) -> list[dict[str, Any]]:
         return self._rows("backtest_trades", "WHERE run_id = ? ORDER BY number", run_id)
 
+    def order_days(self, run_id: str, strategy: str) -> int:
+        """The days on which *strategy* had an order that was sent."""
+        rows = self._rows("backtest_signals", "WHERE run_id = ? AND strategy = ?", run_id, strategy)
+        day_of = {row["number"]: row["day"] for row in rows}
+        orders = self._rows("backtest_orders", "WHERE run_id = ?", run_id)
+        return len(
+            {
+                day_of[row["signal_number"]]
+                for row in orders
+                if row["refused"] is None and row["signal_number"] in day_of
+            }
+        )
+
     def signals(
         self, run_id: str, outcome: str, page: int, per_page: int, *, without: str = ""
     ) -> tuple[list[dict[str, Any]], int]:

@@ -82,3 +82,19 @@ td.loss { color: var(--bad); font-weight: 600; }
   .plot-scatter { height: 320px; }
   .plot-lines { height: 260px; }
 }
+
+/* The Drift pages. */
+.key-strategy.key-line { background: var(--cat-1); }
+.key .key-line.key-middle { width: 18px; background: var(--muted); -webkit-mask: linear-gradient(90deg, #000 7px, transparent 7px 11px, #000 11px); mask: linear-gradient(90deg, #000 7px, transparent 7px 11px, #000 11px); }
+.key-band { display: inline-block; width: 14px; height: 10px; background: color-mix(in srgb, var(--cat-1) 20%, transparent); }
+.drift-list th[scope="row"] { font-size: 14px; white-space: normal; }
+.drift-list td.wrap { min-width: 140px; }
+.drift-list td.prompt-cell { min-width: 240px; }
+.pair-grid th, .pair-grid td { min-width: 104px; white-space: normal; }
+/* A name stays in one piece up to this width. The box scrolls. */
+.pair-grid th[scope="row"], .drift-list th[scope="row"] { min-width: 150px; max-width: 220px; overflow-wrap: anywhere; }
+.pair-alike { background: color-mix(in srgb, var(--warning) 14%, transparent); }
+.history { margin: 0; padding: 0; list-style: none; }
+.history li { padding: var(--space) 0; border-bottom: 1px solid var(--line); overflow-wrap: anywhere; }
+.history li:last-child { border-bottom: 0; }
+.history h3 { margin: 0; font-size: 14px; }
