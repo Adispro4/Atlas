@@ -150,7 +150,7 @@ class SimulationConfig(BaseModel):
     same_bar_exit: Literal["worst_case", "bar_direction"] = "worst_case"
 ```
 
-`_process_pending_stops()` handles them after the exits of older positions and before new signals. A trade may now start and end on the same bar, so the rule `entry_bar < exit_bar` becomes `<=` in `_assert_trade_invariants()` and in `trade_analysis.py` (lines 139, 1198, 1297), where a same-bar trade has a duration of 0 bars.
+Orders are filled after the exits of older positions at the open and before new signals. `direction: both` is refused, because a strategy has one level. A trade may now start and end on the same bar, so the rule `entry_bar < exit_bar` becomes `<=` in `_assert_trade_invariants()` and in `trade_analysis.py` (lines 139, 1198, 1297), where a same-bar trade has a duration of 0 bars.
 
 **Entry and exit on one bar**, for a long position with a stop-loss and a target:
 
@@ -191,7 +191,8 @@ class SimulationConfig(BaseModel):
 - [x] 7a. `[sonnet]` Simulator, fills: S6, S8, S9, S12, S14, S17. R17, R18, R21, R22, R25. `portfolio_simulator.py`
 - [x] 7b. `[sonnet]` Simulator, sizes, equity and metrics: S5, S7, S13, S15, S16, S18. R23, R24, R26, R27. `portfolio_simulator.py`
 - [x] 7c. `[sonnet]` Sweep engine and sensitivity: S19 to S21. R28. `vectorbt_screener.py`, `_numpy_fallback.py`, `pipeline.py`, `sensitivity.py`
-- [ ] 8. `[sonnet]` `STOP` fill model, same-bar exits, CLI config example, refusal in the other engines. R15, R16, R19, R29. `portfolio_simulator.py`, `trade_analysis.py`, `zipline_engine.py`, `universe_adapter.py`
+- [x] 8a. `[sonnet]` `STOP` fill model, same-bar exits. R15 to R17, R29. `portfolio_simulator.py`
+- [ ] 8b. `[sonnet]` Refusal in the other engines, after task 3 has added the fields. R19. `zipline_portfolio_engine.py`, `universe_adapter.py`
 - [ ] 9. `[opus]` Paper TWS tests L1 to L5
 - [ ] 10. `[opus]` Same-result test through both entry points, full offline suite, rules, `docs/design-notes.md`, roadmap, review
 

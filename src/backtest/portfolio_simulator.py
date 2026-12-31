@@ -12,11 +12,18 @@ the price, so where it leaves a doubt the worse outcome is assumed.
   Sizes are whole shares.
 - ``NEXT_OPEN`` buys at the next open, ``LIMIT`` places a limit order for the
   next bar only, ``SAME_CLOSE`` assumes an order at the close of the signal.
+- ``STOP`` places a stop entry for the next bar only, filled by
+  ``src.core.entry_fills``. Its level is read on the signal bar. Size and cash
+  are fixed at the price limit, without one at the level. Stop-loss and target
+  are measured from the level, and without both on their side of the order there
+  is no order.
 - A stop-loss fills at the open when the bar opens beyond it, else at its price.
   A target and a limit entry fill at a better open, else only when the price
   goes beyond them by the slippage setting. A stop-loss goes before a target.
-- The entry bar counts. After an entry during the day, a target fills only if
-  the close reaches it.
+- Entries that fill at the open come first, then those later in the day.
+- The entry bar counts. After a limit entry during the day, a target fills only
+  if the close reaches it. ``same_bar_exit="bar_direction"`` reads the order of
+  high and low after a triggered stop entry from the direction of the bar.
 - An exit rule sells at the next open, under ``SAME_CLOSE`` at the close.
 - Nothing trades on a day without a bar. A position whose data ends before the
   run does closes at its last close less ``backtest.end_of_data_haircut_pct``.
@@ -74,7 +81,6 @@ from src.indicators.adapter import DataFrameAdapter
 
 if TYPE_CHECKING:
     from collections.abc import Callable
-    from decimal import Decimal
 
     from numpy.typing import NDArray
 
@@ -90,6 +96,9 @@ logger = logging.getLogger(__name__)
 
 SIMULATION_FILL_RULES = 2
 """Version of the fill rules, saved with each run. Runs saved without it used version 1."""
+
+_LEVEL_DECIMALS = 8
+"""Decimals of a stop entry level and its limit, so that float noise does not move them past a price."""
 
 _MULTI_OUTPUT_INDICATORS: frozenset[str] = frozenset({"macd", "bollinger_bands", "stochastic"})
 """Indicators that return a tuple of arrays instead of a single array."""
@@ -274,6 +283,31 @@ class LimitPriceConfig(BaseModel):
     offset_pct: float | None = None
 
 
+class StopPriceConfig(BaseModel):
+    """The level of a ``STOP`` entry, read on the signal bar.
+
+    ``offset_pct`` and ``atr`` put it beyond the close: above for a long entry,
+    below for a short one. ``indicator`` takes the value of the indicator.
+    """
+
+    model_config = {"frozen": True, "strict": True}
+
+    mode: Literal["offset_pct", "atr", "indicator"]
+    offset_pct: float | None = Field(default=None, ge=0.0)
+    multiplier: float | None = Field(default=None, ge=0.0)
+    indicator: IndicatorRef | None = None
+
+    @model_validator(mode="after")
+    def _validate_active_mode_field(self) -> Self:
+        """Enforce that the active mode's required field is set."""
+        field_map: dict[str, str] = {"offset_pct": "offset_pct", "atr": "multiplier", "indicator": "indicator"}
+        required_field = field_map[self.mode]
+        if getattr(self, required_field) is None:
+            msg = f"mode={self.mode!r} requires {required_field} to be set (got None)"
+            raise ValueError(msg)
+        return self
+
+
 class SimulationConfig(BaseModel):
     """Complete strategy definition as a configuration object.
 
@@ -291,8 +325,12 @@ class SimulationConfig(BaseModel):
     exit_rule: list[IndicatorCondition] | None = None
     exit_stop: ExitStopConfig | None = None
     exit_limit: ExitLimitConfig | None = None
-    fill_model: Literal["NEXT_OPEN", "SAME_CLOSE", "LIMIT"] = "NEXT_OPEN"
+    fill_model: Literal["NEXT_OPEN", "SAME_CLOSE", "LIMIT", "STOP"] = "NEXT_OPEN"
     limit_price: LimitPriceConfig | None = None
+    stop_price: StopPriceConfig | None = None
+    stop_limit_pct: float | None = Field(default=2.0, gt=0.0)
+    """How far beyond its level a stop entry may pay. ``None``: any price."""
+    same_bar_exit: Literal["worst_case", "bar_direction"] = "worst_case"
     atr_period: int = Field(default=14, ge=1)
 
     @model_validator(mode="after")
@@ -327,6 +365,24 @@ class SimulationConfig(BaseModel):
         if self.fill_model == "LIMIT" and self.limit_price is None:
             msg = "fill_model='LIMIT' requires limit_price to be defined"
             raise ValueError(msg)
+        return self
+
+    @model_validator(mode="after")
+    def _validate_stop_fill_model(self) -> Self:
+        """Verify a STOP fill_model has a usable stop_price."""
+        if self.fill_model == "STOP" and self.stop_price is None:
+            msg = "fill_model='STOP' requires stop_price to be defined"
+            raise ValueError(msg)
+        if self.fill_model == "STOP" and self.direction == "both":
+            msg = "fill_model='STOP' has one level, so direction='both' is not possible. Use two strategies"
+            raise ValueError(msg)
+        if (
+            self.stop_price is not None
+            and self.stop_price.mode == "indicator"
+            and self.stop_price.indicator is not None
+        ):
+            _check_indicator_name(self.stop_price.indicator.indicator)
+            _check_multi_output_selector(self.stop_price.indicator)
         return self
 
     @model_validator(mode="after")
@@ -402,6 +458,8 @@ class OpenPosition:
     """When the entry filled, on the bar of the entry. ``open`` on every later bar."""
     entry_slipped: bool = True
     """Whether slippage was added to the entry price."""
+    same_bar_exit: str = "worst_case"
+    """``SimulationConfig.same_bar_exit`` of the strategy."""
     exit_pending: bool = False
     """Whether the exit rule was met, so the position is sold at the next open."""
     borrow_cost: float = 0.0
@@ -421,6 +479,8 @@ class _Order:
     reserved: float
     stop_price: float | None
     target_price: float | None
+    entry_stop: float | None = None
+    """The level of a stop entry, ``None`` for any other order."""
 
 
 # ── SimulationTradeRecord NumPy Dtype ─────────────────────────────────────────
@@ -575,6 +635,7 @@ __all__: list[str] = [
     "RankingConfig",
     "SimulationConfig",
     "SimulationResult",
+    "StopPriceConfig",
     "compute_stop_price",
     "compute_target_price",
     "to_trade_analysis_input",
@@ -1049,25 +1110,27 @@ class PortfolioSimulator:
         The open comes first: a level that the bar opens beyond fills there
         before anything later in the day.  If an entry filled during the bar,
         the open was before it and does not count.
+
+        The stop-loss goes before the target, except on the bar of a triggered
+        stop entry under ``bar_direction``.
         """
         fills = self._fill_rule()
         action = "SELL" if position.side == "LONG" else "BUY"
         bar = _day_bar(bar_data)
         at_open = DayBar(bar.day, bar.open, bar.open, bar.open, bar.open)
+        levels = [("stop", position.stop_price, fills.stop), ("limit", position.target_price, fills.target)]
+        if position.entered == "trigger" and position.same_bar_exit == "bar_direction":
+            # The path is open, low, high, close on a rising bar and open, high, low, close on a falling
+            # one (mirrored for a short): either way the target can be reached before the stop-loss.
+            levels.reverse()
+            if not _adverse_after_entry(position, bar):
+                levels.pop()
         for seen in (at_open, bar) if position.entered == "open" else (bar,):
-            if position.stop_price is not None:
-                price = fills.stop(action, to_execution_decimal(position.stop_price), seen, entered=position.entered)
-                if price is not None:
-                    return "stop", float(price)
-            if position.target_price is not None:
-                price = fills.target(
-                    action,
-                    to_execution_decimal(position.target_price),
-                    seen,
-                    entered=position.entered,
-                )
-                if price is not None:
-                    return "limit", float(price)
+            for exit_type, level, fill in levels:
+                if level is not None:
+                    price = fill(action, to_execution_decimal(level), seen, entered=position.entered)
+                    if price is not None:
+                        return exit_type, float(price)
         return "", 0.0
 
     def _exit_rule_met(
@@ -1347,11 +1410,7 @@ class PortfolioSimulator:
             status="completed",
             error_message=None,
             per_strategy_equity=strategy_curves,
-            assumptions=[
-                f"{s.name}: assumes an order at the close that produced its signal (SAME_CLOSE)."
-                for s in strat_list
-                if s.fill_model == "SAME_CLOSE"
-            ],
+            assumptions=_assumptions(strat_list),
         )
 
         # Phase 11: Persist to SQLite
@@ -1364,6 +1423,21 @@ class PortfolioSimulator:
 
 
 # ── Module-level helpers for Layer 6 (simulation loop) ────────────────────────
+
+
+def _assumptions(strategies: list[SimulationConfig]) -> list[str]:
+    """What the numbers of a run take for granted, in words."""
+    lines: list[str] = []
+    for s in strategies:
+        if s.fill_model == "SAME_CLOSE":
+            lines.append(f"{s.name}: assumes an order at the close that produced its signal (SAME_CLOSE).")
+        if s.fill_model != "STOP":
+            continue
+        if s.stop_limit_pct is None:
+            lines.append(f"{s.name}: stop entries have no price limit, so after a gap they fill at any price.")
+        if s.same_bar_exit == "bar_direction":
+            lines.append(f"{s.name}: assumes the order of high and low within the entry bar (bar_direction).")
+    return lines
 
 
 @dataclass
@@ -1407,35 +1481,47 @@ class _Book:
         orders, self.orders = self.orders, []
         self._exit_at_open(t)
 
-        during_day: list[tuple[_Order, Decimal]] = []
+        during_day: list[tuple[_Order, float, EntryMoment]] = []
         for order in orders:
-            if not self.has_bar[order.symbol][t]:
-                continue
-            bar = self._bar(order.symbol, t)
-            if order.limit is None:
-                price = self._slipped(bar["open"], is_buy=order.side == "LONG")
-                self._fill(order, t, price, "open", slipped=True)
-                continue
-            limit = to_execution_decimal(order.limit)
-            fill = self.simulator._fill_rule().limit_at_open(_entry_action(order.side), limit, _day_bar(bar))
+            fill = self._entry_fill(order, t)
             if fill is None:
-                during_day.append((order, limit))
+                continue
+            price, moment = fill
+            if moment == "open":
+                self._fill(order, t, price, moment, slipped=True)
             else:
-                self._fill(order, t, float(fill), "open", slipped=True)
+                during_day.append((order, price, moment))
 
         for key in list(self.positions):
             self._exit_on_price(key, t)
 
-        for order, limit in during_day:
-            fill = self.simulator._fill_rule().limit_after_open(
-                _entry_action(order.side), limit, _day_bar(self._bar(order.symbol, t))
-            )
-            if fill is not None and self._fill(order, t, float(fill), "return", slipped=False):
+        for order, price, moment in during_day:
+            # A limit entry that the price came back to pays its limit, without slippage.
+            if self._fill(order, t, price, moment, slipped=moment == "trigger"):
                 self._exit_on_price((order.strategy.name, order.symbol, order.side), t)
 
         self._read_exit_rules(t)
         self._read_entry_signals(t)
         self._close_where_data_ends(t)
+
+    def _entry_fill(self, order: _Order, t: int) -> tuple[float, EntryMoment] | None:
+        """Price and moment at which a waiting order fills on bar *t*, or ``None``: it has expired."""
+        if not self.has_bar[order.symbol][t]:
+            return None
+        bar = self._bar(order.symbol, t)
+        action = _entry_action(order.side)
+        rule = self.simulator._fill_rule()
+        limit = None if order.limit is None else to_execution_decimal(order.limit)
+        if order.entry_stop is not None:
+            fill = rule.stop_entry(action, to_execution_decimal(order.entry_stop), limit, _day_bar(bar))
+            return None if fill is None else (float(fill.price), fill.moment)
+        if limit is None:
+            return self._slipped(bar["open"], is_buy=order.side == "LONG"), "open"
+        price = rule.limit_at_open(action, limit, _day_bar(bar))
+        if price is not None:
+            return float(price), "open"
+        price = rule.limit_after_open(action, limit, _day_bar(bar))
+        return None if price is None else (float(price), "return")
 
     def _charge_borrow(self, t: int) -> None:
         """Borrowing costs of the short positions held since the previous bar."""
@@ -1514,7 +1600,8 @@ class _Book:
             if strategy.fill_model == "SAME_CLOSE" and t >= self.last_bar[symbol]:
                 continue  # nothing comes after this close
             taken = [p.strategy_name for p in self.positions.values() if not p.exit_pending]
-            taken += [order.strategy.name for order in self.orders if order.limit is None]
+            # An order at the next open is sure to fill, unlike one that waits for a price.
+            taken += [o.strategy.name for o in self.orders if o.limit is None and o.entry_stop is None]
             if self._is_full(name, taken):
                 continue
             order = self._order(strategy, symbol, side, score, t)
@@ -1527,11 +1614,30 @@ class _Book:
                 self.orders.append(order)
 
     def _order(self, strategy: SimulationConfig, symbol: str, side: str, score: float, t: int) -> _Order | None:
-        """Size, stop-loss and target on the close of bar *t*, or ``None`` if not one share can be bought."""
+        """Size, stop-loss and target on the close of bar *t*, or ``None`` if there is no order."""
         close = self._bar(symbol, t)["close"]
-        limit = _resolve_limit_price(strategy, close, side) if strategy.fill_model == "LIMIT" else None
-        price = close if limit is None else limit
-        unit_cost = self._slipped(close, is_buy=side == "LONG") if limit is None else limit
+        atr = _get_atr_at_bar(self.cache[symbol], strategy.atr_period, t)
+        entry_stop: float | None = None
+        limit: float | None = None
+        if strategy.fill_model == "STOP":
+            entry_stop = _resolve_stop_price(strategy, self.cache[symbol], t, side)
+            if entry_stop is None:
+                return None
+            if strategy.stop_limit_pct is not None:
+                beyond = strategy.stop_limit_pct / 100.0
+                limit = round(entry_stop * (1.0 + beyond if side == "LONG" else 1.0 - beyond), _LEVEL_DECIMALS)
+            price = unit_cost = entry_stop if limit is None else limit
+            bracket = _stop_entry_bracket(strategy, side, entry_stop, limit, atr)
+            if bracket is None:
+                return None
+            stop_price, target_price = bracket
+        else:
+            if strategy.fill_model == "LIMIT":
+                limit = _resolve_limit_price(strategy, close, side)
+            price = close if limit is None else limit
+            unit_cost = self._slipped(close, is_buy=side == "LONG") if limit is None else limit
+            stop_price = compute_stop_price(side, price, strategy.exit_stop, atr)
+            target_price = compute_target_price(side, price, strategy.exit_limit, atr)
         quantity = self.simulator._compute_position_size(
             strategy, symbol, price, self.equity(t), self.cache, t, self.max_position_pct, self.completed[strategy.name]
         )
@@ -1553,7 +1659,6 @@ class _Book:
         if quantity <= 0.0:
             return None
 
-        atr = _get_atr_at_bar(self.cache[symbol], strategy.atr_period, t)
         return _Order(
             strategy=strategy,
             symbol=symbol,
@@ -1562,8 +1667,9 @@ class _Book:
             quantity=quantity,
             limit=limit,
             reserved=cost(quantity),
-            stop_price=compute_stop_price(side, price, strategy.exit_stop, atr),
-            target_price=compute_target_price(side, price, strategy.exit_limit, atr),
+            stop_price=stop_price,
+            target_price=target_price,
+            entry_stop=entry_stop,
         )
 
     def _is_full(self, strategy_name: str, taken: list[str]) -> bool:
@@ -1595,6 +1701,7 @@ class _Book:
             entry_commission=commission,
             entered=moment,
             entry_slipped=slipped,
+            same_bar_exit=strategy.same_bar_exit,
         )
         self.cash -= order.quantity * price + commission
         return True
@@ -1724,6 +1831,60 @@ def _resolve_limit_price(strategy: SimulationConfig, close: float, side: str) ->
         offset = close * strategy.limit_price.offset_pct / 100.0
         return close - offset if side == "LONG" else close + offset
     return close
+
+
+def _resolve_stop_price(
+    strategy: SimulationConfig, sym_cache: dict[str, NDArray[np.float64]], t: int, side: str
+) -> float | None:
+    """The level of a stop entry from signal bar *t*, or ``None`` if there is none to be had."""
+    config = strategy.stop_price
+    if config is None:  # ruled out by the validation of a STOP strategy
+        return None
+    sign = 1.0 if side == "LONG" else -1.0
+    close = float(sym_cache["_raw_close"][t])
+    if config.indicator is not None and config.mode == "indicator":
+        level = float(sym_cache[_build_cache_key(config.indicator)][t])
+    elif config.multiplier is not None and config.mode == "atr":
+        atr = _get_atr_at_bar(sym_cache, strategy.atr_period, t)
+        level = close + sign * config.multiplier * atr if atr > 0.0 else math.nan
+    else:
+        level = close + sign * close * (config.offset_pct or 0.0) / 100.0
+    return round(level, _LEVEL_DECIMALS) if math.isfinite(level) and level > 0.0 else None
+
+
+def _stop_entry_bracket(
+    strategy: SimulationConfig, side: str, entry_stop: float, limit: float | None, atr: float
+) -> tuple[float | None, float | None] | None:
+    """Stop-loss and target of a stop entry, or ``None`` if one is missing or on the wrong side.
+
+    Distances are measured from the level. An absolute price stays where it is,
+    so that one on the wrong side is noticed. The stop-loss must be beyond the
+    level, the target beyond the limit, as for a live order.
+    """
+    sign = 1.0 if side == "LONG" else -1.0
+    stop, target = strategy.exit_stop, strategy.exit_limit
+    stop_price = target_price = None
+    if stop is not None:
+        absolute = stop.price if stop.mode == "absolute" else None
+        stop_price = absolute or compute_stop_price(side, entry_stop, stop, atr)
+        if stop_price is None or sign * (entry_stop - stop_price) <= 0.0:
+            return None
+    if target is not None:
+        absolute = target.price if target.mode == "absolute" else None
+        target_price = absolute or compute_target_price(side, entry_stop, target, atr)
+        if target_price is None or sign * (target_price - (entry_stop if limit is None else limit)) <= 0.0:
+            return None
+    return stop_price, target_price
+
+
+def _adverse_after_entry(position: OpenPosition, bar: DayBar) -> bool:
+    """Whether the price can have reached the stop-loss after a triggered entry, going by the direction of the bar."""
+    if position.stop_price is None:
+        return False
+    stop = to_execution_decimal(position.stop_price)
+    if position.side == "LONG":
+        return bar.close < bar.open or bar.close <= stop
+    return bar.close > bar.open or bar.close >= stop
 
 
 def _assert_trade_invariants(rec: Any, idx: int) -> None:
@@ -1916,6 +2077,13 @@ def _collect_indicator_refs(strat: SimulationConfig) -> list[IndicatorRef]:
         refs.append(IndicatorRef(indicator="atr", params={"period": strat.atr_period}))
     if strat.exit_limit is not None and strat.exit_limit.mode == "atr":
         refs.append(IndicatorRef(indicator="atr", params={"period": strat.atr_period}))
+
+    # The level of a stop entry
+    if strat.stop_price is not None:
+        if strat.stop_price.mode == "atr":
+            refs.append(IndicatorRef(indicator="atr", params={"period": strat.atr_period}))
+        elif strat.stop_price.mode == "indicator" and strat.stop_price.indicator is not None:
+            refs.append(strat.stop_price.indicator)
 
     return refs
 

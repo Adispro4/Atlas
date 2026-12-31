@@ -88,6 +88,7 @@ Left out of that work:
 
 - [ ] **`fixed_fractional` and `atr_scaled` sizes never trade unless the stop-loss or target uses the ATR too.** The ATR is worked out only for those, so the size is 0. No warning is shown.
 - [ ] **An entry before the ATR has enough bars gets no stop-loss or target** if these are set by the ATR. Such a signal should not trade.
+- [ ] An `absolute` stop-loss or target on the wrong side of the entry is mirrored to the right side (stop 115 for a long at 110 becomes 105). Only the `STOP` fill model refuses it.
 - [ ] The simulator charges London symbols the US costs (`backtest.london_costs` is read only by the strategy backtest), and adds up amounts in different currencies.
 - [ ] In a run with several exchanges, a symbol whose own last session comes before the last one of the run (a holiday) counts as one whose data ended.
 - [ ] `docs/specs/realtest-portfolio-simulator/` describes the old fills (EC-6: a stop-loss fills at its price after a gap). `docs/specs/stop-entries/spec.md` replaces them.
