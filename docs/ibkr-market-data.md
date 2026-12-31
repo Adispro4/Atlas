@@ -108,6 +108,14 @@ pounds, and its lower price allows more exact sizes.
 
 ---
 
+## Orders that wait for a level, 31 December 2026
+
+Paper TWS, sent at 08:56 New York time as `STP LMT` day orders with stop-loss and target attached:
+
+- AAPL with a level 3% below the last price waited through the time before the open and filled at 339.82 at 09:30:04.
+- MSFT with a level 10% above the last price was still waiting at 09:32 with its stop-loss and target.
+- So a stop order sent before the open sleeps until regular hours, as `docs/specs/stop-entries/spec.md` assumes.
+
 ## Contract Configuration: `primaryExch` Field
 
 ### What it does

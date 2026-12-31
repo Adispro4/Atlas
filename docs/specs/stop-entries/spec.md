@@ -1,6 +1,6 @@
 # Stop entries for breakout strategies (roadmap 9.10)
 
-Status: **approved by Adam on 29 December 2026** with two changes: the 2% price limit can be switched off (A), and every known fault in the simulators is corrected, on the conservative side where a daily bar leaves doubt (C). No code is written yet.
+Status: **approved by Adam on 29 December 2026** with two changes: the 2% price limit can be switched off (A), and every known fault in the simulators is corrected, on the conservative side where a daily bar leaves doubt (C). Built on 30 and 31 December 2026.
 The live part is critical work: Opus plans, implements and reviews. Written against commit `d43fac2` on `claude/fix-live-path`.
 
 ## 1. Goal and scope
