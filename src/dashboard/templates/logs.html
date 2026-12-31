@@ -1,0 +1,72 @@
+{% extends "layout.html" %}
+{% import "macros.html" as ui %}
+{% block title %}Logs{% endblock %}
+{% block content %}
+<h1>Logs</h1>
+{% if not choices %}
+<p class="empty">No log has been written yet.</p>
+{% else %}
+<form class="fields" method="get" action="/system/logs">
+  <span class="pair">
+  <label for="f-file">File</label>
+  <select id="f-file" name="file">
+    {% for name, files in choices.items() %}
+    <optgroup label="{{ name }}">
+      {% for key, log in files.items() %}
+      <option value="{{ key }}"{% if chosen == key %} selected{% endif %}>{{ name }}, {{ "newest" if log.day is none else log.day.isoformat() | day_names }}</option>
+      {% endfor %}
+    </optgroup>
+    {% endfor %}
+  </select>
+  </span>
+  <span class="pair">
+  <label for="f-level">Level from</label>
+  <select id="f-level" name="level">
+    <option value="">All</option>
+    {% for level in levels %}
+    <option value="{{ level }}"{% if filters.level == level %} selected{% endif %}>{{ level.capitalize() }}</option>
+    {% endfor %}
+  </select>
+  </span>
+  <span class="pair">
+  <label for="f-q">Text</label>
+  <input id="f-q" type="search" name="q" maxlength="200" value="{{ filters.q }}">
+  </span>
+  <span class="pair">
+  <label for="f-from">From time</label>
+  <input id="f-from" type="time" name="from" value="{{ filters['from'] }}">
+  </span>
+  <span class="pair">
+  <label for="f-to">To time</label>
+  <input id="f-to" type="time" name="to" value="{{ filters.to }}">
+  </span>
+  <button type="submit" class="button button-primary">Show</button>
+</form>
+<p class="muted">The newest lines come first. Times are in your time zone ({{ zone }}). <span class="path">{{ chosen_path }}</span></p>
+{% for note in page.notes %}{% call ui.notice() %}<p>{{ note }}</p>{% endcall %}{% endfor %}
+{% if page.unreadable %}
+<p class="muted">Left out: {{ page.unreadable }} line{{ "" if page.unreadable == 1 else "s" }} that could not be read.</p>
+{% endif %}
+{% if lines %}
+<ol class="log-lines card">
+  {% for line, moment, words in lines %}
+  <li{% if line.serious %} class="log-serious"{% endif %}>
+    <time datetime="{{ moment }}">{{ words }}</time>
+    <span class="log-level">{{ line.level }}</span>
+    <span class="log-message">{{ line.message }}{% if line.trace_left_out %} <em class="muted">An error trace is left out. It is in the log file.</em>{% endif %}</span>
+  </li>
+  {% endfor %}
+</ol>
+{% elif older %}
+<p class="empty">Nothing was found in this part of the file.</p>
+{% else %}
+<p class="empty">{% if filtered %}No line matches these filters.{% else %}There are no lines to show.{% endif %}</p>
+{% endif %}
+{% if newest or older %}
+<nav class="pager" aria-label="Pages of lines">
+  {% if newest %}<a href="{{ newest }}">Newest lines</a>{% endif %}
+  {% if older %}<a href="{{ older }}">Older lines</a>{% endif %}
+</nav>
+{% endif %}
+{% endif %}
+{% endblock %}

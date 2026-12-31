@@ -1,0 +1,55 @@
+{% extends "layout.html" %}
+{% import "macros.html" as ui %}
+{% block title %}{{ table }}{% endblock %}
+{% block content %}
+<p class="crumb"><a href="/system/databases">Databases</a></p>
+<div class="page-head">
+  <h1>{{ table }} <span class="muted">{{ title }}</span></h1>
+</div>
+{% if problem %}{% call ui.notice() %}<p>{{ problem }}</p>{% endcall %}{% endif %}
+{% if rows %}
+<form class="fields" method="get" action="/system/databases">
+  <input type="hidden" name="file" value="{{ file }}">
+  <input type="hidden" name="table" value="{{ table }}">
+  <span class="pair">
+  <label for="f-column">Column</label>
+  <select id="f-column" name="column">
+    <option value="">No filter</option>
+    {% for name in rows.columns %}<option value="{{ name }}"{% if column == name %} selected{% endif %}>{{ name }}</option>{% endfor %}
+  </select>
+  </span>
+  <label for="f-how" class="hidden">How to compare</label>
+  <select id="f-how" name="how">
+    <option value="is"{% if how == "is" %} selected{% endif %}>is</option>
+    <option value="contains"{% if how == "contains" %} selected{% endif %}>contains</option>
+  </select>
+  <span class="pair">
+  <label for="f-text">Text</label>
+  <input id="f-text" type="search" name="text" value="{{ value }}">
+  </span>
+  <button type="submit" class="button button-primary">Show</button>
+</form>
+<p class="muted">{% if rows.newest_first %}The newest rows come first. {% endif %}Page {{ number }}.</p>
+{% if rows.rows %}
+<div class="table-box card" tabindex="0" role="region" aria-label="Rows of {{ table }}">
+  <table class="database-rows">
+    <caption class="hidden">Rows of {{ table }}</caption>
+    <thead><tr>{% for name in rows.columns %}<th scope="col">{{ name }}</th>{% endfor %}</tr></thead>
+    <tbody>
+      {% for row in rows.rows %}
+      <tr>{% for cell in row %}<td>{% if cell.kind == "text" %}{{ cell.text }}{% else %}<em class="muted">{{ cell.text }}</em>{% endif %}</td>{% endfor %}</tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</div>
+{% elif not problem %}
+<p class="empty">{% if column %}No row matches this filter.{% elif number > 1 %}There are no more rows.{% else %}This table is empty.{% endif %}</p>
+{% endif %}
+{% if newer or older %}
+<nav class="pager" aria-label="Pages of rows">
+  {% if newer %}<a href="{{ newer }}">Newer rows</a>{% endif %}
+  {% if older %}<a href="{{ older }}">Older rows</a>{% endif %}
+</nav>
+{% endif %}
+{% endif %}
+{% endblock %}

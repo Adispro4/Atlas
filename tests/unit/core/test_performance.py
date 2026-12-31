@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+from dataclasses import replace
 from datetime import date
 from decimal import Decimal
 
@@ -16,6 +17,7 @@ from src.core.performance import (
     daily_profits,
     daily_returns,
     falls_of,
+    paid_for_positions,
     running_sharpe,
     strung_curve,
     weekdays_without_row,
@@ -208,3 +210,54 @@ def test_symbols_are_matched_apart_and_an_open_position_is_no_line() -> None:
     fills = [_fill(2, True, "1", "1"), _fill(3, False, "1", "2", symbol="PEP")]
 
     assert closings(fills) == []
+
+
+# ── What the open positions had cost, by day ─────────────────────────────
+
+
+def _days(*numbers: int) -> list[date]:
+    return [_fill(number, True, "1", "1").day for number in numbers]
+
+
+def test_partial_closes_leave_the_cost_of_the_newest_shares() -> None:
+    fills = [
+        _fill(2, True, "10", "100"),
+        _fill(3, True, "10", "120"),
+        _fill(5, False, "15", "200"),  # the 10 at 100 and 5 of those at 120
+        _fill(6, False, "5", "90"),
+    ]
+
+    found = paid_for_positions([fills], _days(1, 2, 3, 4, 5, 6))
+
+    assert [day.get("USD") for day in found] == [None, 1000, 2200, 2200, 600, None]
+
+
+def test_a_short_position_counts_with_its_absolute_cost() -> None:
+    fills = [_fill(2, False, "10", "50"), _fill(3, True, "4", "40"), _fill(4, True, "10", "45")]
+
+    found = paid_for_positions([fills], _days(2, 3, 4))
+
+    # The last buy closes the 6 left and opens 4 bought ones at 45.
+    assert [day.get("USD") for day in found] == [500, 300, 180]
+
+
+def test_each_strategy_closes_only_its_own_shares() -> None:
+    bought = [_fill(2, True, "10", "100")]
+    short = [_fill(3, False, "10", "110")]
+
+    found = paid_for_positions([bought, short], _days(3))
+
+    assert found == [{"USD": Decimal(2100)}]
+
+
+def test_each_currency_stands_alone_and_a_fill_before_the_first_day_counts() -> None:
+    pounds = replace(_fill(1, True, "100", "80", symbol="VUAG"), currency="GBP")
+
+    found = paid_for_positions([[pounds, _fill(3, True, "1", "10")]], _days(2, 4))
+
+    assert found == [{"GBP": Decimal(8000)}, {"GBP": Decimal(8000), "USD": Decimal(10)}]
+
+
+def test_no_trades_and_no_days() -> None:
+    assert paid_for_positions([], _days(1)) == [{}]
+    assert paid_for_positions([[_fill(1, True, "1", "1")]], []) == []

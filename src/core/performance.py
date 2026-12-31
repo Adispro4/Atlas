@@ -17,7 +17,7 @@ from src.core.backtest_results import drawdowns
 
 
 if TYPE_CHECKING:
-    from collections.abc import Sequence
+    from collections.abc import Iterable, Sequence
 
 
 __all__: list[str] = [
@@ -29,6 +29,7 @@ __all__: list[str] = [
     "daily_profits",
     "daily_returns",
     "falls_of",
+    "paid_for_positions",
     "running_sharpe",
     "strung_curve",
     "weekdays_without_row",
@@ -184,27 +185,60 @@ def closings(fills: Sequence[Fill]) -> list[Closing]:
     lots: dict[str, list[_Lot]] = {}
     found: list[Closing] = []
     for fill in fills:
-        held = lots.setdefault(fill.symbol, [])
-        taken: list[_Taken] = []
-        left = fill.quantity
-        while left > 0 and held and held[0].bought != fill.bought:
-            lot = held[0]
-            part = min(lot.quantity, left)
-            commission = None if lot.commission is None else lot.commission * part / lot.quantity
-            taken.append(_Taken(part, lot.price, lot.day, commission, lot.estimated))
-            if part == lot.quantity:
-                held.pop(0)
-            else:
-                lot.quantity -= part
-                if lot.commission is not None and commission is not None:
-                    lot.commission -= commission
-            left -= part
-        if taken:
+        if taken := _match(lots.setdefault(fill.symbol, []), fill):
             _append(found, _closing(fill, taken))
-        if left > 0:
-            commission = None if fill.commission is None else fill.commission * left / fill.quantity
-            held.append(_Lot(left, fill.price, fill.day, commission, fill.bought, fill.estimated))
     return found
+
+
+def paid_for_positions(books: Iterable[Sequence[Fill]], days: Sequence[date]) -> list[dict[str, Decimal]]:
+    """What the open positions had cost at the end of each of the *days*, by the currency of their price.
+
+    *books* holds the fills of one strategy each, oldest first, because a strategy
+    closes only its own shares. Shares that were bought first are closed first.
+    The *days* must be in order. A short position ties up no cash in the way a
+    bought one does: it counts with the absolute cost, which is what it was sold
+    for. Commissions are not counted. A currency without a position on a day is
+    not in that day's answer.
+    """
+    found: list[dict[str, Decimal]] = [{} for _ in days]
+    for fills in books:
+        lots: dict[str, list[_Lot]] = {}
+        currencies: dict[str, str] = {}
+        ordered = sorted(fills, key=lambda fill: fill.day)  # stable: fills of one day keep their order
+        next_fill = 0
+        for day, total in zip(days, found, strict=True):
+            while next_fill < len(ordered) and ordered[next_fill].day <= day:
+                fill = ordered[next_fill]
+                currencies[fill.symbol] = fill.currency
+                _match(lots.setdefault(fill.symbol, []), fill)
+                next_fill += 1
+            for symbol, held in lots.items():
+                if held:
+                    cost = sum((lot.price * lot.quantity for lot in held), _ZERO)
+                    total[currencies[symbol]] = total.get(currencies[symbol], _ZERO) + abs(cost)
+    return found
+
+
+def _match(held: list[_Lot], fill: Fill) -> list[_Taken]:
+    """Book *fill* against the lots of its symbol, and return the shares that it closed."""
+    taken: list[_Taken] = []
+    left = fill.quantity
+    while left > 0 and held and held[0].bought != fill.bought:
+        lot = held[0]
+        part = min(lot.quantity, left)
+        commission = None if lot.commission is None else lot.commission * part / lot.quantity
+        taken.append(_Taken(part, lot.price, lot.day, commission, lot.estimated))
+        if part == lot.quantity:
+            held.pop(0)
+        else:
+            lot.quantity -= part
+            if lot.commission is not None and commission is not None:
+                lot.commission -= commission
+        left -= part
+    if left > 0:
+        commission = None if fill.commission is None else fill.commission * left / fill.quantity
+        held.append(_Lot(left, fill.price, fill.day, commission, fill.bought, fill.estimated))
+    return taken
 
 
 def _closing(fill: Fill, taken: Sequence[_Taken]) -> Closing:

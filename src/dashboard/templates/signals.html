@@ -9,8 +9,8 @@
 <div class="page-head">
   <h1>Signals and orders</h1>
   {{ ui.account_badge(account) }}
-  <a href="/trading/{{ account.mode }}">{{ account.label.capitalize() }} trading</a>
 </div>
+{% with mode=account.mode, current="signals" %}{% include "parts/account_links.html" %}{% endwith %}
 {# A plain form: the filters stay in the address, so that a link such as ?strategy=NAME works. #}
 <form class="fields" method="get" action="/trading/{{ account.mode }}/signals">
   <label for="f-day">Day</label>

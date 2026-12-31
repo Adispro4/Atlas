@@ -1,4 +1,4 @@
-"""Read-only access to the trading databases and files of each account (R3, R82).
+"""Read-only access to the databases and files of Atlas (R3, R82).
 
 Nothing here writes, and nothing raises to a page: a file or table that is not
 there yet gives no value, and one that cannot be read gives a sentence about it.
@@ -7,9 +7,11 @@ there yet gives no value, and one that cannot be read gives a sentence about it.
 from __future__ import annotations
 
 import math
+import re
 import sqlite3
 import threading
-from contextlib import closing
+import time
+from contextlib import closing, contextmanager
 from dataclasses import dataclass
 from datetime import date, datetime
 from decimal import Decimal
@@ -19,10 +21,11 @@ from typing import TYPE_CHECKING, Any
 from src.core.const import WORKING_ORDER_STATUSES
 from src.core.drift import DRIFT_PAUSE
 from src.core.file_lock import is_locked
+from src.dashboard.log_lines import hide_account_numbers
 
 
 if TYPE_CHECKING:
-    from collections.abc import Callable
+    from collections.abc import Callable, Iterator
     from pathlib import Path
 
     from src.dashboard.settings import Account
@@ -31,6 +34,7 @@ if TYPE_CHECKING:
 __all__: list[str] = [
     "AccountSnapshot",
     "AccountState",
+    "Cell",
     "DriftPrompt",
     "DriftStored",
     "EquityRecord",
@@ -40,19 +44,32 @@ __all__: list[str] = [
     "StoredOrder",
     "StoredPosition",
     "StoredStrategy",
+    "TableFacts",
+    "TablePage",
     "UnpricedTrade",
     "account_state",
     "backtest_run_status",
     "file_facts",
+    "list_tables",
     "read_account",
     "read_drift",
     "read_holdings",
+    "read_table_page",
     "table_columns",
     "table_rows",
 ]
 
 _TIMEOUT_SECONDS = 1.0
 """A page is asked for every few seconds, so it does not wait long for a locked file."""
+
+ROWS_A_PAGE = 50
+_MOST_CHARS = 200
+"""A longer value is cut on the database page."""
+_COUNT_SECONDS = 0.5
+"""For counting the rows of all tables of one database. A large one must not be held for long."""
+_QUERY_SECONDS = 2.0
+_SECRET = re.compile(r"token|secret|passw|api_?key", re.IGNORECASE)
+"""Columns and settings with such a name are not shown, though no database of Atlas has one."""
 
 _lock_guard = threading.Lock()
 """Looking at a lock takes it for an instant, so two pages must not look at once."""
@@ -499,3 +516,205 @@ def _amount(value: object) -> Decimal:
 
 def _problem(path: Path, exc: Exception) -> str:
     return f"{path.name} cannot be read: {exc}"
+
+
+# ── The database pages ───────────────────────────────────────────────────
+# Names of tables and columns are only those that the database itself gives. Values are parameters.
+
+
+@dataclass(frozen=True)
+class TableFacts:
+    """A table and its number of rows. ``rows`` is ``None`` if counting took too long."""
+
+    name: str
+    rows: int | None
+    about: bool = False
+    """``rows`` is the highest row number, which is at least the number of rows."""
+
+
+@dataclass(frozen=True)
+class Cell:
+    """A value as the page shows it. ``kind`` is ``text``, ``empty``, ``binary`` or ``hidden``."""
+
+    text: str
+    kind: str = "text"
+
+
+@dataclass(frozen=True)
+class TablePage:
+    """Some rows of one table, the newest first."""
+
+    columns: tuple[str, ...]
+    rows: tuple[tuple[Cell, ...], ...]
+    more: bool
+    """Whether there are older rows."""
+    newest_first: bool
+    problem: str | None = None
+
+
+def list_tables(path: Path) -> list[TableFacts]:
+    """The tables of *path* with their number of rows.
+
+    Raises ``sqlite3.Error`` or ``OSError`` if the file cannot be read.
+    """
+    with closing(_connect(path)) as connection:
+        connection.text_factory = _text
+        names = [name for name, _ in _tables(connection)]
+        deadline = time.monotonic() + _COUNT_SECONDS
+        return [_counted(connection, name, deadline) for name in names]
+
+
+def read_table_page(
+    path: Path, table: str, *, column: str = "", contains: bool = False, value: str = "", page: int = 1
+) -> TablePage:
+    """One page of *table*, filtered by one column if *column* is given.
+
+    Raises ``LookupError`` if there is no such table, ``ValueError`` if there is no such column or
+    it is not shown, and ``sqlite3.Error`` or ``OSError`` if the file cannot be read.
+    """
+    with closing(_connect(path)) as connection:
+        connection.text_factory = _text
+        kinds = dict(_tables(connection))
+        if table not in kinds:
+            msg = "There is no such table."
+            raise LookupError(msg)
+        described = connection.execute("SELECT name, pk, hidden FROM pragma_table_xinfo(?)", (table,)).fetchall()
+        columns = tuple(str(name) for name, _, hidden in described if hidden != 1)
+        if column and (column not in columns or _SECRET.search(column)):
+            msg = "There is no such column to filter by."
+            raise ValueError(msg)
+        connection.create_function("atlas_shown", 1, _shown_text, deterministic=True)
+        connection.create_function("atlas_secret", 1, lambda key: bool(_SECRET.search(str(key))), deterministic=True)
+
+        key_column = next((name for name in columns if name.lower() == "key"), None)
+        where, parameters = _condition(column, key_column, contains=contains, value=value)
+        selected = ", ".join(
+            f"typeof({name}), CASE typeof({name}) WHEN 'blob' THEN length({name}) "
+            f"WHEN 'text' THEN substr({name}, 1, {_MOST_CHARS * 10}) ELSE {name} END"
+            for name in map(_quoted, columns)
+        )
+        query = f"SELECT {selected} FROM {_quoted(table)}{where}"  # noqa: S608 - names of the database, quoted
+        parameters.extend((ROWS_A_PAGE + 1, (max(page, 1) - 1) * ROWS_A_PAGE))
+        primary = [str(name) for name, position, _ in sorted(described, key=lambda row: row[1]) if position]
+        orders = _orders(kinds[table], columns, primary)
+        try:
+            with _time_limit(connection, time.monotonic() + _QUERY_SECONDS):
+                found, order = _newest(connection, query, orders, parameters)
+        except sqlite3.OperationalError as exc:
+            if str(exc) != "interrupted":
+                raise
+            problem = "Reading this took too long. Filter by another column, or look at an earlier page."
+            return TablePage(columns, (), more=False, newest_first=False, problem=problem)
+
+    rows = []
+    for row in found[:ROWS_A_PAGE]:
+        pairs = list(zip(row[::2], row[1::2], strict=True))
+        secret_row = key_column is not None and bool(_SECRET.search(str(pairs[columns.index(key_column)][1])))
+        rows.append(
+            tuple(
+                Cell("not shown", "hidden")
+                if _SECRET.search(name) or (secret_row and name != key_column)
+                else _cell(kind, stored)
+                for name, (kind, stored) in zip(columns, pairs, strict=True)
+            )
+        )
+    return TablePage(columns, tuple(rows), more=len(found) > ROWS_A_PAGE, newest_first=bool(order))
+
+
+def _condition(column: str, key_column: str | None, *, contains: bool, value: str) -> tuple[str, list[object]]:
+    """The ``WHERE`` of the filter, which looks at values as the page shows them."""
+    if not column:
+        return "", []
+    shown = f"atlas_shown({_quoted(column)})"
+    where = f" WHERE instr(lower({shown}), lower(?)) > 0" if contains else f" WHERE {shown} = ?"
+    if key_column is not None and column != key_column:
+        # The values of secret settings are not searched either.
+        where += f" AND NOT atlas_secret({_quoted(key_column)})"
+    return where, [value]
+
+
+def _orders(kind: str, columns: tuple[str, ...], primary: list[str]) -> list[str]:
+    """Ways to put the newest rows first, the best one first and none at all last."""
+    orders: list[str] = []
+    if kind == "table":
+        # A column of one of these names would be taken for the row number.
+        taken = {name.lower() for name in columns}
+        rowid = next((name for name in ("rowid", "_rowid_", "oid") if name not in taken), None)
+        if rowid is not None:
+            orders.append(f" ORDER BY {rowid} DESC")
+    if primary:
+        orders.append(f" ORDER BY {', '.join(f'{_quoted(name)} DESC' for name in primary)}")
+    orders.append("")
+    return orders
+
+
+def _newest(
+    connection: sqlite3.Connection, query: str, orders: list[str], parameters: list[object]
+) -> tuple[list[tuple[object, ...]], str]:
+    """The rows in the best order that the table allows, and that order."""
+    for order in orders[:-1]:
+        try:
+            return connection.execute(f"{query}{order} LIMIT ? OFFSET ?", parameters).fetchall(), order
+        except sqlite3.OperationalError as exc:
+            # A table without row numbers has no rowid.
+            if "no such column" not in str(exc):
+                raise
+    return connection.execute(f"{query} LIMIT ? OFFSET ?", parameters).fetchall(), ""
+
+
+def _text(raw: bytes) -> str:
+    return raw.decode("utf-8", errors="replace")
+
+
+def _quoted(name: str) -> str:
+    doubled = name.replace('"', '""')
+    return f'"{doubled}"'
+
+
+def _tables(connection: sqlite3.Connection) -> list[tuple[str, str]]:
+    """The name and type of every table and view, without those of SQLite itself."""
+    found = connection.execute("SELECT name, type FROM sqlite_master WHERE type IN ('table', 'view') ORDER BY name")
+    return [(str(name), str(kind)) for name, kind in found if not str(name).startswith("sqlite_")]
+
+
+@contextmanager
+def _time_limit(connection: sqlite3.Connection, deadline: float) -> Iterator[None]:
+    """A query inside is interrupted after *deadline*."""
+    connection.set_progress_handler(lambda: time.monotonic() > deadline, 1000)
+    try:
+        yield
+    finally:
+        connection.set_progress_handler(None, 0)
+
+
+def _counted(connection: sqlite3.Connection, table: str, deadline: float) -> TableFacts:
+    try:
+        with _time_limit(connection, deadline):
+            # Row by row (LIMIT), because a plain COUNT(*) is one step that cannot be interrupted.
+            query = f"SELECT COUNT(*) FROM (SELECT 1 FROM {_quoted(table)} LIMIT -1 OFFSET 0)"  # noqa: S608
+            count = connection.execute(query).fetchone()[0]
+        return TableFacts(table, int(count))
+    except sqlite3.Error:
+        pass
+    try:
+        # Read from the end of the index, so quick however large the table is.
+        highest = connection.execute(f"SELECT MAX(rowid) FROM {_quoted(table)}").fetchone()[0]  # noqa: S608
+    except sqlite3.Error:
+        return TableFacts(table, None)
+    return TableFacts(table, None if highest is None else int(highest), about=highest is not None)
+
+
+def _shown_text(value: object) -> str | None:
+    """A value as text, as the page shows it. Nothing for an empty or binary value."""
+    if value is None or isinstance(value, bytes):
+        return None
+    return hide_account_numbers(str(value))
+
+
+def _cell(kind: object, value: object) -> Cell:
+    if kind == "null":
+        return Cell("empty", "empty")
+    if kind == "blob":
+        return Cell(f"binary data, {value} bytes", "binary")
+    text = hide_account_numbers(str(value))
+    return Cell(f"{text[:_MOST_CHARS]} (cut)" if len(text) > _MOST_CHARS else text)

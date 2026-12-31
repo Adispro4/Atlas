@@ -1,0 +1,33 @@
+{% extends "layout.html" %}
+{% import "macros.html" as ui %}
+{% import "parts/curves_card.html" as chart %}
+{% import "parts/lines_card.html" as cards %}
+{% block title %}{{ title }}{% endblock %}
+{% block head %}
+{{ chart.scripts() }}
+{% endblock %}
+{% block content %}
+{% set account = page.account %}
+<div class="page-head">
+  <h1>Currency</h1>
+  {{ ui.account_badge(account) }}
+</div>
+{% with mode=account.mode, current="currency" %}{% include "parts/account_links.html" %}{% endwith %}
+<p class="muted">Here a position counts for the currency it is paid in, because that money has to be there. Each amount stands in its own currency.</p>
+<div class="stack">
+  <div id="currency" class="stack" hx-get="/parts/trading/{{ account.mode }}/currency"
+       hx-trigger="every 5s, trading-changed from:body" hx-swap="innerHTML" hx-request='{"timeout": 10000}'>
+    {% include "parts/currency.html" %}
+  </div>
+  {% for code, words in charts %}
+  {{ cards.lines("Over time: " ~ words, "currency-" ~ account.mode ~ "-" ~ code,
+                 "/trading/" ~ account.mode ~ "/currency/" ~ code ~ "/series",
+                 "/parts/trading/" ~ account.mode ~ "/currency/" ~ code ~ "/table",
+                 "In positions and cash in " ~ words ~ ", by day.",
+                 "In positions is what the positions had cost, not what they are worth now.") }}
+  {% endfor %}
+  {% call ui.card("Convert") %}
+    <p>For now you convert money in TWS. Atlas does not take such a conversion for a position. Converting from this page is planned.</p>
+  {% endcall %}
+</div>
+{% endblock %}

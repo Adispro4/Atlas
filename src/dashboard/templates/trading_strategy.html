@@ -12,11 +12,11 @@
 <script src="/static/results.js?v={{ asset_version }}" defer></script>
 {% endblock %}
 {% block content %}
-<p class="crumb"><a href="/trading/{{ account.mode }}">{{ account.label.capitalize() }} trading</a></p>
 <div class="page-head">
   <h1>{{ page.name }}</h1>
   {{ ui.account_badge(account) }}
 </div>
+{% with mode=account.mode, current="" %}{% include "parts/account_links.html" %}{% endwith %}
 <div class="stack">
   <div id="strategy-{{ account.mode }}" class="stack" hx-get="/parts{{ address }}"
        hx-trigger="every 5s, trading-changed from:body" hx-swap="innerHTML" hx-request='{"timeout": 10000}'>

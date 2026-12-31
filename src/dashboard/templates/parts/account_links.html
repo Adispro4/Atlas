@@ -1,0 +1,12 @@
+{# The pages of one account, on each of them. A later page is one more line here. Set "mode" and "current". #}
+<nav class="account-links" aria-label="Pages of this account">
+  <ul>
+    {% for key, address, words in (
+        ("strategies", "", "Strategies"),
+        ("signals", "/signals", "Signals and orders"),
+        ("risk", "/risk", "Risk and capital"),
+        ("currency", "/currency", "Currency")) %}
+    <li><a href="/trading/{{ mode }}{{ address }}"{% if current == key %} aria-current="page"{% endif %}>{{ words }}</a></li>
+    {% endfor %}
+  </ul>
+</nav>

@@ -1,0 +1,46 @@
+{% extends "layout.html" %}
+{% import "macros.html" as ui %}
+{% block title %}Clean-up{% endblock %}
+{% block content %}
+<h1>Clean-up</h1>
+<div class="stack">
+  <p>Only old logs, folders of ended runs and backups of the state databases can be deleted here. No database, price, kill switch file, release or saved backtest is touched.</p>
+  {% for name, days, summary, found in groups %}
+    {% call ui.card(name) %}
+      <p><strong>{{ summary }}</strong> <span class="muted">older than {{ days }} day{{ "" if days == 1 else "s" }}</span></p>
+      {% if name == "Folders of ended runs" %}
+      <p class="muted">Atlas also removes these folders by itself after 90 days, or later if you set a longer age.</p>
+      {% elif name == "Backups of the state databases" %}
+      <p class="muted">The newest 5 backups of each account always stay.</p>
+      {% endif %}
+      {% if found %}
+      <details>
+        <summary>Show the list</summary>
+        <ul class="file-list">
+          {% for item in found %}<li><span class="path">{{ item.path }}</span> <span class="muted">{{ item.size | file_size }}</span></li>{% endfor %}
+        </ul>
+      </details>
+      {% endif %}
+    {% endcall %}
+  {% endfor %}
+  <div>
+    {% if anything %}
+    <p>In all: {{ total }}.</p>
+    <button type="button" class="button button-primary" id="clean-up-start" hx-get="/system/clean-up/confirm?shown={{ shown }}" hx-target="#dialog-area">Delete these files</button>
+    {% else %}
+    <p class="empty">There is nothing old enough to delete.</p>
+    {% endif %}
+    <div id="clean-up-result" class="result"></div>
+  </div>
+  {% call ui.card("Ages") %}
+    <form hx-post="/system/clean-up/ages" hx-swap="none">
+      <div class="form-grid">
+        <div class="field"><label for="age-logs">Log files, in days</label><input id="age-logs" type="number" name="logs" min="1" max="3650" step="1" required value="{{ ages.logs }}"></div>
+        <div class="field"><label for="age-jobs">Folders of ended runs, in days</label><input id="age-jobs" type="number" name="jobs" min="1" max="3650" step="1" required value="{{ ages.jobs }}"></div>
+        <div class="field"><label for="age-backups">Backups, in days</label><input id="age-backups" type="number" name="backups" min="1" max="3650" step="1" required value="{{ ages.backups }}"></div>
+      </div>
+      <div class="form-actions"><button type="submit" class="button">Save the ages</button></div>
+    </form>
+  {% endcall %}
+</div>
+{% endblock %}

@@ -41,6 +41,7 @@ summary { cursor: pointer; }
 .plot { width: 100%; min-width: 0; }
 .plot-curves { height: 460px; }
 .plot-scatter { height: 380px; }
+.plot-lines { height: 300px; }
 .plot .js-plotly-plot, .plot .plot-container { width: 100%; }
 .keys { display: flex; flex-wrap: wrap; gap: var(--space); margin-bottom: var(--space); }
 .keys:empty { display: none; }
@@ -79,4 +80,5 @@ td.loss { color: var(--bad); font-weight: 600; }
 @media (max-width: 800px) {
   .plot-curves { height: 400px; }
   .plot-scatter { height: 320px; }
+  .plot-lines { height: 260px; }
 }

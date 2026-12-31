@@ -1,0 +1,66 @@
+{% import "macros.html" as ui %}
+{% set account = page.account %}
+{% for problem in page.problems %}
+{% call ui.notice() %}<p>{{ problem }}</p>{% endcall %}
+{% endfor %}
+
+{% call ui.card("Now", account.label, account.mode) %}
+  <p class="muted">{% if page.cash_note %}Cash: {{ page.cash_note }} {% endif %}Positions: {{ page.positions_note }}</p>
+  <div class="currencies">
+    {% for row in page.now %}
+    <section aria-label="{{ row.words.capitalize() }}">
+      <h3>{{ row.words.capitalize() }}</h3>
+      <dl class="figures figures-tight">
+        {{ ui.figure(row.cash_label, row.cash, row.note) }}
+        {{ ui.figure("In positions", row.positions) }}
+      </dl>
+    </section>
+    {% endfor %}
+  </div>
+{% endcall %}
+
+{% call ui.card("By strategy") %}
+  {% if page.strategies %}
+  <ul class="shares">
+    {% for row in page.strategies %}
+    <li>
+      {% if row.linked %}<a href="/trading/{{ account.mode }}/strategy/{{ row.name | urlencode }}">{{ row.name }}</a>{% else %}<strong class="share-name">{{ row.name }}</strong>{% endif %}
+      <dl class="limit-numbers">
+        <div><dt>Pays in</dt><dd>{{ row.currency }}</dd></div>
+        <div><dt>Its share</dt><dd>{{ row.share }}</dd></div>
+        <div><dt>In positions</dt><dd>{{ row.positions }}</dd></div>
+      </dl>
+      {% if row.note %}<p class="muted">{{ row.note }}</p>{% endif %}
+    </li>
+    {% endfor %}
+  </ul>
+  {% endif %}
+  {% if page.strategy_note %}<p>{{ page.strategy_note }}</p>{% endif %}
+{% endcall %}
+
+{% call ui.card("If every strategy used its whole share") %}
+  {% if page.needs %}
+  <div class="currencies">
+    {% for need in page.needs %}
+    <section aria-label="{{ need.words.capitalize() }} needed">
+      <h3>{{ need.words.capitalize() }}</h3>
+      <dl class="figures figures-tight">
+        {{ ui.figure("Needed", need.needed) }}
+        {{ ui.figure("There: cash and positions", need.there) }}
+        {{ ui.figure(need.result_label, need.result) }}
+        {{ ui.figure("Most in use on one day", need.most) }}
+      </dl>
+      {% if need.sentence %}<p><strong>{{ need.sentence }}</strong></p>{% endif %}
+    </section>
+    {% endfor %}
+  </div>
+  {% if page.rate %}<p class="muted">The newest rate: {{ page.rate }}, of {{ page.rate_at | local_time }}.</p>
+  {% else %}<p class="muted">No exchange rate is recorded yet.</p>{% endif %}
+  {% if page.left_out %}
+  <p>Left out of these sums, with their positions:</p>
+  <ul>{% for line in page.left_out %}<li>{{ line }}</li>{% endfor %}</ul>
+  {% endif %}
+  <p class="muted">These are figures to decide with, not advice.</p>
+  {% endif %}
+  {% if page.need_note %}<p class="muted">{{ page.need_note }}</p>{% endif %}
+{% endcall %}

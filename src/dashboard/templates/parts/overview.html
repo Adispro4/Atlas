@@ -32,7 +32,9 @@
   {% endfor %}
   <div id="result-drift-{{ account.mode }}" class="result" role="status" hx-preserve="true"></div>
   <p class="card-state">{{ ui.state_dot(view.state) }}</p>
-  <p><a href="/trading/{{ account.mode }}">{{ account.label.capitalize() }} trading page</a></p>
+  <p class="card-links"><a href="/trading/{{ account.mode }}">{{ account.label.capitalize() }} trading page</a>
+    <a href="/trading/{{ account.mode }}/risk">Risk and capital</a>
+    <a href="/trading/{{ account.mode }}/currency">Currency</a></p>
 
   {% if card.halted %}
   {% call ui.notice("bad") %}

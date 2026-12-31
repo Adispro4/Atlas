@@ -5,8 +5,8 @@
 <div class="page-head">
   <h1>{{ title }}</h1>
   {{ ui.account_badge(page.account) }}
-  <a href="/trading/{{ page.account.mode }}/signals">Signals and orders</a>
 </div>
+{% with mode=page.account.mode, current="strategies" %}{% include "parts/account_links.html" %}{% endwith %}
 {# Loads itself once, outside the part that is drawn again (R18). #}
 {% include "parts/blocked_releases.html" %}
 <div id="account" class="stack" hx-get="/parts/trading/{{ page.account.mode }}"

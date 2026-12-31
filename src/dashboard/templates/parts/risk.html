@@ -1,0 +1,57 @@
+{% import "macros.html" as ui %}
+{% set account = page.account %}
+{% for problem in page.problems %}
+{% call ui.notice() %}<p>{{ problem }}</p>{% endcall %}
+{% endfor %}
+
+{% call ui.card("Limits", account.label, account.mode) %}
+  {% if page.limits %}
+  <p class="muted">All amounts here are in {{ page.base }}, the currency of the account. They come from the settings that trading uses.</p>
+  <ul class="limits">
+    {% for row in page.limits %}
+    <li>
+      <h3>{{ row.title }}</h3>
+      {% if row.bar is not none %}
+      <span class="bar" aria-hidden="true"><span class="{{ 'bar-over' if row.reached else 'bar-used' }}" style="width: {{ row.bar }}%"></span></span>
+      {% endif %}
+      <dl class="limit-numbers">
+        <div><dt>Used</dt><dd>{{ row.used }}</dd></div>
+        <div><dt>Limit</dt><dd>{{ row.limit }}</dd></div>
+        <div><dt>Left</dt><dd{% if row.reached %} class="limit-reached"{% endif %}>{{ row.left }}</dd></div>
+      </dl>
+      {% if row.note %}<p class="muted">{{ row.note }}</p>{% endif %}
+    </li>
+    {% endfor %}
+  </ul>
+  <p class="muted">Orders that have not filled yet also count towards the limits of a symbol and a currency. They are not included here.</p>
+  <h3>Limits of a single order</h3>
+  <dl class="figures figures-grid figures-tight">{% for label, value, note in page.orders %}{{ ui.figure(label, value, note) }}{% endfor %}</dl>
+  {% else %}
+  <p class="empty">The limits are not known, because the settings cannot be read.</p>
+  {% endif %}
+{% endcall %}
+
+{% call ui.card("The account at IBKR") %}
+  {% if page.broker.when %}<p class="muted">IBKR said so at {{ page.broker.when | local_time }}.</p>{% endif %}
+  <dl class="figures figures-grid figures-tight">{% for label, value, note in page.broker.facts %}{{ ui.figure(label, value, note) }}{% endfor %}</dl>
+  <h3>Cash by currency</h3>
+  <dl class="figures figures-grid figures-tight">{% for label, value, note in page.broker.cash %}{{ ui.figure(label, value, note) }}{% endfor %}</dl>
+  <p class="muted">{{ page.broker.note }}</p>
+{% endcall %}
+
+{% call ui.card("Where the money is") %}
+  <p class="muted">{{ page.where_note }}</p>
+  {% for title, sentence, rows in page.groups if rows %}
+  <h3>{{ title }}</h3>
+  {% if sentence %}<p class="muted">{{ sentence }}</p>{% endif %}
+  <ul class="shares">
+    {% for row in rows %}
+    <li>
+      {% if row.link %}<a href="/trading/{{ account.mode }}/strategy/{{ row.name | urlencode }}">{{ row.name }}</a>{% else %}<strong class="share-name">{{ row.name }}</strong>{% endif %}
+      <span class="muted">{{ row.amount }}, {{ row.share }}</span>
+      {% if row.bar is not none %}<span class="bar" aria-hidden="true"><span class="bar-used" style="width: {{ row.bar }}%"></span></span>{% endif %}
+    </li>
+    {% endfor %}
+  </ul>
+  {% endfor %}
+{% endcall %}

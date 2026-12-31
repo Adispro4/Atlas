@@ -40,6 +40,7 @@ __all__: list[str] = [
     "DOWNLOAD_RATES",
     "ENDED",
     "INPUT_PLACEHOLDER",
+    "JOB_DAYS_SETTING",
     "JOB_KINDS",
     "REFERENCE_CHECK",
     "RELEASE_PROMOTE",
@@ -65,6 +66,9 @@ _JOB_PROCESS = Path(__file__).resolve().parent / "job_process.py"
 
 INPUT_PLACEHOLDER = "{input}"
 """In an argument, this becomes the path of the input file of the job."""
+
+JOB_DAYS_SETTING = "clean_up.job_days"
+"""The setting in ``dashboard.sqlite`` with the age from which folders of ended jobs are old."""
 
 _TICK_SECONDS = 1.0
 _CLEAN_UP_EVERY = timedelta(hours=1)
@@ -633,14 +637,39 @@ class JobQueue:
                 with self.database.connect() as connection:
                     connection.execute("DELETE FROM jobs WHERE id = ?", (job.id,))
                 self._processes.pop(job.id, None)
-            oldest = (datetime.now(UTC) - self._keep_days).isoformat()
-            for job in self._select(f"WHERE {ended} AND finished_at < ?", (*ENDED, oldest)):
+            # By itself it never removes anything earlier than the built-in age, only later if that is set.
+            kept = max(self._keep_days, timedelta(days=self._set_days() or 0))
+            for job, _folder in self.old_folders(datetime.now(UTC) - kept):
                 self._delete_folder(job.id)
+
+    def old_folders(self, before: datetime) -> list[tuple[Job, Path]]:
+        """Jobs that ended before *before* and whose folder may be removed, with that folder."""
+        if _is_link(self.folder):
+            return []
+        ended = f"status IN ({', '.join('?' * len(ENDED))})"
+        found = []
+        for job in self._select(f"WHERE {ended} AND finished_at < ? ORDER BY id", (*ENDED, before.isoformat())):
+            folder = self.job_folder(job.id)
+            if folder.is_dir() and not _is_link(folder) and not is_locked(folder / "lock") and not _halts(folder):
+                found.append((job, folder))
+        return found
+
+    def delete_old_folder(self, job_id: int, before: datetime) -> bool:
+        """Remove the folder of a job if it is still old. Whether it is gone."""
+        with self._lock:
+            if job_id not in {job.id for job, _folder in self.old_folders(before)}:
+                return False
+            self._delete_folder(job_id)
+            return not self.job_folder(job_id).exists()
+
+    def _set_days(self) -> int | None:
+        text = self.database.get_setting(JOB_DAYS_SETTING)
+        return int(text) if text is not None and text.isdecimal() and len(text) <= 4 else None  # noqa: PLR2004
 
     def _delete_folder(self, job_id: int) -> None:
         """Remove ``jobs/<id>``, and nothing else."""
         folder = self.folder / str(int(job_id))
-        if folder.is_dir() and not folder.is_symlink():
+        if folder.is_dir() and not _is_link(folder) and not _is_link(self.folder) and not _halts(folder):
             shutil.rmtree(folder, ignore_errors=True)
 
     def _new_folder(self, job_id: int) -> Path:
@@ -671,6 +700,18 @@ class JobQueue:
         columns = ", ".join(f"{name} = ?" for name in values)
         with self.database.connect() as connection:
             connection.execute(f"UPDATE jobs SET {columns} WHERE id = ?", (*values.values(), job_id))  # noqa: S608
+
+
+def _is_link(path: Path) -> bool:
+    """A symbolic link, or on Windows a junction."""
+    return path.is_symlink() or path.is_junction()
+
+
+def _halts(folder: Path) -> bool:
+    """Whether a kill switch file is anywhere in *folder*. Such a folder is never removed."""
+    return any(
+        name.upper().startswith("KILLSWITCH") for _, folders, files in os.walk(folder) for name in (*folders, *files)
+    )
 
 
 def _job(row: sqlite3.Row | tuple[Any, ...]) -> Job:

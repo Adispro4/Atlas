@@ -56,6 +56,8 @@ ACTIONS: dict[str, Action] = {
     action.name: action
     for action in (
         Action("display.currency", "Show money in GBP or USD.", needs_confirmation=False),
+        Action("system.clean_up", "Delete old logs, run folders and backups.", needs_confirmation=True),
+        Action("system.clean_up_ages", "Change from which age files count as old.", needs_confirmation=False),
         Action("display.theme", "Show the pages light, dark, or as the computer is set.", needs_confirmation=False),
         Action("data.import", "Import a price file.", needs_confirmation=False),
         Action("jobs.start", "Start a piece of research work.", needs_confirmation=False),

@@ -352,3 +352,43 @@ h3 { font-size: 13px; margin: calc(var(--space) * 2) 0 var(--space); }
 .bar > span { position: absolute; top: 0; bottom: 0; left: 0; }
 .bar-allocated { background: color-mix(in srgb, var(--accent) 25%, transparent); }
 .bar-used { background: var(--accent); }
+
+/* The System pages: log lines, tables of the databases, and the lists of the clean-up. */
+.log-lines { margin: 0 0 var(--space); padding: 0 calc(var(--space) * 2); list-style: none; }
+.log-lines li { display: grid; grid-template-columns: 170px 64px minmax(0, 1fr); gap: var(--space); padding: 4px 0; border-bottom: 1px solid var(--line); }
+.log-lines li:last-child { border-bottom: 0; }
+.log-serious .log-level { color: var(--bad); font-weight: 650; }
+.log-message { white-space: pre-wrap; overflow-wrap: anywhere; font: 12px/1.6 ui-monospace, Consolas, monospace; }
+.log-message em { font-family: system-ui, sans-serif; }
+.database-rows td { max-width: 320px; white-space: pre-wrap; overflow-wrap: break-word; min-width: 80px; }
+.table-list, .file-list { margin: var(--space) 0 0; padding: 0; list-style: none; }
+.table-list li { display: flex; flex-wrap: wrap; justify-content: space-between; gap: var(--space); padding: 4px 0; border-bottom: 1px solid var(--line); overflow-wrap: anywhere; }
+.file-list li { padding: 4px 0; border-bottom: 1px solid var(--line); }
+.pair { display: inline-flex; align-items: center; gap: var(--space); min-width: 0; max-width: 100%; }
+@media (max-width: 800px) {
+  .log-lines li { grid-template-columns: auto minmax(0, 1fr); }
+  .log-message { grid-column: 1 / -1; }
+  .database-rows td { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+}
+
+/* The pages of one account, and what is used of a limit. */
+.account-links { margin-bottom: calc(var(--space) * 2); border-bottom: 1px solid var(--line); }
+.account-links ul { display: flex; flex-wrap: wrap; gap: 0 calc(var(--space) * 2); margin: 0; padding: 0; list-style: none; }
+.account-links a { display: block; padding: 4px 0; border-bottom: 2px solid transparent; text-decoration: none; }
+.account-links a:hover { text-decoration: underline; }
+.account-links a[aria-current="page"] { border-bottom-color: var(--accent); color: var(--text); font-weight: 650; }
+.card-links { display: flex; flex-wrap: wrap; gap: 4px calc(var(--space) * 2); }
+.limits { margin: 0; padding: 0; list-style: none; }
+.limits li { padding: var(--space) 0; border-bottom: 1px solid var(--line); }
+.limits h3 { margin: 0; overflow-wrap: anywhere; }
+.bar-over { background: var(--bad); }
+.limit-numbers { display: flex; flex-wrap: wrap; gap: 4px 12px; margin: 4px 0; }
+/* The same width for each on a wide page, and no amount is broken on a narrow one. */
+.limit-numbers > div { flex: 1 1 90px; max-width: 200px; }
+.limit-numbers dt { color: var(--muted); font-size: 12px; }
+.limit-numbers dd { margin: 0; font-weight: 600; }
+.limit-reached { color: var(--bad); }
+.share-name { margin-right: var(--space); }
+.shares a, .share-name { overflow-wrap: anywhere; }
+.currencies { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 260px), 1fr)); gap: calc(var(--space) * 2); }
+.currencies h3 { margin-top: var(--space); }

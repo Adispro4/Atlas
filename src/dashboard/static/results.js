@@ -349,6 +349,71 @@
     onTheme(() => drawn && !element.hidden && draw());
   }
 
+  // ── Lines by day ──────────────────────────────────────────────────────
+
+  // Data: {days, unit, lines: [{name, values}]}. A unit of "%" marks percentages, else it is a currency.
+  async function dayLines(element) {
+    const box = element.closest("[data-lines-box]");
+    const note = box.querySelector("[data-lines-note]");
+    const legend = box.querySelector("[data-lines-legend]");
+    let data;
+    let shown = null;
+
+    function draw() {
+      const share = data.unit === "%";
+      const traces = data.lines.map((line, index) => ({
+        x: data.days, y: line.values, name: line.name, type: "scatter",
+        mode: data.days.length > 1 ? "lines" : "markers",
+        line: { width: 2, color: colour(`--cat-${index + 1}`), dash: index ? "dash" : "solid" },
+        hovertemplate: `%{y:,.2f}${share ? "%" : ` ${data.unit}`}<extra>${line.name}</extra>`,
+      }));
+      legend.replaceChildren(...data.lines.map((line, index) => {
+        const entry = document.createElement("span");
+        entry.className = `key key-${index}`;
+        const mark = document.createElement("span");
+        mark.className = `key-line${index ? " key-line-dashed" : ""}`;
+        mark.setAttribute("aria-hidden", "true");
+        entry.append(mark, line.name);
+        return entry;
+      }));
+      const layout = Object.assign(baseLayout(), {
+        margin: { l: 56, r: 12, t: 24, b: 32 },
+        hovermode: "x unified",
+        annotations: [{ text: share ? "Share of the equity" : `Amount in ${data.unit}`, xref: "paper", yref: "paper", x: 0, y: 1, xanchor: "left", yanchor: "bottom", showarrow: false }],
+        xaxis: axis({ type: "date", showspikes: true, spikemode: "across", spikesnap: "cursor", spikecolor: colour("--muted"), spikethickness: 1, spikedash: "solid", hoverformat: "%-d %b %Y", nticks: 6 }),
+        yaxis: axis({ ticksuffix: share ? "%" : "", rangemode: "tozero", tickformat: share ? "" : ",.0f" }),
+      });
+      window.Plotly.react(element, traces, layout, options);
+    }
+
+    async function load() {
+      const next = await fetchJson(element, note);
+      if (!next) {
+        return;
+      }
+      const text = JSON.stringify(next);
+      if (text === shown) {
+        return;
+      }
+      shown = text;
+      data = next;
+      const empty = !data.lines.some((line) => line.values.some((value) => value !== null));
+      note.textContent = empty ? "There are no values to draw." : "";
+      note.hidden = !empty;
+      element.hidden = empty;
+      legend.hidden = empty;
+      if (!empty) {
+        draw();
+      }
+    }
+
+    await load();
+    if (element.dataset.refresh) {
+      window.setInterval(load, Number(element.dataset.refresh) * 1000);
+    }
+    onTheme(() => data && !element.hidden && draw());
+  }
+
   // ── Best and worst point of each trade ────────────────────────────────
 
   async function scatter(element) {
@@ -430,6 +495,9 @@
 
   for (const plot of document.querySelectorAll("#curves, [data-curves-plot]")) {
     curves(plot);
+  }
+  for (const plot of document.querySelectorAll("[data-lines-plot]")) {
+    dayLines(plot);
   }
   const points = document.getElementById("excursions");
   if (points) {

@@ -1,0 +1,26 @@
+{% extends "layout.html" %}
+{% import "macros.html" as ui %}
+{% import "parts/curves_card.html" as chart %}
+{% import "parts/lines_card.html" as cards %}
+{% block title %}{{ title }}{% endblock %}
+{% block head %}
+{{ chart.scripts() }}
+{% endblock %}
+{% block content %}
+{% set account = page.account %}
+<div class="page-head">
+  <h1>Risk and capital</h1>
+  {{ ui.account_badge(account) }}
+</div>
+{% with mode=account.mode, current="risk" %}{% include "parts/account_links.html" %}{% endwith %}
+<div class="stack">
+  <div id="risk" class="stack" hx-get="/parts/trading/{{ account.mode }}/risk"
+       hx-trigger="every 5s, trading-changed from:body" hx-swap="innerHTML" hx-request='{"timeout": 10000}'>
+    {% include "parts/risk.html" %}
+  </div>
+  {{ cards.lines("Over time", "shares-" ~ account.mode, "/trading/" ~ account.mode ~ "/risk/shares",
+                 "/parts/trading/" ~ account.mode ~ "/risk/table",
+                 "Positions as a share of the equity, by day.",
+                 "Positions as a share of the equity, one value for each recorded day.") }}
+</div>
+{% endblock %}

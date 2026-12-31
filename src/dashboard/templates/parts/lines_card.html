@@ -1,0 +1,17 @@
+{# A card with a chart of lines by day (results.js) and its values as a table. It stays outside what is drawn again. #}
+{% macro lines(title, key, source, table, label, intro="") %}
+<section class="card">
+  <header class="card-head"><h2>{{ title }}</h2></header>
+  {% if intro %}<p class="muted">{{ intro }}</p>{% endif %}
+  <div data-lines-box>
+    <div class="legend" data-lines-legend></div>
+    <div class="plot plot-lines" data-lines-plot data-from="{{ source }}" data-refresh="60" role="img"
+         aria-label="{{ label }} The values are in the table under the chart."></div>
+    <p class="muted" data-lines-note>Loading the chart.</p>
+  </div>
+  <details>
+    <summary hx-get="{{ table }}" hx-target="#equity-table-{{ key }}" hx-swap="outerHTML" hx-trigger="click once">Show the values as a table</summary>
+    <div id="equity-table-{{ key }}"><p class="muted">Loading.</p></div>
+  </details>
+</section>
+{% endmacro %}

@@ -24,6 +24,7 @@ from src.dashboard import (
     backtest_routes,
     compare_routes,
     data_routes,
+    money_routes,
     path_routes,
     preview_routes,
     promote_routes,
@@ -128,6 +129,7 @@ def create_app(settings: Settings) -> FastAPI:
         signal_routes,
         account_routes,
         strategy_page_routes,
+        money_routes,
         system_routes,
     ):
         app.include_router(module.router)

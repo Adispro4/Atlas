@@ -30,11 +30,13 @@ if TYPE_CHECKING:
 __all__: list[str] = [
     "AccountFigures",
     "AccountMoney",
+    "Distance",
     "PositionRow",
     "account_curves",
     "account_figures",
     "account_money",
     "equity_table",
+    "loss_distances",
     "position_rows",
 ]
 
@@ -54,6 +56,19 @@ class AccountFigures:
     signals: activity.SignalsDay | None
     signals_day: str | None
     problems: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class Distance:
+    """How far the account is from the daily loss limit or the kill switch, in its base currency."""
+
+    label: str
+    words: str
+    """What is left, as the Overview says it."""
+    note: str | None
+    used: Decimal | None = None
+    limit: Decimal | None = None
+    left: Decimal | None = None
 
 
 @dataclass(frozen=True)
@@ -98,7 +113,8 @@ def account_figures(account: Account, currency: str, *, current: bool) -> Accoun
     book = read_equity(account, currency)
     risk, risk_problem = _risk(account)
     session = read_session(account)
-    found = [*_result_figures(book, risk), *_distance_figures(account, book, risk, session, current=current)]
+    distances = loss_distances(account, book, risk, session, current=current)
+    found = [*_result_figures(book, risk), *((found.label, found.words, found.note) for found in distances)]
     problems = [*book.problems, *filter(None, (session.problem, risk_problem))]
     signals = None
     try:
@@ -148,51 +164,54 @@ def _result_figures(book: EquityBook, risk: RiskConfig | None) -> list[Figure]:
     ]
 
 
-def _distance_figures(
+def loss_distances(
     account: Account,
     book: EquityBook,
     risk: RiskConfig | None,
     session: SessionFacts,
     *,
     current: bool,
-) -> list[Figure]:
-    """How far the account is from its daily loss limit and from the kill switch, in its base currency."""
+) -> tuple[Distance, Distance]:
+    """The daily loss limit and the kill switch, as ``live.py`` judges them."""
     daily, kill = "To the daily loss limit", "To the kill switch"
     if risk is None:
-        return [(daily, _NOT_KNOWN, None), (kill, _NOT_KNOWN, None)]
+        return Distance(daily, _NOT_KNOWN, None), Distance(kill, _NOT_KNOWN, None)
     base = risk.base_currency
     series = book.portfolio if book.currency == base else read_equity(account, base).portfolio
     if series is None or session.base_currency not in (None, base) or series.newest.capital is None:
         reason = f"Nothing is recorded in {base}, the currency of the account"
-        return [(daily, _NOT_KNOWN, reason), (kill, _NOT_KNOWN, reason)]
+        return Distance(daily, _NOT_KNOWN, reason), Distance(kill, _NOT_KNOWN, reason)
     equity = series.newest.capital
     old = "" if current else f" As last recorded, {figures.when(series.newest.day)}."
-    return [
-        (daily, *_daily_distance(risk, session, series, equity, old)),
-        (kill, *_kill_distance(risk, session, equity, old)),
-    ]
+    return (
+        _daily_distance(daily, risk, session, series, equity, old),
+        _kill_distance(kill, risk, session, equity, old),
+    )
 
 
 def _daily_distance(
-    risk: RiskConfig, session: SessionFacts, series: Series, equity: Decimal, old: str
-) -> tuple[str, str]:
+    label: str, risk: RiskConfig, session: SessionFacts, series: Series, equity: Decimal, old: str
+) -> Distance:
     base = risk.base_currency
     now = today()
-    if session.halt_day == now:
-        return "Reached", "Nothing opens until the next session."
-    if session.start_equity is None or session.session_day != now or series.newest.day != now:
-        return _NOT_KNOWN, "The value at the start of today is recorded when the first market opens."
     limit = to_execution_decimal(risk.daily_loss_limit)
-    left = limit - (session.start_equity - equity)
+    if session.halt_day == now:
+        return Distance(label, "Reached", "Nothing opens until the next session.", limit=limit, left=Decimal(0))
+    if session.start_equity is None or session.session_day != now or series.newest.day != now:
+        reason = "The value at the start of today is recorded when the first market opens."
+        return Distance(label, _NOT_KNOWN, reason, limit=limit)
+    lost = session.start_equity - equity
+    left = limit - lost
     note = f"Limit: a loss of {money(limit, base)} in a day. Counted in {base}, the currency of the account.{old}"
-    return (money(left, base) if left > 0 else "Reached"), note
+    words = money(left, base) if left > 0 else "Reached"
+    return Distance(label, words, note, used=max(lost, Decimal(0)), limit=limit, left=left)
 
 
-def _kill_distance(risk: RiskConfig, session: SessionFacts, equity: Decimal, old: str) -> tuple[str, str]:
+def _kill_distance(label: str, risk: RiskConfig, session: SessionFacts, equity: Decimal, old: str) -> Distance:
     base = risk.base_currency
     mark = session.high_water_mark
     if mark is None or mark <= 0:
-        return _NOT_KNOWN, "The highest value is recorded while Atlas runs."
+        return Distance(label, _NOT_KNOWN, "The highest value is recorded while Atlas runs.")
     pct = to_execution_decimal(risk.kill_switch_max_drawdown_pct)
     level = mark * (1 - pct / 100)
     left = equity - level
@@ -200,7 +219,8 @@ def _kill_distance(risk: RiskConfig, session: SessionFacts, equity: Decimal, old
         f"Acts at {money(level, base)}, {risk.kill_switch_max_drawdown_pct:g}% below the highest value of "
         f"{money(mark, base)}. Counted in {base}, the currency of the account.{old}"
     )
-    return (money(left, base) if left > 0 else "Reached"), note
+    words = money(left, base) if left > 0 else "Reached"
+    return Distance(label, words, note, used=max(mark - equity, Decimal(0)), limit=mark - level, left=left)
 
 
 # ── Capital and positions ────────────────────────────────────────────────

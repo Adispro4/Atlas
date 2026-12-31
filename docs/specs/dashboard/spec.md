@@ -741,6 +741,13 @@ All pages of an account get a row of links at the top (`parts/account_links.html
 - **Databases** (`/system/databases`): the tables of each file with their number of rows, then the rows of one table, newest first, 50 a page, with one filter "column, is or contains, text". Column and table names come from the database itself, never from the address into the query. Read-only connections. No free SQL. Text is shown as text. Account numbers are hidden here as well.
 - **Clean-up** (`/system/clean-up`): what is older than the set age in three groups: past log files (90 days), folders of ended jobs (90 days), and backups of the state databases (30 days, but always the newest 5). It shows number and size first, and one button with a confirmation deletes what was shown. Only files whose names follow the pattern that Atlas writes, only directly in their folder, never through a link. Nothing else can be deleted here: no database, no price, no kill switch file, no release, no backtest. The ages are settings in `dashboard.sqlite`.
 
+**As built in tasks 24, 24a and 29:**
+
+- "There" on the Currency page counts the positions of strategies whose share is in the sum. A strategy that can use either currency is left out with both, and named.
+- Entries that have not filled count towards the limits of a symbol and a currency in the risk gate, but not on the page, which says so.
+- Folders of ended jobs older than 90 days are also removed by the dashboard itself, as before. A higher age on the clean-up page holds for that too.
+- The part of the conversion order is a sentence until the trading thread has built it.
+
 **Design of the comparison with holding (R80).** For the days of a result: the traded symbol bought with everything at the first open and held, or the symbols of a list in equal parts, in the currency of the switch, without costs, beside cash at `backtest.cash_rate_pct`. It is worked out from the stored prices by `src/backtest/holding.py` when a run is saved, and stored with it, so that a later change of prices does not alter it.
 
 - For each strategy: its traded symbols, not those that it only reads. For the whole portfolio: each strategy's weight in the holding of that strategy, and the rest as money without interest.
@@ -869,12 +876,12 @@ It is merged into `SystemConfig` at load, so the code behind it keeps reading `e
 - [x] 21. `[sonnet]` Measures, Overview, Strategies and Strategy pages, switch to USD. R48, R49, R68
 - [x] 22. `[sonnet]` Signals and orders, with log lines. R36
 - [x] 23. `[opus]` Margin, cash and account value from IBKR in the state API. R75
-- [ ] 24. `[sonnet]` Risk and capital page
-- [ ] 24a. `[sonnet]` Currency page: what is used of pounds and dollars. The conversion order comes from the trading thread, `[opus]`, after Adam has approved its plan
+- [x] 24. `[sonnet]` Risk and capital page
+- [x] 24a. `[sonnet]` Currency page: what is used of pounds and dollars. The conversion order comes from the trading thread, `[opus]`, after Adam has approved its plan
 - [ ] 25. `[sonnet]` Nightly backtest, live against expectation, Drift page, correlation, progress of the paper step. R50, R51, R93, R102
 - [ ] 27. `[sonnet]` Incident reports. R52 to R54
 - [ ] 28. `[opus]` Settings: weights and limits only while paused, apply, undo. R31, R32, R66
-- [ ] 29. `[sonnet]` Logs, database viewer, clean-up
+- [x] 29. `[sonnet]` Logs, database viewer, clean-up
 - [ ] 30. `[opus]` End to end, review, rules, roadmap and requirements updated
 
 **Stage 4: paper and live together**
