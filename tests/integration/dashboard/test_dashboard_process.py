@@ -96,7 +96,7 @@ def test_serves_refuses_a_second_and_leaves_trading_files_alone(folder: tuple[Pa
         process.kill()
 
     assert (overview.status_code, system.status_code, foreign.status_code, still.status_code) == (200, 200, 400, 200)
-    assert "USD\u00a0101,234.56" in overview.text
+    assert "GBP\u00a0101,234.56" in overview.text
     assert second.returncode == 1
     assert len(second.stderr.strip().splitlines()) == 1
     assert "already runs" in second.stderr

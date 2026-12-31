@@ -460,7 +460,7 @@ def test_the_starting_money_is_in_the_base_currency(folder: Folder, base: str) -
     text = _page_of(client, "")
 
     assert f"Starting money in {base}" in text
-    assert f"the amount of the config, {base} 100,000, which is counted in {base}." in text
+    assert f"the amount of the config, {base} 100,000." in text
     assert "Choose a strategy to see the commission" in text
 
 
