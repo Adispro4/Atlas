@@ -94,6 +94,23 @@ def test_cash_is_kept_by_currency_and_may_be_a_loan() -> None:
     assert book.account_currency is None
 
 
+def test_margin_is_kept_apart_from_the_cash() -> None:
+    book, queue = _book()
+
+    async def body() -> None:
+        queue.put_nowait(_value("ExcessLiquidity", "GBP", 9000.5))
+        queue.put_nowait(_value("InitMarginReq", "GBP", 1000))
+        queue.put_nowait(_value("ExcessLiquidity", "GBP", -20))
+        while not queue.empty():
+            await asyncio.sleep(0)
+
+    _while_running(book, body)
+    assert book.margin == {"ExcessLiquidity": Decimal(-20), "InitMarginReq": Decimal(1000)}
+    assert book.cash == {}
+    assert book.broker_net_liquidation is None
+    assert book.account_values_at is not None
+
+
 def _gateway() -> tuple[IBKRGateway, MagicMock]:
     queue = MagicMock()
     queue.async_q.get_nowait.side_effect = asyncio.QueueEmpty
@@ -102,9 +119,18 @@ def _gateway() -> tuple[IBKRGateway, MagicMock]:
 
 
 @pytest.mark.parametrize(
-    ("key", "currency"), [("NetLiquidation", "GBP"), ("CashBalance", "GBP"), ("CashBalance", "USD")]
+    ("key", "currency"),
+    [
+        ("NetLiquidation", "GBP"),
+        ("CashBalance", "GBP"),
+        ("CashBalance", "USD"),
+        ("AvailableFunds", "GBP"),
+        ("ExcessLiquidity", "GBP"),
+        ("InitMarginReq", "GBP"),
+        ("MaintMarginReq", "GBP"),
+    ],
 )
-def test_the_gateway_passes_on_net_liquidation_and_cash_per_currency(key: str, currency: str) -> None:
+def test_the_gateway_passes_on_value_margin_and_cash_per_currency(key: str, currency: str) -> None:
     gateway, queue = _gateway()
     gateway.updateAccountValue(key, "-12.50", currency, "DU1")
     event = queue.sync_q.put.call_args.args[0]
@@ -119,6 +145,7 @@ def test_the_gateway_passes_on_net_liquidation_and_cash_per_currency(key: str, c
         ("BuyingPower", "GBP"),
         ("NetLiquidationByCurrency", "USD"),
         ("TotalCashBalance", "USD"),
+        ("ExcessLiquidity-S", "GBP"),
     ],
 )
 def test_the_gateway_leaves_out_totals_and_other_figures(key: str, currency: str) -> None:

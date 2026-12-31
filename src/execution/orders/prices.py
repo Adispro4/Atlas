@@ -45,6 +45,10 @@ class PriceBook:
         """The base currency of the account at IBKR."""
         self.cash: dict[str, Decimal] = {}
         """Cash by currency. Negative is a loan from IBKR."""
+        self.margin: dict[str, Decimal] = {}
+        """Margin figures under the names of IBKR, such as ``ExcessLiquidity``, in the account's base currency."""
+        self.account_values_at: datetime | None = None
+        """When IBKR last sent a figure of the account."""
         gateway.register_consumer(_CONSUMER_NAME, self._queue, _EVENT_TYPES)
 
     async def run(self) -> None:
@@ -56,6 +60,7 @@ class PriceBook:
                 await self._subscribe()
             elif event["type"] == "account_value":
                 self._take_account_value(event["key"], event["currency"], to_execution_decimal(event["value"]))
+                self.account_values_at = event["timestamp"]
             elif event["position"] != 0 and self._is_ours(event["contract"]):
                 self.update(event["contract"]["symbol"], event["market_price"], event["timestamp"])
 
@@ -67,6 +72,9 @@ class PriceBook:
         if key == "NetLiquidation":
             self.broker_net_liquidation, self.account_currency = value, currency
             self._changed.set()
+            return
+        if key != "CashBalance":
+            self.margin[key] = value
             return
         known = self.cash.get(currency)
         if value < 0 and (known is None or known >= 0):

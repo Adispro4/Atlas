@@ -215,7 +215,9 @@ def test_a_process_that_hangs_or_dies(pc: Pc, monkeypatch: pytest.MonkeyPatch) -
     pc.buy()
     child = pc.trading._child
     assert child is not None
-    psutil.Process(child.pid).suspend()
+    launched = psutil.Process(child.pid)  # on Windows the launcher of the virtual environment, with Atlas below it
+    for process in (launched, *launched.children(recursive=True)):
+        process.suspend()
     try:
         assert pc.trading.look(fresh=True).state is ProcessState.RUNNING, "it may only be busy"
         pc.harness.set_time("2026-12-29T10:45:00")

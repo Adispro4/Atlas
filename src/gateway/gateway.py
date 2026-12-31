@@ -93,6 +93,10 @@ __all__: list[str] = [
 ]
 
 _DOMAIN: dict[str, str] = {"domain": "[SYSTEM.CORE]"}
+_ACCOUNT_VALUES = frozenset(
+    {"NetLiquidation", "CashBalance", "AvailableFunds", "ExcessLiquidity", "InitMarginReq", "MaintMarginReq"}
+)
+"""The figures of ``updateAccountValue`` that Atlas uses. IBKR sends about a hundred."""
 """Logging domain tag for gateway operations."""
 
 _PAPER_ACCOUNT_PREFIXES: tuple[str, ...] = ("DU", "DF")
@@ -746,12 +750,12 @@ class IBKRGateway(EWrapper, EClient):  # type: ignore[misc]
         currency: str,
         accountName: str,  # noqa: N803, ARG002
     ) -> None:
-        """An account figure. The net liquidation value and the cash of each currency are passed on.
+        """An account figure. The value, the margin and the cash of each currency are passed on.
 
-        IBKR gives the net liquidation value in the account's base currency. The
-        cash total over all currencies has the currency ``BASE`` and is left out.
+        IBKR gives all but the cash in the account's base currency. The cash
+        total over all currencies has the currency ``BASE`` and is left out.
         """
-        if key not in {"NetLiquidation", "CashBalance"} or currency in {"", "BASE"}:
+        if key not in _ACCOUNT_VALUES or currency in {"", "BASE"}:
             return
         try:
             self._push_event(

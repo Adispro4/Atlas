@@ -17,6 +17,7 @@ from src.core.const import ORPHAN_STRATEGY_NAME
 from src.core.drift import DRIFT_PAUSE
 from src.core.errors import StateError, StateTransitionError
 from src.core.live_api import (
+    AccountValues,
     CommandRefusedError,
     HeldPosition,
     LiveState,
@@ -31,7 +32,7 @@ from src.execution.state.trade_prices import enter_price
 
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Collection, Sequence
+    from collections.abc import Collection, Sequence
     from decimal import Decimal
 
     from src.core.config import SystemConfig
@@ -39,6 +40,7 @@ if TYPE_CHECKING:
     from src.execution.orchestration.release_loader import LoadedReleases
     from src.execution.orchestration.schedule import MorningSchedule
     from src.execution.orders.execution import AuditedOrder, ExecutionManager, VirtualPosition
+    from src.execution.orders.prices import PriceBook
     from src.execution.orders.risk import DailyCircuitBreaker
     from src.execution.shutdown import ShutdownManager
     from src.execution.state.connection import ConnectionWatch
@@ -99,7 +101,7 @@ class OperatorControl:
         connection: ConnectionWatch,
         schedules: Collection[MorningSchedule],
         outside_changes: OutsideChanges,
-        last_price: Callable[[str], Decimal | None] = lambda _symbol: None,
+        prices: PriceBook,
     ) -> None:
         self._config = config
         self._releases = releases
@@ -112,7 +114,7 @@ class OperatorControl:
         self._schedules = schedules
         self._changes = outside_changes
         self._drift = DriftRecords(state.get_connection())
-        self._last_price = last_price
+        self._prices = prices
         self._started_at = datetime.now(UTC)
         self._one_at_a_time = asyncio.Lock()
 
@@ -134,6 +136,24 @@ class OperatorControl:
             strategies=self._strategies(),
             last_check=self._changes.last_check,
             last_difference=self._changes.last_with_differences,
+            account=self._account_values(),
+        )
+
+    def _account_values(self) -> AccountValues | None:
+        """The figures of IBKR for the account, once the main ones are there."""
+        prices = self._prices
+        if prices.broker_net_liquidation is None or prices.account_currency is None or prices.account_values_at is None:
+            return None
+        margin = {name: f"{value:f}" for name, value in prices.margin.items()}
+        return AccountValues(
+            at=prices.account_values_at,
+            currency=prices.account_currency,
+            net_liquidation=f"{prices.broker_net_liquidation:f}",
+            cash={currency: f"{amount:f}" for currency, amount in sorted(prices.cash.items())},
+            available_funds=margin.get("AvailableFunds"),
+            excess_liquidity=margin.get("ExcessLiquidity"),
+            initial_margin=margin.get("InitMarginReq"),
+            maintenance_margin=margin.get("MaintMarginReq"),
         )
 
     def next_runs(self, now: datetime) -> list[NextRun]:
@@ -175,11 +195,13 @@ class OperatorControl:
         return [self._status(name, records.get(name), held.get(name, []), len(orders.get(name, []))) for name in names]
 
     def _held(self, symbol: str, position: VirtualPosition) -> HeldPosition:
+        last_price = self._prices.get_last_price(symbol)
         return HeldPosition(
             symbol=symbol,
             quantity=f"{position.quantity.normalize():f}",
             avg_entry_price=str(position.avg_entry_price),
             currency=self._execution.ledger.currency_of(symbol),
+            last_price=None if last_price is None else f"{last_price:f}",
         )
 
     def _status(
@@ -294,7 +316,7 @@ class OperatorControl:
             except StateError as exc:
                 raise CommandRefusedError(str(exc)) from exc
             self._execution.ledger.put_entry(name, symbol, entry)
-            self._execution.ledger.mark_to_market(self._last_price)
+            self._execution.ledger.mark_to_market(self._prices.get_last_price)
             logger.info("Operator entered %s as the price of trade %d", price, trade_id, extra=_DOMAIN)
             return f"Trade {trade_id} of {name} in {symbol} now counts with a price of {price}"
 

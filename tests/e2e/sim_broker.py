@@ -166,6 +166,14 @@ class SimBroker:
     base_currency: str = "GBP"
     net_liquidation: float = 100_000.0
     cash: dict[str, float] = field(default_factory=lambda: {"GBP": 100_000.0})
+    margin: dict[str, float] = field(
+        default_factory=lambda: {
+            "AvailableFunds": 90_000.0,
+            "ExcessLiquidity": 92_000.0,
+            "InitMarginReq": 10_000.0,
+            "MaintMarginReq": 8_000.0,
+        }
+    )
     pound_in_dollars: float | None = 1.0
     """The exchange rate now. ``None``: IBKR sends none."""
     past_pound_in_dollars: dict[date, float] = field(default_factory=dict)
@@ -511,6 +519,8 @@ class SimBroker:
             )
             for currency, amount in self.cash.items():
                 self._send(client, "updateAccountValue", "CashBalance", str(amount), currency, ACCOUNT)
+            for key, amount in self.margin.items():
+                self._send(client, "updateAccountValue", key, str(amount), self.base_currency, ACCOUNT)
         for symbol, pos in self.positions.items():
             price = self.prices.get(symbol, pos.avg_cost)
             self._send(

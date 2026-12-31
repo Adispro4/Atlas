@@ -14,6 +14,7 @@ from decimal import Decimal
 from pathlib import Path  # noqa: TC003 — used at runtime
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any
+from unittest.mock import MagicMock
 
 import pytest
 
@@ -24,6 +25,7 @@ from src.execution import operator_control as module
 from src.execution.operator_control import OperatorControl
 from src.execution.orchestration.release_loader import LoadedReleases, TradingRelease
 from src.execution.orders.execution import AuditedOrder
+from src.execution.orders.prices import PriceBook
 from src.execution.state.outside_changes import Difference, OutsideChanges
 from src.execution.state.state import SHUTDOWN_PAUSE_REASON
 from tests.unit.execution.state.test_currency_state import _open
@@ -154,7 +156,7 @@ class _Atlas:
     breaker: SimpleNamespace
     connection: SimpleNamespace
     changes: OutsideChanges
-    prices: dict[str, Decimal] = field(default_factory=dict)
+    prices: PriceBook
 
     def start(self, name: str = "trend") -> None:
         """As a normal start of Atlas leaves a strategy."""
@@ -205,7 +207,7 @@ async def _atlas(
         connection = SimpleNamespace(connected=True)
         connection.status = lambda: ConnectionStatus(connected=connection.connected, since=_NOW)
         changes = OutsideChanges(ledger=ledger, state=state, execution_manager=execution)  # type: ignore[arg-type]
-        prices: dict[str, Decimal] = {}
+        prices = PriceBook(gateway=MagicMock())
         control = OperatorControl(
             config=config,
             releases=releases,
@@ -217,7 +219,7 @@ async def _atlas(
             connection=connection,  # type: ignore[arg-type]
             schedules=schedules or [],  # type: ignore[arg-type]
             outside_changes=changes,
-            last_price=prices.get,
+            prices=prices,
         )
         yield _Atlas(control, state, execution, runner, idle, shutdown, releases, breaker, connection, changes, prices)
 
@@ -692,6 +694,7 @@ def test_strategies_in_the_order_of_the_portfolio_then_refused_then_leftovers(tm
         atlas.hold("zed", "MSFT", "5")
         atlas.hold("zed", "MSFT", "-5")  # flat again, so not a position
         atlas.hold("leftover", "KO", "7")
+        atlas.prices.update("AAPL", 101.25, _NOW)
         atlas.hold("gone", "PEP", "1")
         atlas.hold("gone", "PEP", "-1")  # holds nothing any more
         atlas.execution.orders = [
@@ -715,6 +718,7 @@ def test_strategies_in_the_order_of_the_portfolio_then_refused_then_leftovers(tm
         assert leftover.state == "refused"
         assert leftover.reason == "it is not in the portfolio of this account"
         assert [p.quantity for p in leftover.positions] == ["7"]
+        assert [p.last_price for p in zed.positions + leftover.positions] == ["101.25", None]
         assert (ordering.positions, ordering.working_orders) == ([], 1)
 
     _with(tmp_path, body, trading=trading, refused={"broken": "damaged"})
@@ -754,7 +758,7 @@ def test_the_price_of_a_trade_counts_at_once(tmp_path: Path, monkeypatch: pytest
         )
         atlas.state.get_connection().commit()
         _differs(atlas, "60")
-        atlas.prices["AAPL"] = Decimal("120.5")
+        atlas.prices.update("AAPL", 120.5, _NOW)
 
         text = await atlas.control.enter_price(2, Decimal("110.5"))
 
@@ -806,5 +810,28 @@ def test_the_state_tells_the_last_check_and_the_last_difference(
         assert later.last_check is not None
         assert later.last_check.result == "agreed"
         assert later.last_difference == first.last_difference
+
+    _with(tmp_path, body)
+
+
+# ── The account at IBKR ──────────────────────────────────────────────────
+
+
+def test_the_state_says_what_ibkr_says_about_the_account(tmp_path: Path) -> None:
+    async def body(atlas: _Atlas) -> None:
+        assert atlas.control.state().account is None, "IBKR has not sent anything yet"
+        book = atlas.prices
+        book.cash = {"USD": Decimal("-250.50"), "GBP": Decimal(1000)}
+        book.margin = {"ExcessLiquidity": Decimal("1E+4"), "InitMarginReq": Decimal("12.5")}
+        book.account_values_at = _NOW
+        assert atlas.control.state().account is None, "the main figure is missing"
+
+        book.broker_net_liquidation, book.account_currency = Decimal("100000.25"), "GBP"
+        account = atlas.control.state().account
+        assert account is not None
+        assert (account.at, account.currency, account.net_liquidation) == (_NOW, "GBP", "100000.25")
+        assert account.cash == {"GBP": "1000", "USD": "-250.50"}
+        assert (account.excess_liquidity, account.initial_margin) == ("10000", "12.5")
+        assert (account.available_funds, account.maintenance_margin) == (None, None)
 
     _with(tmp_path, body)

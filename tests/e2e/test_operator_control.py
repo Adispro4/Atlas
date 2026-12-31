@@ -86,6 +86,8 @@ def test_state_tells_what_runs_and_what_it_holds(harness: Harness) -> None:
         harness.broker.open_market(AAPL=100.0)
         await atlas.want(100)
         await atlas.until(lambda: atlas.held("trend", "AAPL") == 100, "the entry")
+        harness.broker.send_marks()
+        await atlas.settle()
         state = await api.state()
         assert (state.mode, state.status, state.halted_today) == ("paper", "running", False)
         assert state.connection.connected
@@ -98,6 +100,12 @@ def test_state_tells_what_runs_and_what_it_holds(harness: Harness) -> None:
         assert trend.working_orders == 0, "stops and targets do not count"
         assert (missing.name, missing.state, missing.running) == ("no_such_release", "refused", False)
         assert missing.reason
+        account = state.account
+        assert account is not None
+        assert (account.currency, account.net_liquidation, account.cash) == ("GBP", "100000.0", {"GBP": "100000.0"})
+        assert (account.available_funds, account.excess_liquidity) == ("90000.0", "92000.0")
+        assert (account.initial_margin, account.maintenance_margin) == ("10000.0", "8000.0")
+        assert trend.positions[0].last_price == "100.0"
         await atlas.stop()
 
     assert harness.run(script) == 0

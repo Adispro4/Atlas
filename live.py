@@ -788,7 +788,7 @@ async def _run_gateway(config: SystemConfig, config_path: Path, notifier: Notifi
                 connection=connection,
                 schedules=schedules.values(),
                 outside_changes=outside_changes,
-                last_price=prices.get_last_price,
+                prices=prices,
             )
             api_server = uvicorn.Server(
                 uvicorn.Config(

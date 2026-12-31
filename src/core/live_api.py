@@ -22,6 +22,7 @@ if TYPE_CHECKING:
 
 __all__: list[str] = [
     "TOKEN_HEADER",
+    "AccountValues",
     "CommandAnswer",
     "CommandRefusedError",
     "ConnectionStatus",
@@ -105,6 +106,8 @@ class HeldPosition(_Answer):
     quantity: str
     avg_entry_price: str
     currency: str
+    last_price: str | None = None
+    """The newest price that Atlas knows, in ``currency``."""
 
 
 class StrategyStatus(_Answer):
@@ -159,6 +162,24 @@ class PositionCheck(_Answer):
     """Why it could not be settled."""
 
 
+class AccountValues(_Answer):
+    """What IBKR says about the account. Amounts are text, and ``None`` until IBKR sends them."""
+
+    at: datetime
+    """When IBKR last sent one of them. It does so about every three minutes."""
+    currency: str
+    """The base currency of the account, in which all but ``cash`` is."""
+    net_liquidation: str
+    cash: dict[str, str] = {}
+    """By currency. Negative is a loan from IBKR."""
+    available_funds: str | None = None
+    """What is left for new positions."""
+    excess_liquidity: str | None = None
+    """At zero IBKR closes positions."""
+    initial_margin: str | None = None
+    maintenance_margin: str | None = None
+
+
 class LiveState(_Answer):
     """Everything that a page needs to know from the process itself. The rest is in its databases."""
 
@@ -177,6 +198,8 @@ class LiveState(_Answer):
     """The newest comparison of positions with IBKR."""
     last_difference: PositionCheck | None = None
     """The newest one since this start that found a difference."""
+    account: AccountValues | None = None
+    """``None`` until IBKR has sent the value of the account."""
 
 
 class CommandAnswer(_Answer):
