@@ -748,6 +748,48 @@ All pages of an account get a row of links at the top (`parts/account_links.html
 - Folders of ended jobs older than 90 days are also removed by the dashboard itself, as before. A higher age on the clean-up page holds for that too.
 - The part of the conversion order is a sentence until the trading thread has built it.
 
+**Design of the comparison with the backtest (task 25a: R50, R93).** `research.py replay` runs a release over the days that it traded, with the capital, the blocks and the position it had each morning (strategy-backtest plan, section 5e). What is missing is to compare the two and to do it by itself.
+
+*When.* A thread of the dashboard looks every 10 minutes. For each release in the portfolio of the paper and the live account that has traded, it queues one replay as soon as the stored daily bars reach a session that was not compared yet. `live.py` stores the bar of a day before the next open, so the comparison of a day usually comes the next morning, after the run. Nothing is downloaded for it, because a second connection could disturb trading. It is not queued while the account is in the time around a morning run (`busy_until`). A button starts it at any time. A replay that fails is tried again only after new bars or a restart of the dashboard, and is shown with its reason.
+
+*What is kept.* The result goes into `dashboard.sqlite`, table `comparisons` (schema 3): account, strategy, release, first and last day, when, the number of the replay, the counts, the list of differences as JSON, and a problem if there is one. One row for each release and last day. Of the replays themselves only the newest of each release stays in `strategy_registry.sqlite`: `research.py replay --only-newest` deletes the earlier ones of the same release once the new one has finished. Only runs that `replay` made can be deleted that way.
+
+*How it compares* (`src/core/live_compare.py`, no database and no files: it gets rows and returns findings). By day in New York and by symbol:
+
+| What | The same if | Otherwise |
+|---|---|---|
+| Signal | the wanted position is the same. Of several rows for a rebalance the last one counts | **difference** "another signal". If live did not run on that day, it is **explained** with the reason that is stored |
+| Refusal | both refused, or both sent | **explained** if the live reason is a limit that several strategies share (concentration, currency, daily loss, kill switch, a paused strategy), which a replay cannot see. Else **difference** |
+| Order | the same side and quantity | **difference** "another size" |
+| Fill | both filled, or neither. A live price that is worse than the replay's by no more than the slippage setting, or better by no more than 1% | **difference** "filled only live", "filled only in the backtest" or "another price", with both prices and the distance in percent |
+| Closing | the same day and the same reason | **difference**. Closings by the operator, the kill switch or a change outside Atlas are **explained** |
+
+- A **complete trade matches** if its entry, its exit and everything between them have no difference. An explained finding does not make a trade match and does not count against it: it is left out of the count.
+- After a first difference the positions can stay apart, and every later day would differ for the same reason. Findings of a symbol until both are flat again, or hold the same, are marked as **following** the first one, and are shown under it.
+- Days on which the settings of risk were others than now are named, because the replay uses those of now.
+- Profit of both over the days, in the currency of the switch.
+
+*Paper step.* `src/core/paper_step.py` works out the number of trades that paper needs (R93) from the closings, or the rebalances with orders, of the backtest behind the release: the average in 3 months, or in 6 for a schedule of a week or longer, at least 3 and at most 30. The periods, the bounds and the 30 trading days are settings (`promotion.paper_*`). The page of a strategy shows: days and matching trades so far, how many are needed, the likely date, open differences. Nothing is promoted by it. The gate itself is task 31.
+
+*Pages.* A card "Against its backtest" on the page of a strategy: the counts, the paper step, the newest differences with what to look at, and the button. It becomes a row of the Overview card only if a difference is open: "trend: 2 differences from its backtest". Marking a difference as solved belongs to the incident reports (task 27).
+
+**Design of the Drift page and of the correlation (task 25b: R51, R96, R102).** `/trading/{mode}/drift`, a link in the row of each account.
+
+- **All strategies:** level with its words, fall now, both limits, days traded, the last prompt with its answer. Those that need a look come first.
+- **One strategy** (`/trading/{mode}/drift/{name}`): its real curve since the release began to trade, inside the range that its backtest makes likely. The range comes from `Release.expected.returns` with the draws of `src/core/resampling.py` (same blocks, same seed): for each session from the first the values that 5, 50 and 95 of 100 drawn curves stay below. A new function `likely_range(returns, sessions)` beside `likely_year()`. More than 252 sessions are drawn the same way. Fewer than 60 days in `expected`: no range, and the page says so.
+- Beside it a table with three columns: its backtest (the unseen days), its whole time in trading, its last 60 sessions. Rows: return a year, Sharpe, largest fall, closed trades in 63 sessions, share of winners, average winner and loser, slippage of a fill. A value of trading outside the range of 5 to 95% of the backtest is marked with a word, not by colour alone. "Not enough days" below 20 sessions, "not enough trades" below 10.
+- The history: every prompt with its reason, what Atlas did, the answer and the note, and every change of size.
+- **Do the strategies differ?** On the page of all strategies, a grid of the correlation of daily returns by pairs, and one of the days on which both were more than half of their own usual fall (the 50% fall of a year) below their highest value. From the unseen days of the backtests behind the releases, at least 20 shared days, weekly for exchanges that close at different times, as the correlation step measures it (`compare_returns`). Once two strategies have traded 60 days together, a second number shows what trading says. Above 0.70 it is marked with a word.
+
+**Design of the incident reports (task 27: section 9).** A report belongs to an account and a day. `src/dashboard/incidents.py` collects the rows, `src/core/incident_checks.py` holds one function for each check of section 9, which gets rows and returns findings. So each check is tested with prepared rows.
+
+- **When:** the same thread as in task 25a. After each morning run (when `busy_until` has passed), after the close of the last market, and when a comparison has finished. A button makes one at any time. A day is checked again until the comparison of that day is there, and at most for 5 sessions back.
+- **A finding** has: check, strategy and symbol, what was expected, what happened, why ("no cause found" if no rule explains it, R52), the evidence (rows and lines of the log, account numbers hidden), what to do, and a key made of check, day, strategy, symbol and kind, so that a second look at the same day updates it and does not add another.
+- **Kept** in `dashboard.sqlite`, tables `reports` and `incidents` (schema 3 as well): open or solved, when it was first and last seen, and Adam's note. A solved one that is seen again on a later day is a new one. One that is no longer found on a repeated look is closed by itself, with that reason.
+- **Serious or not:** a position without a stop, books that differ from IBKR, a crash, another signal than the backtest, and a strategy that did not start are serious. The rest is "to know". A line of the log that nothing explains is "to know", and equal lines count once with their number.
+- **Pages:** `/trading/{mode}/incidents`: one line a day, "No findings" included (R54), the open ones first. A report with its findings, a note, "Solved", and "Save as text", which writes the file for Claude (R53): Markdown with the findings, the evidence and the versions, without account numbers or paths outside of the project. The Overview shows the number of open ones.
+- No message to Telegram of its own in this task: `live.py` and the watcher tell what is urgent, and a serious finding of the comparison sends one alert `incident`.
+
 **Design of the comparison with holding (R80).** For the days of a result: the traded symbol bought with everything at the first open and held, or the symbols of a list in equal parts, in the currency of the switch, without costs, beside cash at `backtest.cash_rate_pct`. It is worked out from the stored prices by `src/backtest/holding.py` when a run is saved, and stored with it, so that a later change of prices does not alter it.
 
 - For each strategy: its traded symbols, not those that it only reads. For the whole portfolio: each strategy's weight in the holding of that strategy, and the rest as money without interest.
@@ -878,7 +920,8 @@ It is merged into `SystemConfig` at load, so the code behind it keeps reading `e
 - [x] 23. `[opus]` Margin, cash and account value from IBKR in the state API. R75
 - [x] 24. `[sonnet]` Risk and capital page
 - [x] 24a. `[sonnet]` Currency page: what is used of pounds and dollars. The conversion order comes from the trading thread, `[opus]`, after Adam has approved its plan
-- [ ] 25. `[sonnet]` Nightly backtest, live against expectation, Drift page, correlation, progress of the paper step. R50, R51, R93, R102
+- [ ] 25a. `[sonnet]` Comparison with the backtest by itself, progress of the paper step. R50, R93
+- [ ] 25b. `[sonnet]` Drift page, live against expectation, correlation. R51, R96, R102
 - [ ] 27. `[sonnet]` Incident reports. R52 to R54
 - [ ] 28. `[opus]` Settings: weights and limits only while paused, apply, undo. R31, R32, R66
 - [x] 29. `[sonnet]` Logs, database viewer, clean-up
