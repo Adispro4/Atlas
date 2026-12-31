@@ -123,8 +123,10 @@ S6 was a documented simplification (EC-6 of the simulator spec), the others are 
 
 ```python
 def stop_entry_fill(action: str, stop: Decimal, limit: Decimal | None, *, opens: Decimal, high: Decimal, low: Decimal, slippage: Decimal) -> EntryFill | None:
-    """Price and whether it was the open, or None."""
+    """Price and when in the bar it filled, or None."""
 ```
+
+The moment is `open`, `trigger` (the price rose to a buy stop, so the high came after it) or `return` (it fell back to the limit, so only the close is known to come after it). `FillRule` uses it for the stop-loss and target of the entry day. Limit entries that fill after the open are `return` too.
 
 **Live.** `entry_price()` returns the limit in all cases. Without a limit the parent is a `STP` order. The parent order gets its type and `auxPrice` in the two construction functions, so there stays one place that builds entries. `_submit()` saves `limit_price` for `STP LMT` too. `check_risk()` passes `entry_stop` to the gate, which uses the limit in Gates 5 to 7 when it is set. `PriceBook` values stay as they are for everything else.
 
@@ -156,7 +158,7 @@ class SimulationConfig(BaseModel):
 |---|---|---|
 | Filled at the open, low reaches the stop-loss | stopped out | stopped out |
 | Filled during the day, low reaches the stop-loss | stopped out | stopped out only if the low came after the entry: the close is below the open, or at or below the stop-loss |
-| High reaches the target, stop-loss not reached | target | target |
+| High reaches the target, stop-loss not reached | target. After an entry at `return` only if the close reaches it | the same |
 | Both | stopped out | by the order of high and low |
 
 **Sweep engine.** Entries and exits move one bar later and fill at that bar's open, through the `price` argument of vectorbt and an `open` array in the NumPy version. Commission per share is passed as an array of fees per order.
@@ -181,7 +183,7 @@ class SimulationConfig(BaseModel):
 ## 8. Tasks
 
 - [ ] 1. `[opus]` Stop-limit orders in the simulated broker. `tests/e2e/sim_broker.py`
-- [ ] 2. `[opus]` `stop_entry_fill()`. R14. `src/core/entry_fills.py`
+- [x] 2. `[opus]` `stop_entry_fill()`. R14. `src/core/entry_fills.py`
 - [ ] 3. `[opus]` Signal fields, order, gates, audit. R1 to R10, R12. `models.py`, `execution.py`, `position_changes.py`, `risk.py`, `portfolio_risk.py`, `universe_scheduler.py`. E1 to E5, E7, E9
 - [ ] 4. `[opus]` Weekly entries sent again. R11. `daily_runner.py`, `execution.py`. E6
 - [ ] 5. `[opus]` Dry run and theoretical monitor. R9, R13. E8

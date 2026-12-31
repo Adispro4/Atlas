@@ -79,6 +79,7 @@ if TYPE_CHECKING:
     from numpy.typing import NDArray
 
     from src.core.config import SystemConfig
+    from src.core.entry_fills import EntryMoment
     from src.data.historical.parquet_store import ParquetStore
 
 
@@ -397,8 +398,8 @@ class OpenPosition:
     capital_at_entry: float
     fill_model: str
     entry_commission: float
-    entered_after_open: bool = False
-    """Whether the entry filled during the current bar and not at its open."""
+    entered: EntryMoment = "open"
+    """When the entry filled, on the bar of the entry. ``open`` on every later bar."""
     entry_slipped: bool = True
     """Whether slippage was added to the entry price."""
     exit_pending: bool = False
@@ -1053,9 +1054,9 @@ class PortfolioSimulator:
         action = "SELL" if position.side == "LONG" else "BUY"
         bar = _day_bar(bar_data)
         at_open = DayBar(bar.day, bar.open, bar.open, bar.open, bar.open)
-        for seen in (bar,) if position.entered_after_open else (at_open, bar):
+        for seen in (at_open, bar) if position.entered == "open" else (bar,):
             if position.stop_price is not None:
-                price = fills.stop(action, to_execution_decimal(position.stop_price), seen)
+                price = fills.stop(action, to_execution_decimal(position.stop_price), seen, entered=position.entered)
                 if price is not None:
                     return "stop", float(price)
             if position.target_price is not None:
@@ -1063,7 +1064,7 @@ class PortfolioSimulator:
                     action,
                     to_execution_decimal(position.target_price),
                     seen,
-                    entered_after_open=position.entered_after_open,
+                    entered=position.entered,
                 )
                 if price is not None:
                     return "limit", float(price)
@@ -1413,14 +1414,14 @@ class _Book:
             bar = self._bar(order.symbol, t)
             if order.limit is None:
                 price = self._slipped(bar["open"], is_buy=order.side == "LONG")
-                self._fill(order, t, price, after_open=False, slipped=True)
+                self._fill(order, t, price, "open", slipped=True)
                 continue
             limit = to_execution_decimal(order.limit)
             fill = self.simulator._fill_rule().limit_at_open(_entry_action(order.side), limit, _day_bar(bar))
             if fill is None:
                 during_day.append((order, limit))
             else:
-                self._fill(order, t, float(fill), after_open=False, slipped=True)
+                self._fill(order, t, float(fill), "open", slipped=True)
 
         for key in list(self.positions):
             self._exit_on_price(key, t)
@@ -1429,7 +1430,7 @@ class _Book:
             fill = self.simulator._fill_rule().limit_after_open(
                 _entry_action(order.side), limit, _day_bar(self._bar(order.symbol, t))
             )
-            if fill is not None and self._fill(order, t, float(fill), after_open=True, slipped=False):
+            if fill is not None and self._fill(order, t, float(fill), "return", slipped=False):
                 self._exit_on_price((order.strategy.name, order.symbol, order.side), t)
 
         self._read_exit_rules(t)
@@ -1471,7 +1472,7 @@ class _Book:
         for key, position in list(self.positions.items()):
             if not self.has_bar[position.symbol][t]:
                 continue
-            position.entered_after_open = False
+            position.entered = "open"
             strategy = self.by_name[position.strategy_name]
             if position.exit_pending or not self.simulator._exit_rule_met(strategy, self.cache[position.symbol], t):
                 continue
@@ -1521,7 +1522,7 @@ class _Book:
                 continue
             if strategy.fill_model == "SAME_CLOSE":
                 price = self._slipped(self._bar(symbol, t)["close"], is_buy=side == "LONG")
-                self._fill(order, t, price, after_open=False, slipped=True)
+                self._fill(order, t, price, "open", slipped=True)
             else:
                 self.orders.append(order)
 
@@ -1572,7 +1573,7 @@ class _Book:
         limit = self.max_positions_per_strategy
         return limit is not None and taken.count(strategy_name) >= limit
 
-    def _fill(self, order: _Order, t: int, price: float, *, after_open: bool, slipped: bool) -> bool:
+    def _fill(self, order: _Order, t: int, price: float, moment: EntryMoment, *, slipped: bool) -> bool:
         """Open the position of an order, unless the positions are full."""
         strategy = order.strategy
         if self._is_full(strategy.name, [p.strategy_name for p in self.positions.values()]):
@@ -1592,7 +1593,7 @@ class _Book:
             capital_at_entry=self.cash,
             fill_model=strategy.fill_model,
             entry_commission=commission,
-            entered_after_open=after_open,
+            entered=moment,
             entry_slipped=slipped,
         )
         self.cash -= order.quantity * price + commission

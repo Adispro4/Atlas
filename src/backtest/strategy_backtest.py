@@ -63,6 +63,7 @@ if TYPE_CHECKING:
     from src.core.bar_checks import AcceptedJumps, BarFinding
     from src.core.config import ExecutionConfig, SystemConfig
     from src.core.currency import ExchangeRates
+    from src.core.entry_fills import EntryMoment
     from src.core.markets import Market
     from src.core.rebalance import DeltaOrder
     from src.core.traded_past import DayTerms, TradedPast
@@ -967,7 +968,7 @@ class _Run:
             return
         price = self._fills.limit_at_open(order.action, order.limit_price, bar)
         if price is not None:
-            self._enter(change, order, price, bar.day, after_open=False)
+            self._enter(change, order, price, bar.day, "open")
         elif order.good_for == "OPG":
             change.order = None
 
@@ -978,7 +979,7 @@ class _Run:
                 continue
             price = self._fills.limit_after_open(order.action, order.limit_price, bar)
             if price is not None:
-                self._enter(change, order, price, day, after_open=True)
+                self._enter(change, order, price, day, "return")
         for position in self._account.positions:
             bar = bars.get(position.symbol)
             if bar is not None:
@@ -988,25 +989,25 @@ class _Run:
         """Stop-losses first, the nearest one before the others, then targets."""
         action = "SELL" if position.sign > 0 else "BUY"
         for bracket in sorted(position.brackets, key=lambda bracket: -position.sign * bracket.stop):
-            price = self._fills.stop(action, bracket.stop, bar)
+            price = self._fills.stop(action, bracket.stop, bar, entered=bracket.entered)
             if price is not None:
                 self._close(position, bracket.quantity, price, bar.day, "stop_loss")
                 bracket.quantity = _ZERO
         for bracket in sorted(position.brackets, key=lambda bracket: position.sign * bracket.target):
             if bracket.quantity:
-                price = self._fills.target(action, bracket.target, bar, entered_after_open=bracket.entered_after_open)
+                price = self._fills.target(action, bracket.target, bar, entered=bracket.entered)
                 if price is not None:
                     self._close(position, bracket.quantity, price, bar.day, "take_profit")
                     bracket.quantity = _ZERO
-            bracket.entered_after_open = False
+            bracket.entered = "open"
         position.brackets = [bracket for bracket in position.brackets if bracket.quantity]
 
-    def _enter(self, change: _Change, order: SimulatedOrder, price: Decimal, day: date, *, after_open: bool) -> None:
+    def _enter(self, change: _Change, order: SimulatedOrder, price: Decimal, day: date, moment: EntryMoment) -> None:
         signed = order.quantity if order.action == "BUY" else -order.quantity
         commission = self._commissions[change.position.symbol].commission(order.quantity, price)
         self._account.open(change.position, signed, price, day, commission)
         if change.brackets is not None:
-            change.position.brackets.append(Bracket(order.quantity, *change.brackets, after_open))
+            change.position.brackets.append(Bracket(order.quantity, *change.brackets, moment))
         order.filled_quantity, order.fill_price = order.quantity, price
         change.order = None
 
