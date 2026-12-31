@@ -707,3 +707,20 @@ def test_a_position_in_another_currency_is_not_adopted(
     else:
         assert (code, adopted) == (1, [])
         assert "Cannot adopt the position in AAPL in EUR: Atlas trades it in USD" in caplog.text
+
+
+@pytest.mark.parametrize("policy", ["auto_adopt", "halt_and_alert"])
+def test_a_conversion_made_in_tws_is_no_position(harness: Harness, policy: str) -> None:
+    """TWS lists converted money among the positions, as so many "shares" of GBP in USD."""
+    harness.config["risk"]["reconciliation_policy"] = policy
+    harness.broker.converted["GBP"] = -10_000.0
+
+    async def script(atlas: Atlas) -> None:
+        await atlas.started()
+        harness.broker.converted["GBP"] = -20_000.0  # another one while Atlas runs
+        await atlas.settle(1.0)
+        await atlas.stop()
+
+    assert harness.run(script) == 0
+    assert harness.broker.sent == []
+    assert harness.rows("live_state", "SELECT symbol, quantity FROM strategy_positions") == []
